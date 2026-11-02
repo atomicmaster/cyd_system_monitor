@@ -12,7 +12,38 @@ doctor() {
 
 build() {
   require_tool swift "install Xcode / Command Line Tools" || return 1
-  (cd "$(_macos_dir)" && swift build)
+  if [[ "${1:-}" == "--" ]]; then shift; fi
+  if [[ "${1:-}" != "--app" ]]; then
+    if (( $# )); then echo "usage: ./dev build macos -- --app [--sign IDENTITY]" >&2; return 1; fi
+    (cd "$(_macos_dir)" && swift build)
+    return
+  fi
+  shift
+  local identity="-" app_dir bin_dir
+  if [[ "${1:-}" == "--sign" && -n "${2:-}" ]]; then identity="$2"; shift 2; fi
+  if (( $# )); then echo "usage: ./dev build macos -- --app [--sign IDENTITY]" >&2; return 1; fi
+  require_tool codesign "install Xcode / Command Line Tools" || return 1
+  app_dir="$(_macos_dir)/build/CYD Setup.app"
+  (cd "$(_macos_dir)" && swift build -c release) || return 1
+  bin_dir=$(cd "$(_macos_dir)" && swift build -c release --show-bin-path) || return 1
+  rm -rf "$app_dir"
+  mkdir -p "$app_dir/Contents/MacOS"
+  cp "$bin_dir/SetupApp" "$app_dir/Contents/MacOS/SetupApp"
+  cat > "$app_dir/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>org.cydsystemmonitor.temporary.setup</string>
+<key>CFBundleName</key><string>CYD Setup</string>
+<key>CFBundleExecutable</key><string>SetupApp</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSLocationWhenInUseUsageDescription</key><string>CYD System Monitor uses Location permission only to read the WiFi network name and channel for Host WiFi coverage.</string>
+<key>NSLocationUsageDescription</key><string>CYD System Monitor uses Location permission only to read the WiFi network name and channel for Host WiFi coverage.</string>
+</dict></plist>
+PLIST
+  codesign --force --sign "$identity" "$app_dir" || return 1
+  echo "Built $app_dir"
 }
 
 check() {
