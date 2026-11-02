@@ -222,3 +222,11 @@ Tests use temp directories, a scripted device and a fake `launchctl`, never the
 real `~/Library/LaunchAgents`. `./dev check macos` runs `swift build` and
 `swift test` (Swift Testing; XCTest needs Xcode). Protocol:
 [host-control-ipc.md](host-control-ipc.md).
+
+### Development setup app bundle
+
+Run `./dev build macos -- --app` to build the release app at
+`macos/setup-app/build/CYD Setup.app`. It is signed ad hoc for local use;
+add `--sign "<Apple Development identity>"` after `--app` to use an identity.
+See [TB08](tickets/TB08.md#remaining-human-and-physical-steps) for the
+Location permission session and reset command.
