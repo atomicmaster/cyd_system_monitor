@@ -11,7 +11,7 @@ The MVP is a stable end-to-end one-host system dashboard with ambient 2.4 GHz Wi
 - complete one-second Host Metric snapshots, plus an immediate snapshot after reconnect, over versioned CBOR/USB;
 - a graph-free Overview using dials, state animation, and concise values, plus expanded current-detail screens;
 - passive scheduled 2.4 GHz WiFi and BLE observation with disclosed coverage;
-- Observed BSS, frame-type, BLE advertisement, Signal Strength, and documented beacon-format views;
+- Observed BSS, frame-type, BLE advertisement, Signal Strength, documented beacon-format and graded Signature Match views;
 - deterministic deauthentication/disassociation, BLE flood, and identifier-churn Alerts using Low/Medium/High Severity;
 - bounded Radio History and explicit export, with standalone monitoring while power remains available;
 - first-start touch calibration, with a configurable WiFi Channel Plan available anytime from Settings; and
@@ -25,7 +25,7 @@ Normal operation has no outbound network traffic. The only product-initiated exc
 
 Project-authored software will be released under the OSI-approved GNU GPL version 3 only (`GPL-3.0-only`) so commercial use remains permitted while redistributed modifications and binaries retain copyleft obligations, except the firmware image and any `protocol/` code compiled into it, which use the OSI-approved Apache License 2.0 (`Apache-2.0`) because that copyleft duty cannot be met for Espressif's object-only radio-stack libraries the firmware links against. Project-authored documentation will use Creative Commons Attribution-ShareAlike 4.0 (`CC-BY-SA-4.0`). Files will carry SPDX identifiers, dependencies will retain their upstream notices, and cached vendor material will be excluded from the project license and source distribution.
 
-Advanced evil-twin, Karma, forced-handshake, PMKID/EAPOL, cloned-tracker, skimmer, and peripheral-impersonation ideas are research candidates. Each needs an evidence model, honest claims review, controlled trigger tests, and a false-positive target before assignment to a release.
+Graded Signature Matches against the [signature catalogue](radio-signatures.md) (cameras, plate readers, body cameras, camera glasses, trackers, Remote ID drones, BLE serial modules and radio attack tools) are MVP Radio Observations ([TB20](tickets/TB20.md)); Alert rules built on them are MVP candidates in [TB21](tickets/TB21.md), each behind the rule-specification gate. Advanced evil-twin, Karma, forced-handshake, PMKID/EAPOL, cloned-tracker, and peripheral-impersonation ideas remain research candidates. Each needs an evidence model, honest claims review, controlled trigger tests, and a false-positive target before assignment to a release.
 
 Implementation proceeds as runnable vertical milestones: E32R28T display/touch bring-up; combined radio/display/touch/USB feasibility and RAM/flash budgeting; shared protocol and simulator; macOS Host Metrics over USB; Overview and expanded current-detail UI; scheduled WiFi/BLE observation; Alert rules and persistence; then packaging, recovery, and soak validation. The E32R28T touch profile is the only hardware supported by the first release. The early feasibility gate establishes safe capacities; 32 detailed active Alerts, 128 ended/interrupted Alerts, and 512 Transmitter Baselines are provisional targets rather than fixed release requirements.
 

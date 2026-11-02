@@ -21,11 +21,12 @@ Requested Observation Windows do not by themselves establish actual receiver ava
 - BLE and other frame-source lists count Observed Transmitters by raw over-the-air address. An address is not assumed to be one physical object.
 - SSIDs, advertised names, and decoded vendor/type attributes are untrusted Radio Labels. Rendering must escape them, and they never establish a physical owner.
 - BLE lists order current and smoothed Signal Strength. They do not estimate distance or identify the nearest object.
-- Documented iBeacon and Eddystone formats may use those names. Matching Apple advertisements are labeled `Find My-pattern advertisement`; they are not identified as AirTags, clones, or physical trackers.
+- Documented iBeacon and Eddystone formats may use those names.
+- A Signature Match from the [signature catalogue](radio-signatures.md) may name a category (for example "Ring camera, doorbell or alarm" or "Find My network advertisement") together with the registrant or format that matched and its Signature Grade. It names the evidence, not the physical object or its owner, and a Low-grade match is never shown alone ([ADR 0028](adr/0028-report-graded-signature-matches.md)).
 
 ## MVP views
 
-The WiFi screen shows sampled-channel Observed WiFi Activity, Observed BSS count and list, management/control/data frame rates, top Observed Transmitters, and current coverage. The BLE screen shows advertisement density, Signal Strength ordering, decoded types, top Observed Transmitters, and current coverage. Tapping an item reveals retained attributes and related Alerts, never raw payload hex.
+The WiFi screen shows sampled-channel Observed WiFi Activity, Observed BSS count and list, management/control/data frame rates, top Observed Transmitters, and current coverage. The BLE screen shows advertisement density, Signal Strength ordering, decoded types, top Observed Transmitters, and current coverage. Both screens show Signature Matches with their grade, and whether the transmitter is new or in its Transmitter Baseline. Tapping an item reveals retained attributes and related Alerts, never raw payload hex.
 
 ## MVP Alerts
 
@@ -35,7 +36,7 @@ The initial rule set contains:
 - BLE advertisement flooding; and
 - BLE identifier churn.
 
-Ordinary discovery of a beacon type is a Radio Observation, not an Alert. Each rule creates bounded Alert episodes. Confidence is `low`, `medium`, or `high` and describes how strongly evidence supports the interpretation. MVP Severity is `low`, `medium`, or `high` and describes impact with known host/operator context.
+Ordinary discovery of a beacon type, or any other Signature Match, is a Radio Observation, not an Alert. Signature-based Alert rules (radio attack tools, Remote ID drones, trackers away from their owner, tracker spam, factory-named serial modules) are candidates in [TB21](tickets/TB21.md) and follow the same rule-specification gate. Each rule creates bounded Alert episodes. Confidence is `low`, `medium`, or `high` and describes how strongly evidence supports the interpretation. MVP Severity is `low`, `medium`, or `high` and describes impact with known host/operator context.
 
 An unusual deauthentication/disassociation rate starts at Medium and becomes High when fresh relevant evidence targets the Host Station Identity or Host-associated BSS. Direct station targeting may qualify without SSID/BSSID permission when the traffic is observable. BLE flood and churn Alerts are Low or Medium. Host link-loss or reassociation evidence may be retained with its age and time uncertainty, but MVP never emits Extreme.
 

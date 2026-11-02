@@ -95,6 +95,18 @@ _Avoid_: Detection, Attack
 Untrusted human-readable text or a decoded vendor/type attribute advertised by an Observed Transmitter; it identifies a transmission, not a physical owner.
 _Avoid_: Device owner, Verified name
 
+**Signature**:
+A catalogued pattern in a received frame or advertisement (a registered vendor prefix, an assigned Bluetooth identifier, a published format, or a default name) with its source and Signature Grade, listed in docs/radio-signatures.md.
+_Avoid_: Fingerprint, Detection rule
+
+**Signature Match**:
+A Radio Observation that an Observed Transmitter's transmission matched a Signature; it names the matched registrant or format and the category it suggests, not the physical object or its owner, and is not by itself an Alert.
+_Avoid_: Detection, Identified device, Confirmed camera
+
+**Signature Grade**:
+High, Medium or Low: how specific a Signature is to the category it suggests. A Low-grade match only corroborates another match from the same transmitter.
+_Avoid_: Confidence, Certainty
+
 **Signal Strength**:
 Current or smoothed received signal strength used to order Observed Transmitters; it does not establish distance or physical proximity.
 _Avoid_: Distance, Nearest device, Proximity

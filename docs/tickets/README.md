@@ -58,7 +58,8 @@ Stewardship is a responsibility that the coordinator may reassign, not a require
 - After C02: TB03–TB08 can develop distinct Host/UI slices; TB09 can develop radio scheduling. Start a small number that fit review and integration capacity rather than all seven at once.
 - TB05 and TB08 agree the WiFi-context provider IPC before starting concurrently. TB05 can use fixtures for permission states; TB08 owns the real consent/lifecycle integration and R03 verifies the joined path.
 - After TB09: TB10 and TB11 own separate WiFi/BLE parsers and views. Their physical tests take turns.
-- After TB13: TB14 and TB15 can add independent BLE rules while TB16 adds configuration behavior, using agreed rule/config fragments and a single journal owner.
+- After TB10 and TB11: TB20 adds Signature Matches at their parse points; it coordinates event fields with TB10's handoff owner.
+- After TB13: TB14, TB15 and TB21 can add independent rules while TB16 adds configuration behavior, using agreed rule/config fragments and a single journal owner.
 - R02 update work may overlap remaining UI work after its prerequisites. R01/R03 close integrated installation and qualification gates; signing/equipment access must be scheduled explicitly.
 
 ## Tickets
@@ -93,9 +94,11 @@ The dependency column repeats each ticket's prerequisite links for navigation. E
 | [TB14](TB14.md) | Add BLE advertisement flooding episodes | Outline | [TB13](TB13.md) |
 | [TB15](TB15.md) | Add BLE identifier-churn episodes | Outline | [TB13](TB13.md) |
 | [TB16](TB16.md) | Change settings consistently from touch and Host commands | Outline | [TB13](TB13.md), [TB08](TB08.md) |
-| [TB17](TB17.md) | Complete and verify the appliance interface | Outline | [TB03](TB03.md), [TB04](TB04.md), [TB05](TB05.md), [TB06](TB06.md), [TB07](TB07.md), [TB08](TB08.md), [TB10](TB10.md), [TB11](TB11.md), [TB14](TB14.md), [TB15](TB15.md), [TB16](TB16.md) |
+| [TB17](TB17.md) | Complete and verify the appliance interface | Outline | [TB03](TB03.md), [TB04](TB04.md), [TB05](TB05.md), [TB06](TB06.md), [TB07](TB07.md), [TB08](TB08.md), [TB10](TB10.md), [TB11](TB11.md), [TB14](TB14.md), [TB15](TB15.md), [TB16](TB16.md), [TB20](TB20.md), [TB21](TB21.md) |
 | [TB18](TB18.md) | Export diagnostics and erase only explicitly selected data | Outline | [TB13](TB13.md), [TB16](TB16.md) |
 | [TB19](TB19.md) | Check and install agent activity hooks from the Host | Executable | [TB07](TB07.md), [TB08](TB08.md) |
+| [TB20](TB20.md) | Show graded Signature Matches for WiFi and BLE transmitters | Outline | [TB10](TB10.md), [TB11](TB11.md) |
+| [TB21](TB21.md) | Raise Alerts from Signature Matches against the desk's baseline | Outline | [TB20](TB20.md), [TB13](TB13.md) |
 | [R01](R01.md) | Install and remove a signed macOS appliance package | Outline | [TB08](TB08.md), [TB17](TB17.md), [TB18](TB18.md) |
 | [R02](R02.md) | Fetch a verified release and recover USB firmware updates | Outline | [TB08](TB08.md), [TB16](TB16.md) |
 | [R03](R03.md) | Qualify the integrated MVP and publish release evidence | Outline | [R01](R01.md), [R02](R02.md) |
@@ -113,8 +116,8 @@ Tickets can cross several milestones; completing a tracer bullet does not close 
 | M2 | C01, TB01, TB02, C02, TB09, TB12, TB13, TB16 |
 | M3 | TB02–TB08, TB19 |
 | M4 | Feature slices plus TB12/TB16, integrated by TB17 |
-| M5 | TB09–TB11 and radio configuration in TB16 |
-| M6 | TB12–TB16 and Radio History export/erase in TB18 |
+| M5 | TB09–TB11, TB20 and radio configuration in TB16 |
+| M6 | TB12–TB16, TB21 and Radio History export/erase in TB18 |
 | M7 | TB16/TB18, R01–R03 |
 
 Per-rule specifications for the M6 rules are in [alert-rules.md](../alert-rules.md). The final [validation gate](../mvp-validation.md) remains authoritative. Per-rule evidence/Confidence/recovery semantics must be documented before rule fixtures are fixed; numeric defaults are validated against physical observations. F08 counts are provisional until durable storage validates actual maximum record sizes and write behavior.
