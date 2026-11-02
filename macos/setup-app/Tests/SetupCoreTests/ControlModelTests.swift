@@ -20,6 +20,8 @@ private func fixture(_ name: String) throws -> Data {
     #expect(status.metrics.isEmpty)
     #expect(status.wifiContext == WifiContextInfo(provider: "never_connected", availability: "not_requested", permission: nil))
     #expect(status.counters.provider?.malformed == 0 && status.counters.control.requests == 1)
+    // A daemon from before TB19 has no hooks summary.
+    #expect(status.hooks == nil)
 }
 
 @Test func decodesAPairedStatusWithGroupsAndDrops() throws {
@@ -30,6 +32,14 @@ private func fixture(_ name: String) throws -> Data {
     #expect(status.metrics["battery"] == "absent")
     #expect(status.wifiContext.permission == "granted")
     #expect(StatusText.drops(status.counters) == "3 local IPC messages were dropped")
+}
+
+@Test func decodesTheHooksSummary() throws {
+    let hooks = try #require(ControlClient.parseStatus(fixture("status-paired")).hooks)
+    #expect(hooks["claude"] == HookInfo(state: "installed", detail: nil, trust: nil))
+    #expect(hooks["codex"]?.trust == "unchecked")
+    #expect(hooks["gemini"]?.state == "config_unreadable" && hooks["gemini"]?.detail != nil)
+    #expect(hooks["opencode"]?.state == "outdated")
 }
 
 @Test func unknownKeysAndStatesAreTolerated() throws {

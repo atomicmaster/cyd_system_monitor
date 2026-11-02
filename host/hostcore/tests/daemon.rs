@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use hostcore::control::{request, simple_request};
 use hostcore::daemon::{Clock, Daemon, DaemonConfig, PortDiscovery, PortOpener, StartError};
+use hostcore::hooks::{HookReport, HooksProbe};
 use hostcore::link::Channel;
 use hostcore::logging::Logger;
 
@@ -243,15 +244,24 @@ fn config(dir: &Path, device: &Arc<FakeDevice>, clock: &Clock) -> DaemonConfig {
         retry_wait: Duration::from_millis(50),
         handshake_deadline: Duration::from_secs(20),
         logger: Arc::new(Logger::Null),
+        hooks: None,
+        hooks_interval: Duration::from_secs(60),
     }
 }
 
 impl Rig {
     fn new(name: &str) -> Rig {
+        Rig::with_hooks(name, None, Duration::from_secs(60))
+    }
+
+    fn with_hooks(name: &str, hooks: Option<Arc<dyn HooksProbe>>, hooks_interval: Duration) -> Rig {
         let dir = temp_dir(name);
         let device = FakeDevice::new();
         let clock = Clock::new();
-        let daemon = Daemon::start(config(&dir, &device, &clock)).expect("daemon starts");
+        let mut config = config(&dir, &device, &clock);
+        config.hooks = hooks;
+        config.hooks_interval = hooks_interval;
+        let daemon = Daemon::start(config).expect("daemon starts");
         Rig {
             dir,
             device,
@@ -608,4 +618,42 @@ fn the_stop_command_ends_the_daemon_cleanly_and_releases_everything() {
     assert!(!rig.run_dir().join("control.sock").exists());
     assert!(!rig.run_dir().join("wifi-context.sock").exists());
     assert!(!hostcore::lock::InstanceLock::is_held(&rig.run_dir()));
+}
+
+/// A probe whose answer the test flips, standing in for the CLI's file reads.
+struct FlippingProbe(AtomicBool);
+
+impl HooksProbe for FlippingProbe {
+    fn check(&self) -> Vec<HookReport> {
+        let gone = self.0.load(Ordering::Relaxed);
+        vec![HookReport {
+            agent: "claude".into(),
+            state: if gone { "not_installed" } else { "installed" }.into(),
+            detail: None,
+            trust: None,
+        }]
+    }
+}
+
+#[test]
+fn status_reports_hooks_and_the_periodic_check_notices_drift() {
+    let probe = Arc::new(FlippingProbe(AtomicBool::new(false)));
+    let rig = Rig::with_hooks("hooks", Some(probe.clone()), Duration::from_millis(50));
+    let status = rig.status();
+    assert!(
+        status.contains(
+            "\"hooks\":{\"claude\":{\"state\":\"installed\",\"detail\":null,\"trust\":null}}"
+        ),
+        "{status}"
+    );
+    probe.0.store(true, Ordering::Relaxed);
+    rig.wait_status("the drift to show", |s| {
+        s.contains("\"state\":\"not_installed\"")
+    });
+}
+
+#[test]
+fn status_without_a_probe_has_an_empty_hooks_object() {
+    let rig = Rig::new("nohooks");
+    assert!(rig.status().ends_with("\"hooks\":{}}}"), "{}", rig.status());
 }

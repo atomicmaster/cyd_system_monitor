@@ -196,7 +196,11 @@ whose config directory does not exist. `--dry-run` prints what would change;
 `hooks remove [agent...]` takes our hooks out again. `hooks status` says why a
 mascot is still: `not installed`, `partial`, `outdated` (moved or rebuilt
 binary), `agent not installed` or `config unreadable` (a comment or other
-oddity: nothing is rewritten).
+oddity: nothing is rewritten). With the daemon running, `cyd-host status` carries
+the same answer in its `hooks` object (per agent `state`, `detail`; Codex trust is
+`unchecked` there, so use `hooks status --trust`), refreshed every 60 s from file
+reads only; the daemon log notes the moment an installed hook goes missing or
+outdated (`claude activity hook is now outdated (...)`). It never edits a config.
 
 Each agent picks the hooks up differently: Claude Code, Codex, Grok Build and
 Gemini read them in a **new session**. Codex also needs the hooks trusted

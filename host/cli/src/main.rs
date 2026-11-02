@@ -5,8 +5,9 @@
 //! daemon (`cyd-hostd`) owns the serial port; while it runs, commands that
 //! need the display go through it and never open the port themselves.
 
-mod hooks;
 mod service;
+
+use cli::hooks;
 
 use std::io;
 use std::process::ExitCode;

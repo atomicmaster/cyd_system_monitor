@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::thread::sleep;
 use std::time::Duration;
 
+use cli::hooks::FileProbe;
 use hostcore::daemon::{Daemon, DaemonConfig};
 use hostcore::logging::{Logger, RotatingLog};
 
@@ -67,7 +68,8 @@ fn main() -> ExitCode {
         signal(15, on_signal); // SIGTERM
         signal(2, on_signal); // SIGINT
     }
-    let config = DaemonConfig::system(Arc::new(logger), value(&args, "--port"));
+    let mut config = DaemonConfig::system(Arc::new(logger), value(&args, "--port"));
+    config.hooks = FileProbe::beside_current_exe().map(|probe| Arc::new(probe) as _);
     let daemon = match Daemon::start(config) {
         Ok(daemon) => daemon,
         Err(error) => {

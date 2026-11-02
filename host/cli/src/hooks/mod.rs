@@ -21,6 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use adapters::{adapter_for, classify, install, remove, Adapter, HookState, ADAPTERS};
 use codex::{AppServer, CodexRpc};
+use hostcore::hooks::{HookReport, HooksProbe};
 use metrics::agents::Agent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,6 +138,96 @@ fn read_state(ctx: &Context, adapter: &Adapter) -> HookState {
     match files::read_config(&ctx.file(adapter)) {
         Ok(text) => classify(adapter, text.as_deref(), ctx.binary, &binary_exists),
         Err(why) => HookState::Unreadable(why),
+    }
+}
+
+impl HookState {
+    /// The name used in the daemon's `status` JSON.
+    fn wire(&self) -> &'static str {
+        match self {
+            HookState::Installed => "installed",
+            HookState::Partial(_) => "partial",
+            HookState::Outdated(_) => "outdated",
+            HookState::NotInstalled => "not_installed",
+            HookState::AgentNotInstalled => "agent_not_installed",
+            HookState::Unreadable(_) => "config_unreadable",
+        }
+    }
+
+    fn reason(&self) -> Option<&str> {
+        match self {
+            HookState::Partial(why) | HookState::Outdated(why) | HookState::Unreadable(why) => {
+                Some(why)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Codex's trust lives with its app server, which a periodic check must not
+/// start: report it as not checked.
+struct Unchecked;
+
+impl CodexRpc for Unchecked {
+    fn list(&self, _: &Path) -> Result<Vec<codex::CodexHook>, String> {
+        Err("not checked".to_string())
+    }
+
+    fn grant(&self, _: &Path, _: &[(String, String)]) -> Result<(), String> {
+        Err("not checked".to_string())
+    }
+}
+
+/// Every agent's hook state for the daemon's `status`: file reads only, under
+/// `home`, against the `cyd-host` at `binary`. Codex trust is `unchecked`.
+pub fn summary(home: &Path, binary: &str) -> Vec<HookReport> {
+    let ctx = Context {
+        home,
+        binary,
+        unix_seconds: 0,
+        codex: &Unchecked,
+    };
+    ADAPTERS
+        .iter()
+        .map(|adapter| {
+            let state = read_state(&ctx, adapter);
+            HookReport {
+                agent: adapter.slug().to_string(),
+                state: state.wire().to_string(),
+                detail: state.reason().map(str::to_string),
+                trust: (adapter.agent == Agent::Codex).then(|| "unchecked".to_string()),
+            }
+        })
+        .collect()
+}
+
+/// The daemon's periodic check of the hooks of the user running it.
+pub struct FileProbe {
+    home: PathBuf,
+    binary: String,
+}
+
+impl FileProbe {
+    pub fn new(home: PathBuf, binary: String) -> FileProbe {
+        FileProbe { home, binary }
+    }
+
+    /// `$HOME` and the `cyd-host` beside the running executable, or `None`
+    /// when either cannot be found (the daemon then reports no hooks).
+    pub fn beside_current_exe() -> Option<FileProbe> {
+        let home = home_dir().ok()?;
+        let exe = std::env::current_exe()
+            .and_then(std::fs::canonicalize)
+            .ok()?;
+        let binary = exe.parent()?.join("cyd-host");
+        let binary = binary_path(Some(binary.to_str()?)).ok()?;
+        Some(FileProbe::new(home, binary))
+    }
+}
+
+impl HooksProbe for FileProbe {
+    fn check(&self) -> Vec<HookReport> {
+        summary(&self.home, &self.binary)
     }
 }
 

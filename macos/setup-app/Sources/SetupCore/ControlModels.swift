@@ -73,6 +73,15 @@ public struct Counters: Decodable, Equatable, Sendable {
     public var control: ControlCounters
 }
 
+/// One agent's activity-hook state (TB19). `state` is `installed`, `partial`,
+/// `outdated`, `not_installed`, `agent_not_installed` or `config_unreadable`;
+/// `trust` is `unchecked` for Codex and `nil` for the others.
+public struct HookInfo: Decodable, Equatable, Sendable {
+    public var state: String
+    public var detail: String?
+    public var trust: String?
+}
+
 public struct DaemonStatus: Decodable, Equatable, Sendable {
     public var daemon: DaemonInfo
     public var link: LinkInfo
@@ -80,6 +89,8 @@ public struct DaemonStatus: Decodable, Equatable, Sendable {
     public var metrics: [String: String]
     public var wifiContext: WifiContextInfo
     public var counters: Counters
+    /// Agent slug to hook state; absent from daemons older than TB19.
+    public var hooks: [String: HookInfo]?
 }
 
 /// The envelope of every response.
