@@ -568,3 +568,48 @@ fn nothing_but_the_listed_files_is_read() {
         Some("{\"token\": \"secret\"}")
     );
 }
+
+#[test]
+fn the_daemon_summary_names_every_agent_and_never_asks_codex() {
+    let home = Home::new("summary", &["claude", "codex", "gemini"]);
+    let binary = home.dir.join("cyd-host");
+    fs::write(&binary, "").unwrap();
+    let path = binary.to_str().unwrap();
+    let codex = no_codex();
+    let ctx = Context {
+        home: &home.dir,
+        binary: path,
+        unix_seconds: 0,
+        codex: &codex,
+    };
+    let install: Vec<String> = ["install", "claude", "codex"].map(String::from).into();
+    execute(&parse_args(&install).unwrap(), &ctx);
+    home.write(".gemini/config/hooks.json", "{ not json");
+    let before = home.snapshot();
+
+    let reports = summary(&home.dir, path);
+    let state = |agent: &str| {
+        reports
+            .iter()
+            .find(|r| r.agent == agent)
+            .unwrap_or_else(|| panic!("{agent}"))
+    };
+    assert_eq!(reports.len(), ADAPTERS.len());
+    assert_eq!(state("claude").state, "installed");
+    assert_eq!(state("claude").trust, None);
+    assert_eq!(state("codex").state, "installed");
+    assert_eq!(state("codex").trust.as_deref(), Some("unchecked"));
+    assert_eq!(state("gemini").state, "config_unreadable");
+    assert!(state("gemini").detail.is_some());
+    assert_eq!(state("grok").state, "agent_not_installed");
+    assert_eq!(state("opencode").state, "agent_not_installed");
+    // Read-only; `summary` takes no Codex client, so no app server can start.
+    assert_eq!(home.snapshot(), before);
+
+    // The binary moving makes every installed hook outdated.
+    let moved = summary(&home.dir, "/elsewhere/cyd-host");
+    assert_eq!(
+        moved.iter().find(|r| r.agent == "claude").unwrap().state,
+        "outdated"
+    );
+}

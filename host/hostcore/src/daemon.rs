@@ -29,6 +29,7 @@ use crate::control::{
     error_response, json_string, ok_response, ControlServer, ControlStats, Handler, JsonObject,
     Request,
 };
+use crate::hooks::{self, HooksProbe, HooksWatch};
 use crate::identity::{self, short_form};
 use crate::link::{
     Channel, Collected, Collectors, ConnectOptions, Link, LinkError, Progress, ServeAction,
@@ -155,6 +156,11 @@ pub struct DaemonConfig {
     pub retry_wait: Duration,
     pub handshake_deadline: Duration,
     pub logger: Arc<Logger>,
+    /// Reads each agent's hook config for the `hooks` part of `status`;
+    /// `None` leaves it empty.
+    pub hooks: Option<Arc<dyn HooksProbe>>,
+    /// How often the hook configs are re-read.
+    pub hooks_interval: Duration,
 }
 
 impl DaemonConfig {
@@ -171,6 +177,8 @@ impl DaemonConfig {
             retry_wait: Duration::from_secs(2),
             handshake_deadline: Duration::from_secs(75),
             logger,
+            hooks: None,
+            hooks_interval: hooks::CHECK_INTERVAL,
         }
     }
 }
@@ -265,6 +273,7 @@ struct DaemonHandler {
     clock: Clock,
     started_ms: u64,
     version: &'static str,
+    hooks: Arc<Mutex<HooksWatch>>,
 }
 
 fn opt_str(v: Option<&str>) -> String {
@@ -368,6 +377,7 @@ impl DaemonHandler {
                             .num("closed_for_bad_lines", control.closed_for_bad_lines),
                     ),
             )
+            .object("hooks", hooks::to_json(&lock(&self.hooks).reports()))
             .finish()
     }
 
@@ -898,6 +908,7 @@ pub struct Daemon {
     provider: Option<Arc<WifiContextServer>>,
     stop: Arc<AtomicBool>,
     supervisor: Option<JoinHandle<()>>,
+    hooks: Arc<Mutex<HooksWatch>>,
     logger: Arc<Logger>,
 }
 
@@ -942,6 +953,12 @@ impl Daemon {
             snapshots: 0,
             groups: Vec::new(),
         }));
+        let hooks = Arc::new(Mutex::new(HooksWatch::start(
+            config.hooks.clone(),
+            config.hooks_interval,
+            stop.clone(),
+            logger.clone(),
+        )));
         let (tx, rx) = mpsc::channel();
         let handler = Arc::new(DaemonHandler {
             shared: shared.clone(),
@@ -953,6 +970,7 @@ impl Daemon {
             clock: clock.clone(),
             started_ms: clock.now_ms(),
             version: env!("CARGO_PKG_VERSION"),
+            hooks: hooks.clone(),
         });
         let control = match ControlServer::start(&config.run_dir, current_uid(), handler) {
             Ok(server) => Some(server),
@@ -988,6 +1006,7 @@ impl Daemon {
             provider,
             stop,
             supervisor: Some(handle),
+            hooks,
             logger,
         })
     }
@@ -1016,6 +1035,7 @@ impl Daemon {
         if let Some(handle) = self.supervisor.take() {
             let _ = handle.join();
         }
+        lock(&self.hooks).join();
         self.control.take();
         self.provider.take();
         self.logger.line("cyd-hostd stopped");
@@ -1062,6 +1082,12 @@ mod tests {
             clock: Clock::new(),
             started_ms: u64::MAX, // uptime 0
             version: "1.2.3",
+            hooks: Arc::new(Mutex::new(HooksWatch::fixed(vec![hooks::HookReport {
+                agent: "claude".into(),
+                state: "outdated".into(),
+                detail: Some("points at /old \"cyd-host\"".into()),
+                trust: None,
+            }]))),
         }
     }
 
@@ -1095,7 +1121,9 @@ mod tests {
                  \"wifi_context\":{wifi},\
                  \"counters\":{{\"provider\":{provider_counters},\"control\":{{\"accepted\":1,\
                  \"requests\":2,\"wrong_uid\":3,\"malformed\":4,\"oversized\":5,\"bad_version\":6,\
-                 \"unknown_command\":7,\"busy\":8,\"closed_for_bad_lines\":9}}}}}}"
+                 \"unknown_command\":7,\"busy\":8,\"closed_for_bad_lines\":9}}}},\
+                 \"hooks\":{{\"claude\":{{\"state\":\"outdated\",\
+                 \"detail\":\"points at /old \\\"cyd-host\\\"\",\"trust\":null}}}}}}"
             )
         };
         assert_eq!(

@@ -11,4 +11,5 @@ name = "cyd-hostd"
 path = "src/main.rs"
 
 [dependencies]
+cli = { path = "../cli" }
 hostcore = { path = "../hostcore" }

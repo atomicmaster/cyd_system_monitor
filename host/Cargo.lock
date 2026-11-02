@@ -16,6 +16,7 @@ dependencies = [
 name = "daemon"
 version = "0.0.0"
 dependencies = [
+ "cli",
  "hostcore",
 ]
 

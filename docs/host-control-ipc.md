@@ -102,7 +102,10 @@ display is replugged or the Operator acts.
                           "out_of_order":0,"rate_limited":0,"bad_version":0,
                           "closed_for_bad_lines":0,"applied":30},
               "control":{"accepted":9,"requests":9,"wrong_uid":0,"malformed":0,"oversized":0,
-                         "bad_version":0,"unknown_command":0,"busy":0,"closed_for_bad_lines":0}}}}
+                         "bad_version":0,"unknown_command":0,"busy":0,"closed_for_bad_lines":0}},
+  "hooks":{"claude":{"state":"installed","detail":null,"trust":null},
+           "codex":{"state":"installed","detail":null,"trust":"unchecked"},
+           "grok":{"state":"agent_not_installed","detail":null,"trust":null}}}}
 ```
 
 - `link.state`: `no_device` (nothing attached), `device_found` (attached or
@@ -131,6 +134,14 @@ display is replugged or the Operator acts.
   `permission` is the permission status **as last reported by the provider**
   (`not_requested`, `denied`, `restricted`, `granted`, `unsupported`, `error`),
   `null` if it never spoke. The daemon does not check Location itself.
+- `hooks` (added by TB19, so older daemons omit it): per agent slug, whether its
+  activity hook is set up: `state` is `installed`, `partial`, `outdated`,
+  `not_installed`, `agent_not_installed` or `config_unreadable`; `detail` says why
+  (cut at 160 characters), else `null`. `trust` is `"unchecked"` for Codex (trust
+  needs its app server, which the daemon never starts; use `cyd-host hooks status
+  --trust`) and `null` otherwise. Read from the agents' hook config files at start
+  and every 60 s, against the `cyd-host` beside `cyd-hostd`; `{}` when `$HOME`
+  or that path is unknown. Clients must ignore unknown agents and states.
 - `counters.provider`: the provider socket's drop counters, `null` when its
   server did not start. `counters.control`: this socket's, table above.
 
