@@ -12,6 +12,7 @@ metrics = { path = "../metrics" }
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "=0.101.0"
 features = [
+    "Wdk_System_SystemInformation",
     "Win32_Devices_Communication",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Properties",

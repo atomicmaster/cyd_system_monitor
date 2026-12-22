@@ -11,6 +11,7 @@ pub mod agents;
 pub mod background;
 pub mod battery;
 pub mod computer;
+pub mod cores;
 pub mod cpu;
 pub mod files;
 pub mod ipc;

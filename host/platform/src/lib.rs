@@ -16,6 +16,7 @@ compile_error!("the Host supports macOS and Windows; see docs/adr/0029");
 
 pub mod agents;
 pub mod battery;
+pub mod cores;
 pub mod cpu;
 pub mod ipc;
 pub mod network;
