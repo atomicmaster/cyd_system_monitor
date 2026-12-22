@@ -12,6 +12,14 @@ void HostFeed::ApplyHostUtc(uint64_t utc_ms, std::optional<int16_t> local_offset
   reducer_.SetUtcAnchor(utc_ms, clock_.NowMs(), local_offset_minutes);
 }
 
+bool HostFeed::AcceptSequence(const protocol::Decoded& decoded) {
+  const auto gate = session_.Accept(decoded);
+  if (gate == protocol::Error::kNone) return true;
+  ++stats_.rejected;
+  stats_.last_error = gate;
+  return false;
+}
+
 void HostFeed::Push(std::span<const uint8_t> bytes) {
   stream_.Push(bytes);
   last_push_ms_ = clock_.NowMs();
@@ -46,12 +54,7 @@ void HostFeed::Drain() {
       stats_.last_error = protocol::Error::kWrongSession;
       continue;
     }
-    const auto gate = session_.Accept(result.decoded);
-    if (gate != protocol::Error::kNone) {
-      ++stats_.rejected;
-      stats_.last_error = gate;
-      continue;
-    }
+    if (!AcceptSequence(result.decoded)) continue;
     const uint64_t now = clock_.NowMs();
     // The sample is as old as the Host says it is, however late it arrived.
     const uint64_t age = result.decoded.cpu.source_age_ms;

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "firmware/domain/host_state.hpp"
 
+#include <utility>
+
 namespace firmware::domain {
 namespace {
 // The time a sample was taken, from when it was received and the age the Host
@@ -119,11 +121,11 @@ void HostStateReducer::ApplySnapshot(const protocol::Decoded& decoded, uint64_t 
 void HostStateReducer::Advance(uint64_t now_ms) {
   if (state_.connection == ConnectionState::kIncompatible || !state_.has_seen_host) return;
   const uint64_t age = now_ms - state_.host_last_seen_ms;
+  if (age >= 3000) state_.cpu.freshness = protocol::Freshness::kStale;
   if (age >= 15000)
     state_.connection = ConnectionState::kDisconnected;
   else if (age >= 3000) {
     state_.connection = ConnectionState::kStale;
-    state_.cpu.freshness = protocol::Freshness::kStale;
   }
   if (state_.ram.has_data && now_ms - state_.ram.received_at_ms >= 3000)
     state_.ram.freshness = protocol::Freshness::kStale;
@@ -133,6 +135,16 @@ void HostStateReducer::Advance(uint64_t now_ms) {
   if (state_.network.has_data) DeriveNetworkFreshness(&state_.network, now_ms);
 }
 void HostStateReducer::MarkIncompatible() { state_.connection = ConnectionState::kIncompatible; }
+void HostStateReducer::ForgetHost() {
+  HostState fresh;
+  fresh.time_available = state_.time_available;
+  fresh.utc_anchor_ms = state_.utc_anchor_ms;
+  fresh.utc_anchor_monotonic_ms = state_.utc_anchor_monotonic_ms;
+  fresh.has_utc_offset = state_.has_utc_offset;
+  fresh.utc_offset_minutes = state_.utc_offset_minutes;
+  fresh.boot_identity = state_.boot_identity;
+  state_ = std::move(fresh);
+}
 void HostStateReducer::CorrectTime() { state_.time_available = true; }
 void HostStateReducer::SetUtcAnchor(uint64_t utc_ms, uint64_t monotonic_ms,
                                     std::optional<int16_t> local_offset_minutes) {

@@ -46,7 +46,7 @@ void HostLink::OnResult(const protocol::FrameStream::Result& result) {
       OnPair(envelope);
       break;
     case protocol::MessageType::kCommand:
-      OnCommand(envelope);
+      OnCommand(result.decoded);
       break;
     default:
       break;  // HelloReply/CommandReply/Error are Host-bound; ignore.
@@ -86,6 +86,17 @@ void HostLink::OnPair(const protocol::Envelope& envelope) {
     return;
   }
   const auto& pair = *envelope.pair;
+  // A repeat (the Host saw no reply): opening the session again would reset its
+  // sequences and let old frames replay, and asking again would extend the prompt.
+  if (phase_ == LinkPhase::kSessionOpen && envelope.session == session_ &&
+      pair.sender_identity == host_) {
+    SendPairReply();
+    return;
+  }
+  if (phase_ == LinkPhase::kAwaitingConfirmation && envelope.session == pending_session_ &&
+      pair.sender_identity == pending_host_ && pair.matching_code == pending_code_) {
+    return;
+  }
   const auto paired_host = store_.PairedHost();
   const bool names_this_device = pair.intended_peer_identity == kZeroIdentity ||
                                  pair.intended_peer_identity == store_.DeviceIdentity();
@@ -119,18 +130,25 @@ void HostLink::ConfirmPairing(bool accepted) {
 void HostLink::OpenSession(const Identity& session, const Identity& host, uint32_t code) {
   session_ = session;
   host_ = host;
-  cached_command_.reset();
+  code_ = code;
+  applied_command_.reset();
   tx_sequence_ = 0;
+  // Another Mac must not appear beside the last one's readings.
+  if (state_host_ && *state_host_ != host) feed_.ForgetHost();
+  state_host_ = host;
   feed_.StartSession(session);
   phase_ = LinkPhase::kSessionOpen;
   diagnostics_.fault = LinkFault::kNone;
+  SendPairReply();
+}
 
+void HostLink::SendPairReply() {
   protocol::Envelope reply;
   reply.type = protocol::MessageType::kPair;
-  reply.session = session;
+  reply.session = session_;
   reply.pair = protocol::PairBody{.sender_identity = store_.DeviceIdentity(),
-                                  .intended_peer_identity = host,
-                                  .matching_code = code};
+                                  .intended_peer_identity = host_,
+                                  .matching_code = code_};
   Send(std::move(reply));
 }
 
@@ -141,31 +159,37 @@ void HostLink::CloseSession() {
   }
 }
 
-void HostLink::Unpair() {
-  store_.ClearPairedHost();
+bool HostLink::Unpair() {
+  if (!store_.ClearPairedHost()) return false;
   CloseSession();
+  return true;
 }
 
-void HostLink::OnCommand(const protocol::Envelope& envelope) {
+void HostLink::OnCommand(const protocol::Decoded& decoded) {
+  const auto& envelope = decoded.envelope;
   if (!envelope.command || envelope.session != session_) return;
   const auto& command = *envelope.command;
-  const bool retry = cached_command_ && *cached_command_ == command.command_identity;
-  // A retry is answered from the cache even if the command itself closed the
-  // session (unpair); anything new needs an open session.
-  if (!retry && phase_ != LinkPhase::kSessionOpen) return;
+  const bool retry = applied_command_ && applied_command_->identity == command.command_identity &&
+                     applied_command_->operation == command.operation;
+  const bool open = phase_ == LinkPhase::kSessionOpen;
+  // A command uses up a sequence of the session, like a snapshot. A retry is
+  // answered whatever its sequence, and even if the command itself closed the
+  // session (unpair); anything new needs an open session and a new sequence.
+  const bool in_sequence = open && feed_.AcceptSequence(decoded);
+  if (!retry && !in_sequence) return;
   uint8_t result = 2;  // rejected
   bool close_after = false;
   if (retry) {
-    result = cached_result_;  // idempotent retry: repeat the recorded outcome
-  } else {
-    if (command.operation == 1) {
-      result = store_.PairedHost() ? 0 : 1;
-      close_after = true;
-    } else if (command.operation == 2) {
-      result = (calibration_reset_ && calibration_reset_()) ? 0 : 2;
-    }
-    cached_command_ = command.command_identity;
-    cached_result_ = result == 0 ? 1 : result;  // a retry finds it already applied
+    result = 1;  // already applied
+  } else if (command.operation == 1) {
+    // Success is only reported once it is stored: the Host forgets this display on it.
+    close_after = store_.ClearPairedHost();
+    result = close_after ? 0 : 2;
+  } else if (command.operation == 2) {
+    result = (calibration_reset_ && calibration_reset_()) ? 0 : 2;
+  }
+  if (result == 0) {
+    applied_command_ = AppliedCommand{command.command_identity, command.operation};
   }
   protocol::Envelope reply;
   reply.type = protocol::MessageType::kCommandReply;
@@ -174,10 +198,7 @@ void HostLink::OnCommand(const protocol::Envelope& envelope) {
                                         .operation = command.operation,
                                         .result = result};
   Send(std::move(reply));
-  if (close_after) {
-    store_.ClearPairedHost();
-    CloseSession();
-  }
+  if (close_after) CloseSession();
 }
 
 void HostLink::SendError(LinkErrorCode code) {

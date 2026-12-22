@@ -28,6 +28,7 @@ struct Clock : MonotonicClock {
 struct Store : PairingStore {
   Identity device{};
   std::optional<Identity> host;
+  bool can_clear = true;
   Store() { device.fill(0xD0); }
   Identity DeviceIdentity() override { return device; }
   std::optional<Identity> PairedHost() override { return host; }
@@ -36,6 +37,7 @@ struct Store : PairingStore {
     return true;
   }
   bool ClearPairedHost() override {
+    if (!can_clear) return false;
     host.reset();
     return true;
   }
@@ -81,6 +83,24 @@ std::vector<uint8_t> Snapshot(const Identity& session, uint32_t seq, uint16_t pe
                          0};
   std::vector<uint8_t> f;
   CHECK(proto::EncodeCpuSnapshot(e, cpu, &f) == proto::Error::kNone);
+  return f;
+}
+
+// A snapshot that also carries RAM.
+std::vector<uint8_t> RamSnapshot(const Identity& session, uint32_t seq) {
+  proto::Envelope e;
+  e.type = proto::MessageType::kSnapshot;
+  e.session = session;
+  e.sequence = seq;
+  proto::CpuSnapshot cpu{proto::Availability::kAvailable, 100, 0, proto::Freshness::kFresh, 0};
+  proto::SnapshotGroups groups;
+  proto::RamSnapshot ram{};
+  ram.availability = proto::Availability::kAvailable;
+  ram.used_bytes = 8;
+  ram.total_bytes = 16;
+  groups.ram = ram;
+  std::vector<uint8_t> f;
+  CHECK(proto::EncodeSnapshot(e, cpu, groups, &f) == proto::Error::kNone);
   return f;
 }
 
@@ -292,6 +312,107 @@ int main() {
     CHECK(Out(link).envelope.command->result == 1);
     link.Push(Snapshot(S1, 8, 100));
     CHECK(!link.state().has_seen_host);
+  }
+
+  {  // A repeated Pair for the open session is answered again and changes nothing.
+    Clock clock;
+    Store store;
+    store.host = H;
+    HostLink link(clock, store, 1);
+    Pairing(link, S1, H);
+    CHECK(Out(link).envelope.type == proto::MessageType::kPair);
+    link.Push(Snapshot(S1, 20, 200));
+    link.Push(Pair(S1, H, Id(0), 123456));
+    const auto again = Out(link);
+    CHECK(again.envelope.type == proto::MessageType::kPair && again.envelope.session == S1);
+    CHECK(again.envelope.pair && again.envelope.pair->matching_code == 123456u);
+    link.Push(Snapshot(S1, 1, 999));  // a replay stays rejected
+    CHECK(link.state().cpu.value_per_mille == 200);
+    link.Push(Snapshot(S1, 21, 210));
+    CHECK(link.state().cpu.value_per_mille == 210);
+  }
+
+  {  // A repeated Pair while the prompt is up keeps the prompt and its deadline.
+    Clock clock;
+    Store store;
+    HostLink link(clock, store, 1);
+    Pairing(link, S1, H);
+    clock.now += kPairingConfirmTimeoutMs - 1;
+    link.Push(Pair(S1, H, Id(0), 123456));
+    CHECK(link.pending_code() == 123456u && link.TakeOutgoing().empty());
+    clock.now += 1;
+    link.Tick();
+    CHECK(ErrorCode(Out(link)) == 3);
+  }
+
+  {  // Commands share the session's sequence with snapshots.
+    Clock clock;
+    Store store;
+    store.host = H;
+    HostLink link(clock, store, 1);
+    int resets = 0;
+    link.SetCalibrationResetHandler([&] {
+      ++resets;
+      return true;
+    });
+    Pairing(link, S1, H);
+    link.Push(Snapshot(S1, 20, 200));
+    link.TakeOutgoing();
+    link.Push(Command(S1, 10, 77, 2));  // older than the snapshot
+    CHECK(link.TakeOutgoing().empty() && resets == 0);
+    link.Push(Command(S1, 21, 77, 2));
+    CHECK(Out(link).envelope.command->result == 0 && resets == 1);
+    link.Push(Command(S1, 21, 77, 2));  // the same frame again: the cached reply
+    CHECK(Out(link).envelope.command->result == 1 && resets == 1);
+    link.Push(Snapshot(S1, 21, 999));  // a command uses up its sequence
+    CHECK(link.state().cpu.value_per_mille == 200);
+    link.Push(Command(S1, 22, 77, 1));  // same identity, another operation: not a retry
+    CHECK(Out(link).envelope.command->result == 0);
+    CHECK(!store.host);
+  }
+
+  {  // Success is reported only once it is stored; a failure can be retried.
+    Clock clock;
+    Store store;
+    store.host = H;
+    HostLink link(clock, store, 1);
+    bool resettable = false;
+    link.SetCalibrationResetHandler([&] { return resettable; });
+    Pairing(link, S1, H);
+    link.TakeOutgoing();
+    store.can_clear = false;
+    link.Push(Command(S1, 1, 80, 1));
+    CHECK(Out(link).envelope.command->result == 2);
+    CHECK(store.host == H && link.phase() == LinkPhase::kSessionOpen);
+    store.can_clear = true;
+    link.Push(Command(S1, 2, 81, 2));
+    CHECK(Out(link).envelope.command->result == 2);
+    resettable = true;
+    link.Push(Command(S1, 3, 81, 2));
+    CHECK(Out(link).envelope.command->result == 0);
+    link.Push(Command(S1, 4, 80, 1));
+    CHECK(Out(link).envelope.command->result == 0);
+    CHECK(!store.host && link.phase() == LinkPhase::kNegotiated);
+  }
+
+  {  // Another Mac never inherits the last one's readings; the same Mac keeps them.
+    Clock clock;
+    Store store;
+    store.host = H;
+    HostLink link(clock, store, 1);
+    Pairing(link, S1, H);
+    link.Push(RamSnapshot(S1, 1));
+    Pairing(link, S2, H);  // the same Mac reconnects
+    CHECK(link.state().ram.has_data);
+    link.Unpair();
+    CHECK(link.state().ram.has_data);  // still the last readings, not yet replaced
+    link.Push(Hello(1, 0, 1'700'000'000'000ULL));
+    link.Push(Pair(S1, H2, Id(0), 222222));
+    link.ConfirmPairing(true);
+    CHECK(!link.state().ram.has_data && !link.state().has_seen_host);
+    CHECK(link.state().utc_anchor_ms == 1'700'000'000'000ULL);  // the new Mac's time stays
+    link.Push(Snapshot(S1, 1, 500));
+    CHECK(!link.state().ram.has_data && link.state().cpu.value_per_mille == 500);
   }
 
   {  // Retained state survives unpair; a stale display stays truthful.

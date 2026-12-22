@@ -18,6 +18,13 @@ int main() {
   if (cyd::protocol::Decode(wire, &d) != cyd::protocol::Error::kNone) return 1;
   firmware::domain::HostStateReducer state(42);
   state.ApplySnapshot(d, 1000, 900);
+  firmware::domain::HostStateReducer jumped(42);
+  jumped.ApplySnapshot(d, 1000, 900);
+  jumped.Advance(16000);
+  if (jumped.state().cpu.freshness != cyd::protocol::Freshness::kStale) {
+    std::fprintf(stderr, "CPU must be stale when time jumps directly to disconnected\n");
+    return 1;
+  }
   state.Advance(4000);
   if (state.state().connection != firmware::domain::ConnectionState::kStale) return 2;
   state.Advance(16000);

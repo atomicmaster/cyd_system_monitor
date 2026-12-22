@@ -43,6 +43,11 @@ class HostFeed {
   void RequireExplicitSession() { explicit_session_ = true; }
   void EndSession() { session_open_ = false; }
   bool session_open() const { return session_open_; }
+  // Takes the next sequence of the open session for a control message; false,
+  // counted as rejected, when it is stale. Snapshots take theirs in Push.
+  bool AcceptSequence(const protocol::Decoded& decoded);
+  // Drops the readings retained from a Host that is being replaced.
+  void ForgetHost() { reducer_.ForgetHost(); }
   // Called for every framed result that is not an applied snapshot: control
   // messages, and decode errors (so the link can answer an incompatible
   // major with an Error message).

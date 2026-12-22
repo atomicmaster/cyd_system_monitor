@@ -165,6 +165,9 @@ class HostStateReducer {
                      uint64_t resolved_source_time_ms);
   void Advance(uint64_t now_ms);
   void MarkIncompatible();
+  // Back to never having seen a Host. The time anchor stays: the Hello that
+  // set it came from the new Host.
+  void ForgetHost();
   void CorrectTime();  // Existing evidence is intentionally not rewritten.
   void SetUtcAnchor(uint64_t utc_ms, uint64_t monotonic_ms,
                     std::optional<int16_t> local_offset_minutes = std::nullopt);

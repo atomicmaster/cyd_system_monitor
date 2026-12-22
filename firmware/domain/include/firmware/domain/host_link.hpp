@@ -65,9 +65,11 @@ class HostLink {
 
   // Touch confirmation of the pending code.
   void ConfirmPairing(bool accepted);
-  // Local explicit unpair (touch UI); retained state is untouched.
-  void Unpair();
-  // Runs when a Host asks for a calibration reset; returns whether it applied.
+  // Local explicit unpair (touch UI); retained state is untouched. False, with
+  // the session still open, when the store could not forget the Host.
+  bool Unpair();
+  // Runs when a Host asks for a calibration reset; returns whether it applied
+  // durably. A refusal is not cached, so the Host may ask again.
   void SetCalibrationResetHandler(std::function<bool()> handler) {
     calibration_reset_ = std::move(handler);
   }
@@ -97,16 +99,24 @@ class HostLink {
 
   Identity session_{};
   Identity host_{};
-  std::optional<uint32_t> cached_command_;
-  uint8_t cached_result_ = 0;
+  uint32_t code_ = 0;
+  // The Host whose readings the feed retains.
+  std::optional<Identity> state_host_;
+  // The last command that applied, so a retry repeats its outcome.
+  struct AppliedCommand {
+    uint32_t identity;
+    uint8_t operation;
+  };
+  std::optional<AppliedCommand> applied_command_;
 
   std::function<bool()> calibration_reset_;
 
   void OnResult(const protocol::FrameStream::Result& result);
   void OnHello(const protocol::Envelope& envelope);
   void OnPair(const protocol::Envelope& envelope);
-  void OnCommand(const protocol::Envelope& envelope);
+  void OnCommand(const protocol::Decoded& decoded);
   void OpenSession(const Identity& session, const Identity& host, uint32_t code);
+  void SendPairReply();
   void CloseSession();
   void SendError(LinkErrorCode code);
   void Send(protocol::Envelope envelope);
