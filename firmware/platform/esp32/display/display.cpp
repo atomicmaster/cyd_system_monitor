@@ -28,6 +28,10 @@ constexpr ledc_channel_t kBacklightChannel = LEDC_CHANNEL_0;
 constexpr ledc_mode_t kBacklightSpeedMode = LEDC_LOW_SPEED_MODE;
 constexpr ledc_timer_bit_t kBacklightDutyResolution = LEDC_TIMER_10_BIT;  // 0..1023
 
+// Height of the partial draw buffer, two bytes per pixel. Fewer rows save heap
+// and cost more render-and-flush passes: a full redraw takes ten.
+constexpr size_t kDrawBufRows = 24;
+
 esp_lcd_panel_handle_t g_panel = nullptr;
 esp_lcd_panel_io_handle_t g_panel_io = nullptr;
 
@@ -169,12 +173,12 @@ lv_display_t* InitDisplay() {
                                             firmware::domain::profile::kLogicalHeight);
   if (lv_disp == nullptr) return nullptr;
   lv_display_set_flush_cb(lv_disp, FlushCallback);
-  // 40-row partial buffer, taken from the DMA-capable internal heap rather
-  // than declared static: the ESP32 linker can only place static data in
-  // one DRAM segment, and this 25.6 KB buffer plus the LVGL pool were what
+  // Partial buffer, taken from the DMA-capable internal heap rather than
+  // declared static: the ESP32 linker can only place static data in one DRAM
+  // segment, and this buffer (25.6 KB at the time) plus the LVGL pool were what
   // pushed the M1a radio builds over that segment while the heap still had
   // >100 KB free.
-  constexpr size_t kDrawBufSize = firmware::domain::profile::kLogicalWidth * 40 * 2;
+  constexpr size_t kDrawBufSize = firmware::domain::profile::kLogicalWidth * kDrawBufRows * 2;
   void* draw_buf = heap_caps_malloc(kDrawBufSize, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
   if (draw_buf == nullptr) {
     ESP_LOGE(kTag, "draw buffer allocation failed (%u bytes)", static_cast<unsigned>(kDrawBufSize));

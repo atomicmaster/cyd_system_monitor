@@ -11,6 +11,8 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <new>
 
 #include "audio/audio.hpp"
 #include "battery/battery.hpp"
@@ -388,13 +390,18 @@ void RunRadioBleOff() { SendRadioToggle("DEV:RADIO_BLE_OFF", false, false); }
 // real protocol. Each frame is a newline-terminated "SEQ:<n>:<filler>"
 // line; this counts total bytes, detects sequence gaps, and times
 // inter-frame arrival -- not a CBOR decoder, since no wire format exists
-// yet. Held in a static buffer, not the stack, because DevConsoleTask's
+// yet. The line buffer is on the heap only while the test runs: DevConsoleTask's
 // stack is sized for short command handlers, not a snapshot-sized line.
 constexpr size_t kSerialRxTestFrameCount = 60;
 constexpr size_t kSerialRxTestMaxFrameBytes = 4096;
-char g_serial_rx_test_frame[kSerialRxTestMaxFrameBytes];
 
 void RunSerialRxTest() {
+  const std::unique_ptr<char[]> frame(new (std::nothrow) char[kSerialRxTestMaxFrameBytes]);
+  if (frame == nullptr) {
+    ESP_LOGE(kTag, "DEV:SERIAL_RX_TEST: not run, cannot allocate %zu bytes",
+             kSerialRxTestMaxFrameBytes);
+    return;
+  }
   ESP_LOGI(kTag, "DEV:SERIAL_RX_TEST: waiting for %zu frames (\"SEQ:<n>:<filler>\\n\")",
            kSerialRxTestFrameCount);
 
@@ -432,7 +439,7 @@ void RunSerialRxTest() {
 
     if (byte != '\n' && byte != '\r') {
       if (frame_len < kSerialRxTestMaxFrameBytes - 1) {
-        g_serial_rx_test_frame[frame_len++] = byte;
+        frame[frame_len++] = byte;
       } else {
         // Overlong frame: drop it and resync on the next newline, counting
         // it as a loss rather than growing an unbounded buffer.
@@ -456,17 +463,16 @@ void RunSerialRxTest() {
 
     // Parse the "SEQ:<digits>:" prefix; anything else can't be checked for
     // loss but still counts toward bytes/frames received.
-    if (frame_len > 4 && std::strncmp(g_serial_rx_test_frame, "SEQ:", 4) == 0) {
+    if (frame_len > 4 && std::strncmp(frame.get(), "SEQ:", 4) == 0) {
       size_t i = 4;
       uint32_t seq = 0;
       bool any_digit = false;
-      while (i < frame_len && g_serial_rx_test_frame[i] >= '0' &&
-             g_serial_rx_test_frame[i] <= '9') {
-        seq = seq * 10 + static_cast<uint32_t>(g_serial_rx_test_frame[i] - '0');
+      while (i < frame_len && frame[i] >= '0' && frame[i] <= '9') {
+        seq = seq * 10 + static_cast<uint32_t>(frame[i] - '0');
         ++i;
         any_digit = true;
       }
-      if (any_digit && i < frame_len && g_serial_rx_test_frame[i] == ':') {
+      if (any_digit && i < frame_len && frame[i] == ':') {
         if (have_expected && seq != expected_seq) {
           ++sequence_gaps;
         }

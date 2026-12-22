@@ -21,10 +21,10 @@ namespace {
 
 constexpr const char* kTag = "fw.radio";
 
-// The loop alone needs about 4 KiB; the rest covers the one-off WiFi/BLE
-// bring-up on this stack, whose depth is not measured yet. The init log line and
-// DEV:RADIO_STATUS report the free stack so it can be trimmed.
-constexpr uint32_t kRadioTaskStackBytes = 8192;
+// Measured on the board, WiFi/BLE bring-up on this stack included: 5,616 B of
+// 8,192 never used (about 2.6 KB used). The init log line and DEV:RADIO_STATUS
+// report the free stack.
+constexpr uint32_t kRadioTaskStackBytes = 6144;
 constexpr UBaseType_t kRadioTaskPriority = 4;  // below the HCI worker (5)
 constexpr BaseType_t kRadioTaskCore = 1;
 
@@ -74,8 +74,8 @@ class QueueRadioSink final : public domain::RadioSink {
     Observe(message);
     Flush();
     if (Send(message)) {
-      if (message.kind == domain::RadioMessageKind::kWindowReport) {
-        ++clean_sends_[Index(message.report.window.radio)];
+      if (message.kind() == domain::RadioMessageKind::kWindowReport) {
+        ++clean_sends_[Index(message.report().window.radio)];
       }
     } else {
       Lost(message);
@@ -100,7 +100,7 @@ class QueueRadioSink final : public domain::RadioSink {
       const auto code =
           static_cast<int32_t>(std::min<uint32_t>(lost_[i], std::numeric_limits<int32_t>::max()));
       // Losing reports does not turn off a receiver the runner could not stop.
-      const bool receiver_on = runner_fault_active_[i] && runner_fault_[i].fault.receiver_on;
+      const bool receiver_on = runner_fault_active_[i] && runner_fault_[i].fault().receiver_on;
       if (!Send(domain::RadioMessage::Fault(radio, domain::FaultOp::kReportQueueOverflow, code,
                                             receiver_on))) {
         return;
@@ -128,13 +128,13 @@ class QueueRadioSink final : public domain::RadioSink {
   // What the runner said, so a resync can restore it; and a fault or clear from
   // the runner replaces any report-overflow text the app loop is showing.
   void Observe(const domain::RadioMessage& message) {
-    if (message.kind == domain::RadioMessageKind::kFault) {
-      const size_t i = Index(message.fault.radio);
+    if (message.kind() == domain::RadioMessageKind::kFault) {
+      const size_t i = Index(message.fault().radio);
       runner_fault_active_[i] = true;
       runner_fault_[i] = message;
       overflow_fault_[i] = false;
-    } else if (message.kind == domain::RadioMessageKind::kFaultCleared) {
-      const size_t i = Index(message.cleared_radio);
+    } else if (message.kind() == domain::RadioMessageKind::kFaultCleared) {
+      const size_t i = Index(message.cleared_radio());
       runner_fault_active_[i] = false;
       overflow_fault_[i] = false;
     }
@@ -142,26 +142,27 @@ class QueueRadioSink final : public domain::RadioSink {
 
   void Lost(const domain::RadioMessage& message) {
     g_message_overflows.fetch_add(1, std::memory_order_relaxed);
-    switch (message.kind) {
+    switch (message.kind()) {
       case domain::RadioMessageKind::kConfigApplied:
         config_ = message;  // only the newest matters
         config_pending_ = true;
         break;
       case domain::RadioMessageKind::kFault:
       case domain::RadioMessageKind::kFaultCleared: {
-        const auto radio = message.kind == domain::RadioMessageKind::kFault ? message.fault.radio
-                                                                            : message.cleared_radio;
+        const auto radio = message.kind() == domain::RadioMessageKind::kFault
+                               ? message.fault().radio
+                               : message.cleared_radio();
         fault_[Index(radio)] = message;
         fault_pending_[Index(radio)] = true;
         break;
       }
       case domain::RadioMessageKind::kWindowStarted:
-        ++lost_[Index(message.started.radio)];
-        clean_sends_[Index(message.started.radio)] = 0;
+        ++lost_[Index(message.started().radio)];
+        clean_sends_[Index(message.started().radio)] = 0;
         break;
       case domain::RadioMessageKind::kWindowReport:
-        ++lost_[Index(message.report.window.radio)];
-        clean_sends_[Index(message.report.window.radio)] = 0;
+        ++lost_[Index(message.report().window.radio)];
+        clean_sends_[Index(message.report().window.radio)] = 0;
         break;
     }
   }

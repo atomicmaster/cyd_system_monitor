@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <limits>
 #include <map>
@@ -49,18 +50,18 @@ class FakeSink : public RadioSink {
   std::vector<WindowReport> Reports() const {
     std::vector<WindowReport> reports;
     for (const auto& m : messages) {
-      if (m.kind == RadioMessageKind::kWindowReport) reports.push_back(m.report);
+      if (m.kind() == RadioMessageKind::kWindowReport) reports.push_back(m.report());
     }
     return reports;
   }
   size_t Count(RadioMessageKind kind) const {
     return static_cast<size_t>(std::count_if(
-        messages.begin(), messages.end(), [&](const RadioMessage& m) { return m.kind == kind; }));
+        messages.begin(), messages.end(), [&](const RadioMessage& m) { return m.kind() == kind; }));
   }
   // Index of the first message of `kind` at or after `from`, or messages.size().
   size_t IndexOf(RadioMessageKind kind, size_t from = 0) const {
     for (size_t i = from; i < messages.size(); ++i) {
-      if (messages[i].kind == kind) return i;
+      if (messages[i].kind() == kind) return i;
     }
     return messages.size();
   }
@@ -302,15 +303,15 @@ struct RingRig {
 
 // What the app loop does with each message.
 void Apply(CoverageLedger& ledger, const RadioMessage& message) {
-  switch (message.kind) {
+  switch (message.kind()) {
     case RadioMessageKind::kWindowReport:
-      ledger.Record(message.report);
+      ledger.Record(message.report());
       break;
     case RadioMessageKind::kFault:
-      ledger.SetFault(message.fault.radio, FaultText(message.fault.op, message.fault.code));
+      ledger.SetFault(message.fault().radio, FaultText(message.fault().op, message.fault().code));
       break;
     case RadioMessageKind::kFaultCleared:
-      ledger.ClearFault(message.cleared_radio);
+      ledger.ClearFault(message.cleared_radio());
       break;
     default:
       break;
@@ -347,13 +348,74 @@ int main() {
         "the default plan and the widest plan both fit the message");
   }
 
+  // Every kind survives the byte copy a task queue makes, with its payload.
+  {
+    const auto queued = [](const RadioMessage& sent) {
+      RadioMessage received;
+      std::memcpy(&received, &sent, sizeof(received));
+      return received;
+    };
+    const RadioMessage fresh;
+    Expect(fresh.kind() == RadioMessageKind::kFaultCleared && fresh.cleared_radio() == Radio::kWifi,
+           "a default message is a WiFi fault-cleared");
+
+    const RadioMessage started =
+        queued(RadioMessage::WindowStarted({11, 12, Radio::kBle, 13, 14'000'000'000, 205}));
+    Expect(started.kind() == RadioMessageKind::kWindowStarted &&
+               started.started().window_id == 11 && started.started().config_generation == 12 &&
+               started.started().radio == Radio::kBle && started.started().channel == 13 &&
+               started.started().rx_start_ms == 14'000'000'000 &&
+               started.started().planned_ms == 205,
+           "kWindowStarted survives a copy");
+
+    WindowReport sent{{Radio::kBle, 9, 15'000'000'000, 205}};
+    sent.observed_ms = 200;
+    sent.dropped_events = 3;
+    sent.window_id = 21;
+    sent.config_generation = 22;
+    sent.completed_ms = 16'000'000'000;
+    sent.end = WindowEnd::kDriverFault;
+    const RadioMessage reported = queued(RadioMessage::WindowReported(sent));
+    const WindowReport& report = reported.report();
+    Expect(reported.kind() == RadioMessageKind::kWindowReport &&
+               report.window.radio == Radio::kBle && report.window.channel == 9 &&
+               report.window.start_ms == 15'000'000'000 && report.window.planned_ms == 205 &&
+               report.observed_ms == 200 && report.dropped_events == 3 && report.window_id == 21 &&
+               report.config_generation == 22 && report.completed_ms == 16'000'000'000 &&
+               report.end == WindowEnd::kDriverFault,
+           "kWindowReport survives a copy");
+
+    const RadioMessage fault =
+        queued(RadioMessage::Fault(Radio::kBle, FaultOp::kHciRejected, -7, true));
+    Expect(fault.kind() == RadioMessageKind::kFault && fault.fault().radio == Radio::kBle &&
+               fault.fault().op == FaultOp::kHciRejected && fault.fault().code == -7 &&
+               fault.fault().receiver_on,
+           "kFault survives a copy");
+
+    const RadioMessage cleared = queued(RadioMessage::FaultCleared(Radio::kBle));
+    Expect(
+        cleared.kind() == RadioMessageKind::kFaultCleared && cleared.cleared_radio() == Radio::kBle,
+        "kFaultCleared survives a copy");
+
+    const RadioMessage applied = queued(RadioMessage::ConfigApplied(
+        ToConfigApplied(31, {.wifi_channels = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14},
+                             .wifi_dwell_ms = 150,
+                             .ble_window_ms = 160})));
+    const ConfigAppliedMessage& config = applied.config();
+    Expect(applied.kind() == RadioMessageKind::kConfigApplied && config.config_generation == 31 &&
+               config.wifi_enabled && config.ble_enabled && config.channel_count == 14 &&
+               config.channels[0] == 1 && config.channels[13] == 14 &&
+               config.wifi_dwell_ms == 150 && config.ble_window_ms == 160,
+           "kConfigApplied survives a copy");
+  }
+
   // Both radios alternate; each window loses only its switching time.
   {
     Rig rig;
     rig.Steps(4);
     const auto& m = rig.sink.messages;
-    Expect(m[0].kind == RadioMessageKind::kConfigApplied && m[0].config.config_generation == 1 &&
-               m[0].config.channel_count == 11,
+    Expect(m[0].kind() == RadioMessageKind::kConfigApplied &&
+               m[0].config().config_generation == 1 && m[0].config().channel_count == 11,
            "the first step announces the initial configuration as generation 1");
     const auto reports = rig.sink.Reports();
     Expect(reports.size() == 4, "one report per window");
@@ -378,9 +440,9 @@ int main() {
                rig.driver.begun[2].generation == 1 && rig.driver.drains == 4,
            "the platform learns each window's id and drains its events before the report");
     Expect(rig.sink.Count(RadioMessageKind::kWindowStarted) == 4 &&
-               rig.sink.messages[1].kind == RadioMessageKind::kWindowStarted &&
-               rig.sink.messages[1].started.rx_start_ms == 0 &&
-               rig.sink.messages[1].started.planned_ms == 205,
+               rig.sink.messages[1].kind() == RadioMessageKind::kWindowStarted &&
+               rig.sink.messages[1].started().rx_start_ms == 0 &&
+               rig.sink.messages[1].started().planned_ms == 205,
            "each window announces its receiver start before its report");
   }
 
@@ -436,9 +498,9 @@ int main() {
     rig.Steps(1);
     Expect(rig.sink.Count(RadioMessageKind::kFault) == 1, "a failed stop raises a fault");
     const size_t fault = rig.sink.IndexOf(RadioMessageKind::kFault);
-    Expect(rig.sink.messages[fault].fault.radio == Radio::kWifi &&
-               rig.sink.messages[fault].fault.op == FaultOp::kStop &&
-               rig.sink.messages[fault].fault.code == -3,
+    Expect(rig.sink.messages[fault].fault().radio == Radio::kWifi &&
+               rig.sink.messages[fault].fault().op == FaultOp::kStop &&
+               rig.sink.messages[fault].fault().code == -3,
            "the fault names the radio, step and code");
     const auto first = rig.sink.Reports().at(0);
     Expect(first.end == WindowEnd::kDriverFault && first.observed_ms == 204,
@@ -491,7 +553,7 @@ int main() {
     rig.Steps(1);
     const size_t cleared = rig.sink.IndexOf(RadioMessageKind::kFaultCleared);
     Expect(rig.sink.Count(RadioMessageKind::kFaultCleared) == 1 &&
-               rig.sink.messages[cleared].cleared_radio == Radio::kWifi,
+               rig.sink.messages[cleared].cleared_radio() == Radio::kWifi,
            "a full plan of successful WiFi windows clears the fault");
     for (const auto& message : rig.sink.messages) Apply(ledger, message);
     Expect(ledger.fault(Radio::kWifi).empty(), "the ledger fault is cleared");
@@ -522,11 +584,11 @@ int main() {
            "the lost remainder shows as a Coverage Gap");
     size_t applied = rig.sink.IndexOf(RadioMessageKind::kConfigApplied, 1);
     Expect(applied < rig.sink.messages.size() &&
-               rig.sink.messages[applied].config.config_generation == 2 &&
-               !rig.sink.messages[applied].config.ble_enabled &&
-               rig.sink.messages[applied].config.channel_count == 1 &&
-               rig.sink.messages[applied].config.channels[0] == 6 &&
-               rig.sink.messages[applied].config.wifi_dwell_ms == 100,
+               rig.sink.messages[applied].config().config_generation == 2 &&
+               !rig.sink.messages[applied].config().ble_enabled &&
+               rig.sink.messages[applied].config().channel_count == 1 &&
+               rig.sink.messages[applied].config().channels[0] == 6 &&
+               rig.sink.messages[applied].config().wifi_dwell_ms == 100,
            "the applied configuration is announced with a bumped generation");
     Expect(applied > rig.sink.IndexOf(RadioMessageKind::kWindowReport),
            "the old window is reported before the new configuration takes over");
@@ -569,7 +631,8 @@ int main() {
     Expect(rig.sink.Count(RadioMessageKind::kConfigApplied) == 2,
            "the control that ends the wait is applied in the same step");
     rig.Steps(1);
-    Expect(rig.sink.messages.back().kind == RadioMessageKind::kWindowReport, "observation resumes");
+    Expect(rig.sink.messages.back().kind() == RadioMessageKind::kWindowReport,
+           "observation resumes");
     Expect(rig.sink.Reports().at(0).window.start_ms == 5000 &&
                rig.sink.Reports()[0].observed_ms == 204,
            "the first window after a block starts now, not at a stale deadline");
@@ -814,7 +877,7 @@ int main() {
     const size_t last =
         rig.sink.IndexOf(RadioMessageKind::kFault, rig.sink.IndexOf(RadioMessageKind::kFault) + 1);
     Expect(rig.sink.Count(RadioMessageKind::kFault) == 2 && last < rig.sink.messages.size() &&
-               rig.sink.messages[last].fault.code == -6,
+               rig.sink.messages[last].fault().code == -6,
            "a change of code while the fault is active is reported");
   }
   {
@@ -837,7 +900,7 @@ int main() {
     const size_t applied = rig.sink.IndexOf(RadioMessageKind::kConfigApplied, 1);
     const size_t cleared = rig.sink.IndexOf(RadioMessageKind::kFaultCleared);
     Expect(rig.sink.Count(RadioMessageKind::kFaultCleared) == 1 && cleared > applied &&
-               rig.sink.messages[cleared].cleared_radio == Radio::kWifi,
+               rig.sink.messages[cleared].cleared_radio() == Radio::kWifi,
            "disabling a faulted radio clears its fault");
     rig.control.pending.push_back({.wifi_enabled = true});
     rig.Steps(2);
@@ -853,7 +916,7 @@ int main() {
     Expect(rig.sink.Count(RadioMessageKind::kFaultCleared) == 0 && rig.driver.starts[1] == 0,
            "disabling a radio whose receiver is stuck on keeps its fault");
     const size_t stuck = rig.sink.IndexOf(RadioMessageKind::kFault);
-    Expect(rig.sink.messages[stuck].fault.receiver_on, "its fault says the receiver is on");
+    Expect(rig.sink.messages[stuck].fault().receiver_on, "its fault says the receiver is on");
     rig.Steps(1);  // the retry works
     Expect(rig.sink.Count(RadioMessageKind::kFaultCleared) == 1,
            "the stuck radio's fault clears once its stop succeeds");
@@ -874,9 +937,9 @@ int main() {
            "a window whose receiver broke is a fault with no observed time");
     const size_t fault = rig.sink.IndexOf(RadioMessageKind::kFault);
     Expect(rig.sink.Count(RadioMessageKind::kFault) == 1 &&
-               rig.sink.messages[fault].fault.op == FaultOp::kHardwareError &&
-               rig.sink.messages[fault].fault.code == 5 &&
-               !rig.sink.messages[fault].fault.receiver_on,
+               rig.sink.messages[fault].fault().op == FaultOp::kHardwareError &&
+               rig.sink.messages[fault].fault().code == 5 &&
+               !rig.sink.messages[fault].fault().receiver_on,
            "the fault is reported, with the receiver off");
     Expect(rig.driver.starts[1] == 3 && rig.driver.stops[1] == 3,
            "the next window starts at once: the receiver is not treated as stuck");
