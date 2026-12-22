@@ -202,6 +202,47 @@ pub fn hook_caller_pid(agent: Agent) -> Option<i32> {
     os::agent_ancestor(uid, &home, agent)
 }
 
+/// The `codex.exe` this user's Codex runs, for talking to its app server: the
+/// standalone installer's, else the native program inside npm's package (whose
+/// `codex.cmd` only starts Node). Only a path on the agent allowlist counts.
+#[cfg(windows)]
+pub fn installed_codex() -> Option<PathBuf> {
+    allowlisted_codex(&os::resolved_home()?, |path| {
+        let resolved = std::fs::canonicalize(path).ok()?;
+        let resolved = resolved.to_str()?;
+        Some(
+            resolved
+                .strip_prefix(r"\\?\")
+                .unwrap_or(resolved)
+                .to_owned(),
+        )
+    })
+}
+
+/// [`installed_codex`], with `resolve` giving the final path of a file that
+/// exists.
+#[cfg(windows)]
+fn allowlisted_codex(
+    roots: &metrics::agents::windows::WindowsRoots,
+    resolve: impl Fn(&str) -> Option<String>,
+) -> Option<PathBuf> {
+    const INSTALLS: [(bool, &str); 2] = [
+        (false, r"Programs\OpenAI\Codex\bin\codex.exe"),
+        (
+            true,
+            r"npm\node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe",
+        ),
+    ];
+    INSTALLS.iter().find_map(|&(roaming, tail)| {
+        let root = match roaming {
+            true => &roots.roaming_app_data,
+            false => &roots.local_app_data,
+        };
+        let path = resolve(&format!(r"{root}\{tail}"))?;
+        (roots.identify(&path) == Some(Agent::Codex)).then(|| PathBuf::from(path))
+    })
+}
+
 /// What the collector reports: the per-agent states and the age of the scan
 /// they come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -347,6 +388,26 @@ mod tests {
             UID,
             "/Users/tester".to_string(),
         )
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_an_allowlisted_codex_is_run() {
+        let roots = metrics::agents::windows::WindowsRoots {
+            profile: r"C:\Users\tester".into(),
+            local_app_data: r"C:\Users\tester\AppData\Local".into(),
+            roaming_app_data: r"C:\Users\tester\AppData\Roaming".into(),
+        };
+        let found = |resolve: &dyn Fn(&str) -> Option<String>| {
+            allowlisted_codex(&roots, resolve).map(|p| p.to_string_lossy().into_owned())
+        };
+        let all = |path: &str| Some(path.to_owned());
+        assert!(found(&all).unwrap().contains(r"\Programs\OpenAI\"));
+        let npm = |path: &str| path.contains(r"\npm\").then(|| path.to_owned());
+        assert!(found(&npm).unwrap().contains(r"\npm\"));
+        // A junction that leads off the allowlist is not followed to a run.
+        assert_eq!(found(&|_| Some(r"C:\tools\codex.exe".into())), None);
+        assert_eq!(found(&|_| None), None);
     }
 
     #[test]
