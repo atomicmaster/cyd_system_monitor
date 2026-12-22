@@ -989,3 +989,29 @@ fn a_first_pairing_nobody_confirms_gives_up_and_parks() {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(number(&rig.status(), "sessions"), 1, "not retried");
 }
+
+#[test]
+fn a_damaged_identity_file_is_reported_and_never_overwritten() {
+    let rig = Rig::new("damaged-identity");
+    let identity = rig.dir.join("state/identity");
+    std::fs::create_dir_all(identity.parent().unwrap()).unwrap();
+    std::fs::write(&identity, "host=not-hex\n").unwrap();
+    rig.device.plug();
+    let status = rig.wait_status("the identity problem", |s| {
+        detail(s).contains("pairing identity")
+    });
+    assert_eq!(field(&status, "state"), "stale");
+    assert!(status.contains("move it away"), "{status}");
+    assert!(rig
+        .ask(&simple_request("pair_start"))
+        .contains("\"error\":\"identity\""));
+    assert_eq!(
+        std::fs::read_to_string(&identity).unwrap(),
+        "host=not-hex\n"
+    );
+    assert_eq!(
+        number(&rig.status(), "sessions"),
+        0,
+        "the port was never opened"
+    );
+}
