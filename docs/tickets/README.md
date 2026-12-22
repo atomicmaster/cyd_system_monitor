@@ -14,6 +14,7 @@ The foundation sequence is complete: F01–F08 (M0, M1, M1a), then C01, TB01, TB
 2. Run the open physical items of **TB03, TB04, TB05 and TB07** as their tickets list them, and **TB08**'s [signing, consent, launchd and hardware steps](TB08.md#remaining-human-and-physical-steps).
 3. **TB10 and TB11** are Executable and can start once TB09 is Done. They own separate parsers and views and can run in parallel; see [Parallel waves](#parallel-waves-after-the-first-path).
 4. **TB19**'s Host work is done; see [what remains](TB19.md#remaining).
+5. **W01–W10** bring the Host to Windows ([ADR 0029](../adr/0029-support-windows-behind-one-platform-crate.md)), on the `windows-support` branch. They need no board until W04's and W09's physical checks.
 
 Commands shown in tickets that have not started are proposed deliverables. `./dev` dispatches to per-target scripts in `tools/dev/`; runtime owners add their targets and scenario commands there.
 
@@ -103,6 +104,16 @@ The dependency column repeats each ticket's prerequisite links for navigation. E
 | [R02](R02.md) | Fetch a verified release and recover USB firmware updates | Outline | [TB08](TB08.md), [TB16](TB16.md) |
 | [R03](R03.md) | Qualify the integrated MVP and publish release evidence | Outline | [R01](R01.md), [R02](R02.md) |
 | [FR01](FR01.md) | Add and verify optional speaker alerts | Outline (deferred) | Alert lifecycle and Settings interfaces |
+| [W01](W01.md) | Build and check the Host on Windows | Executable | None |
+| [W02](W02.md) | Read CPU, RAM, storage, battery and time on Windows | Executable | [W01](W01.md) |
+| [W03](W03.md) | Read network traffic and the primary interface on Windows | Executable | [W01](W01.md) |
+| [W04](W04.md) | Find and open the display's serial port on Windows | Executable | [W01](W01.md) |
+| [W05](W05.md) | Keep the Host's sockets, lock and files private on Windows | Executable | [W01](W01.md) |
+| [W06](W06.md) | Show agent presence on Windows | Executable | [W01](W01.md) |
+| [W07](W07.md) | Run the Host in the background on Windows | Executable | [W05](W05.md) |
+| [W08](W08.md) | Install agent activity hooks on Windows | Executable | [W06](W06.md) |
+| [W09](W09.md) | Name the paired computer neutrally on the display | Executable | None |
+| [W10](W10.md) | Qualify the Windows Host with a display | Outline | [W02](W02.md), [W03](W03.md), [W04](W04.md), [W05](W05.md), [W06](W06.md), [W07](W07.md), [W08](W08.md), [W09](W09.md) |
 
 ## Milestone coverage
 
@@ -124,4 +135,4 @@ Per-rule specifications for the M6 rules are in [alert-rules.md](../alert-rules.
 
 ## Deferred scope
 
-V1 history/graphs, V2 GPU/ANE/helper/platform/agent/survey features, optional speaker alerts ([FR01](FR01.md)), and unassigned advanced detections/Extreme Severity are outside this MVP backlog. See the [roadmap](../roadmap.md). Unsupported optional capability data stays explicitly unavailable; future features are not filled with fabricated values or silently pulled into foundation tickets.
+V1 history/graphs, V2 GPU/ANE/helper/Linux/agent/survey features, optional speaker alerts ([FR01](FR01.md)), and unassigned advanced detections/Extreme Severity are outside this MVP backlog. See the [roadmap](../roadmap.md). Unsupported optional capability data stays explicitly unavailable; future features are not filled with fabricated values or silently pulled into foundation tickets.

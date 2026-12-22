@@ -47,7 +47,7 @@ One JSON object per line, UTF-8, `\n`-terminated, each way.
   (`/dev/` plus at most 64 characters of `A-Za-z0-9._-`). Strings carry no escape
   sequences, keys are unique, at most 16 fields. Both sockets use the same
   parser (`metrics::flat_json::parse_flat_object`) and the same socket setup,
-  line bound and peer check (`platform_macos::ipc`), so they accept the same
+  line bound and peer check (`platform::ipc`), so they accept the same
   subset.
 - **Responses** are at most **8192 bytes**. Every response carries `"v":1` and
   `"ok"`. Success: `{"v":1,"ok":true,"cmd":"<cmd>"}` plus one payload key for

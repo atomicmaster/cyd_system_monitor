@@ -33,7 +33,7 @@ A measured aspect of the Monitored Host's current or historical operating state.
 _Avoid_: System metric, Telemetry
 
 **Physical RAM Occupied**:
-Total physical memory minus free pages, including reclaimable caches; it is a host-local headline rather than a cross-platform pressure comparison.
+Total physical memory minus what the Host's own system calls free. macOS leaves reclaimable caches in the figure, Windows leaves them out, so it is a host-local headline rather than a cross-platform pressure comparison.
 _Avoid_: App memory, Memory pressure
 
 **Apple Activity Diagnostic**:

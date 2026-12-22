@@ -190,12 +190,12 @@ state one snapshot later.
 - Parser, tracker and scripted provider: `host/metrics/src/wifi_context.rs`
   (`parse_provider_message`, `ContextTracker`, `FixtureProvider`); the
   `WifiContextProvider` trait is the seam the network collector reads.
-- Socket server: `host/platform-macos/src/wifi_context_server.rs`
+- Socket server: `host/platform/src/wifi_context_server.rs`
   (`WifiContextServer`), hosted by the daemon (`host/hostcore/src/daemon.rs`) and the
   foreground `cyd-host run`; the Swift provider is
   `macos/setup-app/Sources/SetupCore/{ProviderProtocol,ProviderRunner}.swift`.
 - Tests: `cargo test -p metrics wifi_context` and
-  `cargo test -p platform-macos wifi_context_server` (temp-dir sockets, wrong
+  `cargo test -p platform wifi_context_server` (temp-dir sockets, wrong
   uid, oversized, malformed, fuzz-style, replacement, stale socket, mode bits).
 - The Swift provider client and its wire tests are in `macos/setup-app`
   (`swift test`). The real granted/denied integration with macOS Location is

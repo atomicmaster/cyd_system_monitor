@@ -2,14 +2,14 @@
 
 # CYD System Monitor
 
-CYD System Monitor is a local desk appliance for a verified LCDWiki E32R28T touch display. It presents live metrics from one paired computer (the Host) and independently observes nearby 2.4 GHz WiFi and Bluetooth Low Energy activity using the display's ESP32 radio. The Host side is built to be cross-platform: the MVP supports macOS on Apple Silicon, and Linux and then Windows Hosts follow in V2 ([roadmap](docs/roadmap.md)), on the same platform-neutral metric contract ([ADR 0005](docs/adr/0005-use-a-portable-host-metric-contract.md)).
+CYD System Monitor is a local desk appliance for a verified LCDWiki E32R28T touch display. It presents live metrics from one paired computer (the Host) and independently observes nearby 2.4 GHz WiFi and Bluetooth Low Energy activity using the display's ESP32 radio. The Host side is built to be cross-platform: the MVP supports macOS on Apple Silicon, Windows is in progress ([W01](docs/tickets/W01.md)) and Linux follows in V2 ([roadmap](docs/roadmap.md)), on the same platform-neutral metric contract ([ADR 0005](docs/adr/0005-use-a-portable-host-metric-contract.md)).
 
 Feasibility validation is done and a paired Mac drives the live display; [docs/tickets/README.md](docs/tickets/README.md) says what is finished and what remains. The accepted product brief is in [BRAINSTORM.md](BRAINSTORM.md), the implementation sequence is in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md), and the domain glossary is in [CONTEXT.md](CONTEXT.md).
 
 ## MVP boundary
 
 - LCDWiki E32R28T touch display in 320×240 landscape orientation
-- Apple Silicon Host running macOS 26 or newer (the first Host platform; Linux and Windows come later)
+- Apple Silicon Host running macOS 26 or newer (the first Host platform; Windows is in progress, Linux comes later)
 - Rust Host daemon and CLI plus SwiftUI setup/status application
 - ESP-IDF C++ firmware with LVGL
 - complete one-second Host Metric snapshots over versioned CBOR on physical USB
