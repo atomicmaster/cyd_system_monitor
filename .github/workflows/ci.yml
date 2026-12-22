@@ -48,6 +48,21 @@ jobs:
         run: brew install cmake ninja
       - run: ./dev check firmware
 
+  windows:
+    # The lanes that build on Windows. common.sh imports the Visual Studio
+    # compiler; CMake, Ninja, Python and rustup come with the image.
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [protocol, firmware, simulator, host]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust
+        run: rustup show
+      - run: ./dev check ${{ matrix.lane }}
+        shell: bash
+
   firmware-image:
     # Builds the actual ESP32 image via the pinned ESP-IDF container.
     # Verified locally with a manually installed ESP-IDF v5.3.2 (see
