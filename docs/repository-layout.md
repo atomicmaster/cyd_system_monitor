@@ -1,15 +1,16 @@
 <!-- SPDX-License-Identifier: CC-BY-SA-4.0 -->
 
-# Planned repository layout
+# Repository layout
 
 ```text
 /
 ├── firmware/                 ESP-IDF C++ application and host-native domain tests
-├── host/                     Rust workspace: daemon, CLI, platform adapters; helper in V2
+├── host/                     Rust workspace: daemon, CLI, platform adapters, agent plugin; helper in V2
 ├── macos/setup-app/          SwiftUI setup/status app; local Device Manager in V2
 ├── protocol/                 schema, compatibility rules, golden vectors, decoder
 ├── simulator/                synthetic Host Metrics and Radio Observation replay
 ├── hardware/profiles/        isolated board profiles and local vendor caches
+├── tools/                    ./dev target scripts and hardware session helpers
 └── docs/                     product design and architectural decisions
 ```
 

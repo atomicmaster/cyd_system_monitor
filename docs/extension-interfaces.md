@@ -10,7 +10,7 @@ contracts only and are refined by TB09, TB13, and TB16.
 ## Adding a metric (proven: CPU, RAM, Storage, Battery, Agents, Network)
 
 A metric is a *group* in the complete snapshot, one collector on the Host, and
-one card on the display. Each step has its own files. The wire and device-state
+one card on the display (Agents has the Agents bar, `firmware/domain/src/agents_bar.cpp`, instead of a card). Each step has its own files. The wire and device-state
 steps edit shared protocol and state code and are done one metric at a time;
 every other shared edit is one line in a list.
 
@@ -48,8 +48,8 @@ Rules every group follows:
 - A CPU snapshot with UTC is 61 bytes worst case; the RAM group adds at most 33
   (map key, five fields with 64-bit counts); the Storage group adds at most 58
   (eight fields, four 64-bit and two 32-bit values); the Battery group adds at most 38
-  (ten fields, four 16-bit values, four one-byte enums, two 32-bit ages); the Agents group adds at most 16
-  (five fields: availability, one 32-bit age, three one-byte agent states); the Network group adds at most 98 (thirteen fields: two 64-bit rates, two 32-bit ages, a 32-byte SSID, two MAC addresses), over the 64-byte budget and covered by a maximum-size fixture. The snapshot body accepts up to 10 keys. Frame limit is 2,048; the link
+  (ten fields, four 16-bit values, four one-byte enums, two 32-bit ages); the Agents group adds at most 20
+  (seven fields: availability, one 32-bit age, five one-byte agent states); the Network group adds at most 108 (fourteen fields: two 64-bit rates, two 32-bit ages, a 32-byte SSID, two MAC addresses, a list of up to eight link kinds), over the 64-byte budget and covered by a maximum-size fixture. The snapshot body accepts up to 10 keys. Frame limit is 2,048; the link
   carries about 11 KB/s at 115,200 baud, so one complete snapshot per second
   uses well under 1%.
 - Budget for the six MVP cards: up to 64 bytes per group, so all groups plus the

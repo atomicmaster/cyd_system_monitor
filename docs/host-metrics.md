@@ -9,17 +9,17 @@ The macOS adapter runs in the logged-in Operator's per-user LaunchAgent. Ordinar
 | Host Metric | Meaning | macOS source | Default cadence |
 |---|---|---|---:|
 | CPU use | Delta of user, nice, and system ticks relative to all CPU ticks | Public Mach `host_statistics(HOST_CPU_LOAD_INFO)` | 1 s |
-| Physical RAM Occupied | Physical total minus free pages; includes reclaimable caches | Public `hw.memsize` and Mach `HOST_VM_INFO64` | 1 s |
-| Root disk capacity | Capacity and available space of the filesystem containing `/`; APFS volumes are not summed | Public Foundation filesystem capacity API | 30 s |
+| Physical RAM Occupied | Physical total minus free pages; includes reclaimable caches | Public `sysctlbyname("hw.memsize")`, and Mach `host_statistics64(HOST_VM_INFO64)` with `host_page_size` | 1 s |
+| Root disk capacity | Capacity and available space of the filesystem containing `/`; APFS volumes are not summed | BSD `statfs("/")`: `f_blocks` and `f_bavail` times `f_bsize`, in bytes | 30 s |
 | Disk read/write rate | Total of the byte deltas of every physical storage device, internal and external; mounted disk images (virtual interconnect) are excluded because their traffic is already counted on the disk holding the image. A device that appears makes the total unavailable for one sample; one that disappears stops counting | Public user-space IOKit `IOBlockStorageDriver` statistics | 1 s |
-| Interfaces and addresses | Up, running, non-loopback interfaces with usable addresses | Public BSD `getifaddrs` | 30 s or network change |
+| Interfaces and addresses | Up, running, non-loopback interfaces with usable addresses | BSD `getifaddrs` link entries, `SIOCGIFMEDIA` carrier and `PF_ROUTE` sysctl default routes; SystemConfiguration interface types. IP addresses are not read | 1 s; interface types 30 s or wake |
 | Network RX/TX rate | Total of the 64-bit byte-counter deltas of every Active Physical Link (CONTEXT.md); tunnels and other virtual interfaces are never counted, so VPN traffic is not counted twice. A link that joins makes the total unavailable for one sample; one that leaves stops counting | Darwin `net.link.generic.ifdata` sysctl (`NET_RT_IFLIST2` truncates byte counts to 32 bits on macOS 26) | 1 s |
 | Host Station Identity | Current `AF_LINK` address of the active WiFi interface, including macOS Private WiFi Address | Public BSD `getifaddrs` | 1 s or link change |
-| Host WiFi band/channel | Fresh current association band/channel when available; supports observable/outside-supported-coverage/unknown presentation, never continuous-coverage claims | macOS WiFi adapter; capability and permission behavior verified during M3 | 1 s or association change |
+| Host WiFi band/channel | Fresh current association band/channel when available; supports observable/outside-supported-coverage/unknown presentation, never continuous-coverage claims | CoreWLAN in the setup application, sent over the [provider socket](wifi-context-provider.md) | at least 1 s while connected, and on change |
 | Current WiFi BSS | Optional SSID/BSSID context when the Operator grants macOS Location Services access | Public CoreWLAN | 1 s or association change |
 | Battery charge/state | Current charge and charging state, or absent on hosts without a battery | Public IOPowerSources API | 30 s or power change |
 | Battery condition | Best-effort maximum capacity and condition with source age | Defensive parsing of `system_profiler SPPowerDataType -json` | 1 h |
-| Agent Activity | Exact same-user resolved-binary-path matches for Codex, Claude, Grok Build, Gemini (`agy`), and OpenCode; activity remains unknown without an adapter signal | `libproc` plus AppKit workspace APIs | 5 s |
+| Agent Activity | Exact same-user resolved-binary-path matches for Codex, Claude, Grok Build, Gemini (`agy`), and OpenCode; activity remains unknown without an adapter signal | `libproc` (`proc_listallpids`, `proc_pidinfo`, `proc_pidpath`), plus the event files the agents' hooks write | 5 s |
 
 ## V2 Apple Activity Diagnostics
 
@@ -35,7 +35,7 @@ Metric Availability uses available, unsupported, absent, temporarily unavailable
 
 ## Privacy
 
-Agent adapters inspect same-user process identities and exact resolved executable or bundle paths, never a bare process name, so an unrelated same-named binary is never mistaken for the supported agent; Grok Build's `grok` executable in particular is only recognized under its documented `~/.grok/bin` install path because Homebrew separately distributes an unrelated tool under the same bare name. Gemini's `agy` is only recognized at `~/.local/bin/agy`, and OpenCode only at its versioned Homebrew Cellar path `.../Cellar/opencode-v2/<version>/bin/opencode` (the `/opt/homebrew/bin/opencode` link resolves to it). Busy and idle come only from each agent's own hooks through `cyd-host agent-event`, never from CPU use. Adapters do not inspect command-line arguments, which may contain secrets and do not provide trustworthy task state.
+Agent adapters inspect same-user process identities and exact resolved executable or bundle paths, never a bare process name, so an unrelated same-named binary is never mistaken for the supported agent; Grok Build's `grok` executable in particular is only recognized under `~/.grok` (`bin/grok`, or the versioned download it links to) because Homebrew separately distributes an unrelated tool under the same bare name. Gemini's `agy` is only recognized at `~/.local/bin/agy`, and OpenCode only at its versioned Homebrew Cellar path `.../Cellar/opencode-v2/<version>/bin/opencode` (the `/opt/homebrew/bin/opencode` link resolves to it). Busy and idle come only from each agent's own hooks through `cyd-host agent-event`, never from CPU use. Adapters do not inspect command-line arguments, which may contain secrets and do not provide trustworthy task state.
 
 macOS gates CoreWLAN SSID/BSSID behind Location Services even though the product does not need coordinates. A foreground setup surface may request this optional permission only after explaining that it enables connected-WiFi identity and stronger Alert correlation; the Operator may skip or deny it without disabling monitoring. No coordinates or movement history are collected or retained.
 

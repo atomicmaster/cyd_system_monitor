@@ -4,7 +4,7 @@
 
 This plan turns the accepted product brief into runnable vertical milestones. [docs/mvp-validation.md](docs/mvp-validation.md) is the release gate, [CONTEXT.md](CONTEXT.md) defines domain language, and the ADRs constrain implementation choices.
 
-The product scope is ready for feasibility validation. Its primary goal is a system dashboard with ambient 2.4 GHz WiFi and BLE awareness. Combined hardware performance and retained-history capacities remain unverified; M1a resolves those constraints before the full Host application and UI work.
+Feasibility validation (M1a) is done and a paired Mac drives the live display; current status is in the [ticket backlog](docs/tickets/README.md). The product's primary goal is a system dashboard with ambient 2.4 GHz WiFi and BLE awareness.
 
 The [tracer-bullet backlog](docs/tickets/README.md) breaks this plan into owned, dependency-linked tickets. M0–M7 are acceptance milestones, not one-agent assignments or a requirement to finish every layer before exercising a small end-to-end path. M1a remains a hard prerequisite for production protocol/domain and Host/UI slices. After that gate, ticket dependencies control execution and each milestone closes only when its full exit criteria pass on the integrated physical build. The first working Host path is the negotiated CPU snapshot through USB to the display, including stale state and reconnect.
 

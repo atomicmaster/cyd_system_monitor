@@ -10,7 +10,7 @@ firmware/
 ├── domain/                pure C++, no ESP-IDF headers; links into ESP32,
 │                          simulator, and native tests
 ├── main/                  ESP-IDF app entrypoint (idf.py build)
-├── platform/esp32/        board drivers (display, touch, LED, audio, storage)
+├── platform/esp32/        board drivers (display, touch, USB, radio, LED, storage, ...)
 ├── ui/                    LVGL screens and widgets
 └── tools/                 build-time generators (profile TOML -> header)
 ```
@@ -31,7 +31,7 @@ ESP-IDF must be installed and sourced (`source $IDF_PATH/export.sh`); see
 
 ```sh
 ./dev build firmware   # idf.py build
-./dev check firmware   # native domain test, no ESP-IDF required
+./dev check firmware   # format, native domain tests, parity gate; no ESP-IDF required
 ./dev run firmware -- monitor
 ```
 

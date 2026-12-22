@@ -33,6 +33,7 @@ not request Location permission unless you press the button. Contracts:
 A bare SwiftPM executable has no bundle or `Info.plist`, so macOS will not show a
 Location prompt for it. To exercise the real permission, package it as a signed
 `.app` with `NSLocationWhenInUseUsageDescription` (and whatever entitlement the
-signing setup requires), then click the button once and answer the prompt.
+signing setup requires; `./dev build macos -- --app [--sign IDENTITY]` does this,
+ad hoc by default), then click the button once and answer the prompt.
 Notarization, the product identifier and the installer are R01. See
 [TB08](../../docs/tickets/TB08.md#remaining-human-and-physical-steps).
