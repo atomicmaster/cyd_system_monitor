@@ -499,31 +499,45 @@ fn service_command(args: &[String]) -> ExitCode {
 /// problem is ignored and the exit status is always 0 (a non-zero status from a
 /// pre-tool hook would block the tool).
 fn agent_event(args: &[String]) -> ExitCode {
-    use io::{IsTerminal, Read};
-    use metrics::agents::HookActivity;
-    // Agents write JSON (which can include the prompt) to a hook's stdin; drain
-    // it unread so the writer never sees a broken pipe.
-    let stdin = io::stdin();
-    if !stdin.is_terminal() {
-        let _ = io::copy(&mut stdin.lock().take(1 << 20), &mut io::sink());
+    record_agent_event(args);
+    drain_stdin(Duration::from_secs(2));
+    ExitCode::SUCCESS
+}
+
+/// Agents write JSON (which can include the prompt) to a hook's stdin; drain it
+/// unread so the writer never sees a broken pipe. One that never closes it is
+/// not waited for longer than `limit`.
+fn drain_stdin(limit: Duration) {
+    use io::IsTerminal;
+    if io::stdin().is_terminal() {
+        return;
     }
+    let (done, drained) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+        let _ = done.send(());
+    });
+    let _ = drained.recv_timeout(limit);
+}
+
+fn record_agent_event(args: &[String]) {
+    use metrics::agents::HookActivity;
     let activity = match (
         args.get(1).map(String::as_str),
         args.get(2).map(String::as_str),
     ) {
         (Some(agent), Some("busy")) => (agent, HookActivity::Busy),
         (Some(agent), Some("idle")) => (agent, HookActivity::Idle),
-        _ => return ExitCode::SUCCESS,
+        _ => return,
     };
     let (agent, activity) = activity;
     let Some(agent) = metrics::agents::Agent::from_slug(agent) else {
-        return ExitCode::SUCCESS;
+        return;
     };
     if let Some(pid) = platform::agents::hook_caller_pid(agent) {
         let _ =
             platform::agents::record_hook_event(&paths::agent_events_dir(), agent, pid, activity);
     }
-    ExitCode::SUCCESS
 }
 
 fn main() -> ExitCode {

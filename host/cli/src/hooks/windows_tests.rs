@@ -40,6 +40,7 @@ fn a_folder_named_like_a_shell_word_is_part_of_the_path() {
     for binary in [
         r"C:\call center\cyd-host.exe",
         r"C:\a \call me\cyd-host.exe",
+        r"C:\agent-event codex busy\cyd-host.exe",
         "/Users/a/call center/cyd-host",
         "/Users/a/call me/it's/cyd-host",
     ] {
@@ -157,21 +158,61 @@ fn an_older_form_is_outdated_replaced_and_removed() {
 }
 
 #[test]
+fn another_programs_exec_hook_with_our_words_is_not_ours() {
+    let claude = adapter_for("claude").unwrap();
+    for (command, args) in [
+        ("logger.exe", r#"["agent-event","claude","busy"]"#),
+        (
+            "C:/x/cyd-host.exe",
+            r#"["agent-event","claude","busy","more"]"#,
+        ),
+        ("C:/x/cyd-host.exe", r#"["agent-event","claude","other"]"#),
+        ("C:/x/cyd-host.exe", r#"["status"]"#),
+    ] {
+        let hook = format!(r#"{{"type":"command","command":"{command}","args":{args}}}"#);
+        let text = format!(r#"{{"hooks":{{"Stop":[{{"hooks":[{hook}]}}]}}}}"#);
+        assert_eq!(
+            adapters::remove(claude, Some(&text)),
+            Ok(Edit::Unchanged),
+            "{hook}"
+        );
+        let after = written(adapters::install(claude, Some(&text), BIN));
+        let removed = written(adapters::remove(claude, Some(&after)));
+        assert_eq!(
+            json::parse(&removed).unwrap(),
+            json::parse(&text).unwrap(),
+            "{hook}"
+        );
+    }
+}
+
+#[test]
+fn a_foreign_hook_in_the_gemini_group_outlives_ours() {
+    let gemini = adapter_for("gemini").unwrap();
+    let text =
+        r#"{"cyd-activity":{"enabled":true,"Stop":[{"type":"command","command":"theirs"}]}}"#;
+    let after = written(adapters::install(gemini, Some(text), BIN));
+    assert_eq!(state("gemini", &after, BIN), HookState::Installed);
+    let removed = written(adapters::remove(gemini, Some(&after)));
+    assert_eq!(json::parse(&removed).unwrap(), json::parse(text).unwrap());
+}
+
+#[test]
 fn a_path_a_shell_would_change_is_refused_for_that_agent_only() {
     let works = |slug: &str, binary: &str| {
         invocation(adapter_for(slug).unwrap(), binary, HookActivity::Busy).is_ok()
     };
     for bad in ["%TEMP%", "a^b", "$home", "a`b", "a\u{201d}b"] {
         let binary = format!(r"C:\x {bad}\cyd-host.exe");
-        assert!(
-            !works("codex", &binary) && !works("gemini", &binary),
-            "{bad}"
-        );
+        assert!(!works("codex", &binary), "{bad}");
+        assert_eq!(works("gemini", &binary), !bad.contains(['%', '^']), "{bad}");
         assert!(works("claude", &binary) && works("grok", &binary), "{bad}");
     }
     let joined = r"C:\R&D\cyd-host.exe";
     assert!(!works("codex", joined) && works("gemini", joined));
     assert!(works("codex", r"C:\R & D\cyd-host.exe"));
+    let joined = r"C:\a(b)\cyd-host.exe";
+    assert!(!works("codex", joined) && works("gemini", joined));
 }
 
 #[test]
@@ -409,6 +450,42 @@ mod real {
         }
         assert!(run("remove").iter().all(|o| o.fine));
         assert_eq!(fs::read_to_string(&claude).unwrap(), original);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_mark_codex_cannot_read_and_a_lost_last_newline_are_mended_by_install() {
+        let home = std::env::temp_dir().join(format!("cyd-hooks-mend-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let binary = std::env::current_exe().unwrap();
+        let ctx = Context {
+            home: &home,
+            binary: binary.to_str().unwrap(),
+            unix_seconds: 0,
+            codex: &Unchecked,
+        };
+        let run = |action: &str| {
+            let args = [action, "codex", "opencode"].map(String::from);
+            execute(&parse_args(&args).unwrap(), &ctx)
+        };
+        let codex = home.join(".codex/hooks.json");
+        let plugin = home.join(".config/opencode/plugins/cyd-system-monitor.js");
+        fs::create_dir_all(codex.parent().unwrap()).unwrap();
+        fs::create_dir_all(home.join(".config/opencode")).unwrap();
+        assert!(run("install").iter().all(|o| o.fine));
+        assert!(run("status").iter().all(|o| o.lines[0] == "installed"));
+        let good = [&codex, &plugin].map(|file| fs::read_to_string(file).unwrap());
+        fs::write(&codex, format!("\u{feff}{}", good[0])).unwrap();
+        fs::write(&plugin, good[1].trim_end()).unwrap();
+        for outcome in run("status") {
+            assert!(outcome.lines[0].starts_with("outdated"), "{outcome:?}");
+        }
+        assert!(run("install").iter().all(|o| o.fine));
+        assert!(run("status").iter().all(|o| o.lines[0] == "installed"));
+        assert_eq!(
+            [&codex, &plugin].map(|file| fs::read_to_string(file).unwrap()),
+            good
+        );
         let _ = fs::remove_dir_all(&home);
     }
 }

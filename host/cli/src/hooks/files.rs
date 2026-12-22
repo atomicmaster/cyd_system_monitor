@@ -195,6 +195,13 @@ pub fn apply(
             }
         }
         Edit::Write(text) => {
+            // What could not be read again could not be removed either.
+            if text.len() > MAX_BYTES {
+                return Err(format!(
+                    "{} would become larger than {MAX_BYTES} bytes; nothing was written",
+                    path.display()
+                ));
+            }
             let dir = path.parent().ok_or("config file has no directory")?;
             if !dir.is_dir() {
                 if !config_dir.is_dir() {

@@ -6,8 +6,8 @@
 //! system; `files.rs` reads and writes, `mod.rs` ties the two together.
 //!
 //! A hook is "ours" when its command contains `agent-event <slug> ` (the
-//! agent's slug followed by a space), or its `args` start with `agent-event`
-//! and the slug. That is how status, re-pointing and removal find our entries
+//! agent's slug followed by a space), or it runs a `cyd-host` with exactly our
+//! three `args`. That is how status, re-pointing and removal find our entries
 //! among an agent's other hooks, which are never touched. Adding an agent is
 //! one entry in [`ADAPTERS`] plus a config fixture in `fixtures/hooks/`.
 //!
@@ -258,16 +258,15 @@ fn shell_command(launch: Launch, binary: &str, tail: &str) -> Result<String, Str
         return Ok(format!("{binary} {tail}"));
     }
     let expands = |c: char| {
-        matches!(
-            c,
-            '"' | '%' | '^' | '$' | '`' | '\u{201c}' | '\u{201d}' | '\u{201e}'
-        )
+        matches!(c, '"' | '%' | '^')
+            || launch == Launch::PowerShellOrCmd
+                && matches!(c, '$' | '`' | '\u{201c}' | '\u{201d}' | '\u{201e}')
     };
     // PowerShell drops the quotes around an argument without white space, and
     // `cmd.exe` then reads these as its own.
     let unquoted = launch == Launch::PowerShellOrCmd
         && !binary.contains(char::is_whitespace)
-        && binary.contains(['&', '|', '<', '>', '=', ',', ';']);
+        && binary.contains(['&', '|', '<', '>', '(', ')', '=', ',', ';']);
     if binary.contains(expands) || unquoted {
         return Err(format!(
             "the agent's shell would not read the path {binary} as written; \
@@ -337,21 +336,29 @@ pub fn is_ours(command: &str, slug: &str) -> bool {
     command.contains(&marker(slug))
 }
 
-/// The `args` of an exec form that is ours.
-fn our_args<'a>(handler: &'a Json, slug: &str) -> Option<&'a [Json]> {
-    let args = handler.get("args")?.as_array()?;
-    let word = |n: usize| args.get(n).and_then(Json::as_str);
-    (word(0) == Some("agent-event") && word(1) == Some(slug)).then_some(args)
+/// The activity an exec form of ours reports. Someone else's program may take
+/// the same words, so the program and every argument count.
+fn exec_activity(handler: &Json, slug: &str) -> Option<HookActivity> {
+    let program = handler_command(handler)?.rsplit(['/', '\\']).next()?;
+    let [event, agent, activity] = handler.get("args")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let ours = matches!(respelled(program).as_str(), "cyd-host")
+        && event.as_str() == Some("agent-event")
+        && agent.as_str() == Some(slug);
+    activity_of(activity.as_str()?).filter(|_| ours)
 }
 
 fn handler_is_ours(handler: &Json, slug: &str) -> bool {
-    handler_command(handler).is_some_and(|c| is_ours(c, slug) || our_args(handler, slug).is_some())
+    handler_command(handler).is_some_and(|c| is_ours(c, slug))
+        || exec_activity(handler, slug).is_some()
 }
 
 /// The binary path and reported activity in one of our commands.
 fn parse_command(command: &str, slug: &str) -> Option<(String, Option<HookActivity>)> {
     let marker = marker(slug);
-    let at = command.find(&marker)?;
+    // The last one: the path before it may hold the same words.
+    let at = command.rfind(&marker)?;
     let mut head = command[..at].trim();
     // What the Windows forms put before a quoted path: `call`, alone or handed
     // to `cmd.exe`. The same letters inside a path are part of it.
@@ -469,11 +476,8 @@ fn judge(
 ) -> EventState {
     let command = handler_command(handler).unwrap_or_default();
     let windows = is_windows_path(binary);
-    let parsed = match our_args(handler, adapter.slug()) {
-        Some(args) => {
-            let word = args.get(2).and_then(Json::as_str);
-            Some((command.to_string(), word.and_then(activity_of)))
-        }
+    let parsed = match exec_activity(handler, adapter.slug()) {
+        Some(activity) => Some((command.to_string(), Some(activity))),
         None => parse_command(command, adapter.slug()),
     };
     let Some((path, activity)) = parsed else {
@@ -887,17 +891,20 @@ pub fn remove(adapter: &Adapter, existing: Option<&str>) -> Result<Edit, String>
     }
     container(&root, key)?;
     let mut removed = false;
-    if scope == Scope::OwnKey {
-        removed = root.remove(key);
-    } else if let Some(Json::Obj(fields)) = root.get_mut(key) {
+    if let Some(Json::Obj(fields)) = root.get_mut(key) {
         fields.retain_mut(|(_, value)| {
             let Json::Arr(list) = value else { return true };
             let touched = strip_ours(list, adapter.slug());
             removed |= touched;
             !(touched && list.is_empty())
         });
-        if removed && fields.is_empty() {
-            root.remove(key);
+        // The group under our own key goes with its settings, unless someone
+        // put a hook of theirs in it.
+        let theirs = fields
+            .iter()
+            .any(|(_, value)| matches!(value, Json::Arr(list) if !list.is_empty()));
+        if removed && fields.is_empty() || scope == Scope::OwnKey && !theirs {
+            removed = root.remove(key);
         }
     }
     if !removed {

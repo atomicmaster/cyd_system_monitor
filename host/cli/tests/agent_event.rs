@@ -11,8 +11,8 @@ const PROGRAM: &str = env!("CARGO_BIN_EXE_cyd-host");
 #[test]
 fn input_is_drained_unread_and_the_exit_status_is_always_zero() {
     let run_dir = std::env::temp_dir().join(format!("cyd-event-{}", std::process::id()));
-    // More than a pipe holds, so writing fails unless it is read.
-    let input = vec![b'{'; 256 * 1024];
+    // More than a pipe holds, so writing fails unless it is read to its end.
+    let input = vec![b'{'; 3 << 20];
     for args in [
         &["agent-event", "claude", "busy"][..],
         &["agent-event", "nobody", "busy"],
@@ -37,6 +37,21 @@ fn input_is_drained_unread_and_the_exit_status_is_always_zero() {
         );
     }
     let _ = std::fs::remove_dir_all(&run_dir);
+}
+
+#[test]
+fn an_input_that_is_never_closed_holds_the_agent_up_only_briefly() {
+    let started = std::time::Instant::now();
+    let mut child = Command::new(PROGRAM)
+        .args(["agent-event", "nobody", "busy"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut open = child.stdin.take().unwrap();
+    open.write_all(b"{}").unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    drop(open);
 }
 
 /// What the window behaviour rests on; see `build.rs`.

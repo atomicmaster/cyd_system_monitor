@@ -20,7 +20,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use adapters::{adapter_for, classify, install, remove, Adapter, HookState, ADAPTERS};
+use adapters::{
+    adapter_for, classify, install, remove, Adapter, Format, HookState, Scope, ADAPTERS,
+};
 use codex::{AppServer, CodexRpc};
 use hostcore::hooks::{HookReport, HooksProbe};
 use metrics::agents::{Agent, HookActivity};
@@ -104,7 +106,8 @@ pub struct Context<'a> {
 
 impl Context<'_> {
     fn file(&self, adapter: &Adapter) -> PathBuf {
-        self.home.join(adapter.file)
+        // By component, so Windows shows one kind of separator.
+        self.home.join(adapter.file).components().collect()
     }
 
     fn config_dir(&self, adapter: &Adapter) -> PathBuf {
@@ -133,16 +136,38 @@ fn binary_exists(path: &str) -> bool {
 
 /// A config's text as the adapters edit it, and how to write it back. Only
 /// Windows editors leave byte order marks and CRLF behind; on macOS the text is
-/// taken and written as it always was.
+/// taken and written as it always was. A file that is all ours is written our
+/// way.
 fn read_form(adapter: &Adapter, text: Option<&str>) -> (files::TextForm, Option<String>) {
     let mut form = match text {
         Some(text) if cfg!(windows) => files::TextForm::of(text),
         _ => files::TextForm::default(),
     };
     let body = text.map(|text| form.body(text));
-    // `agy` wants its hooks.json without the mark.
-    form.bom &= adapter.agent != Agent::Gemini;
+    let all_ours = matches!(
+        adapter.format,
+        Format::Plugin
+            | Format::Json {
+                scope: Scope::WholeFile,
+                ..
+            }
+    );
+    if all_ours {
+        form = files::TextForm::default();
+    }
+    form.bom &= takes_mark(adapter);
     (form, body)
+}
+
+/// Whether the agent is left a byte order mark it already had. Codex reads no
+/// config that starts with one, and `agy` only since 1.5.8.
+fn takes_mark(adapter: &Adapter) -> bool {
+    adapter.agent == Agent::Claude
+}
+
+/// Whether the file starts with a mark its agent may stop at.
+fn is_marked(adapter: &Adapter, text: Option<&str>) -> bool {
+    cfg!(windows) && !takes_mark(adapter) && text.is_some_and(|t| files::TextForm::of(t).bom)
 }
 
 /// The state of one agent's hooks on disk.
@@ -153,7 +178,12 @@ fn read_state(ctx: &Context, adapter: &Adapter) -> HookState {
     match files::read_config(&ctx.file(adapter)) {
         Ok(text) => {
             let (_, body) = read_form(adapter, text.as_deref());
-            classify(adapter, body.as_deref(), ctx.binary, &binary_exists)
+            match classify(adapter, body.as_deref(), ctx.binary, &binary_exists) {
+                HookState::Installed if is_marked(adapter, text.as_deref()) => HookState::Outdated(
+                    "the file starts with a byte order mark, which the agent may not read".into(),
+                ),
+                state => state,
+            }
         }
         Err(why) => HookState::Unreadable(why),
     }
@@ -288,7 +318,15 @@ fn grant_trust(ctx: &Context) -> String {
         Ok(hooks) => hooks,
         Err(why) => return format!("trust unknown ({why})"),
     };
-    let grants = codex::needs_grant(&hooks);
+    let installed: Vec<String> = [HookActivity::Busy, HookActivity::Idle]
+        .into_iter()
+        .filter_map(|activity| {
+            let codex = adapter_for(Agent::Codex.slug())?;
+            adapters::invocation(codex, ctx.binary, activity).ok()
+        })
+        .map(|invocation| invocation.command)
+        .collect();
+    let grants = codex::needs_grant(&hooks, &installed);
     if grants.is_empty() {
         return format!("trust: {}", codex::describe(&hooks));
     }
@@ -320,6 +358,10 @@ fn install_one(ctx: &Context, adapter: &'static Adapter, dry_run: bool, trust: b
     }
     let (form, body) = read_form(adapter, existing.as_deref());
     let edit = match install(adapter, body.as_deref(), ctx.binary) {
+        // Ours are in it, but the agent cannot read them.
+        Ok(adapters::Edit::Unchanged) if is_marked(adapter, existing.as_deref()) => {
+            form.apply(adapters::Edit::Write(body.clone().unwrap_or_default()))
+        }
         Ok(edit) => form.apply(edit),
         Err(why) => {
             return done(
