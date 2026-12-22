@@ -308,7 +308,13 @@ fn install_one(ctx: &Context, adapter: &'static Adapter, dry_run: bool, trust: b
         ));
     } else {
         let stamp = files::timestamp(ctx.unix_seconds);
-        match files::apply(&file, &edit, &ctx.config_dir(adapter), &stamp) {
+        match files::apply(
+            &file,
+            &edit,
+            &ctx.config_dir(adapter),
+            &stamp,
+            existing.as_deref(),
+        ) {
             Ok(applied) => {
                 lines.push(format!("installed in {}", file.display()));
                 lines.extend(applied.backup.map(|b| format!("backup: {}", b.display())));
@@ -355,7 +361,13 @@ fn remove_one(ctx: &Context, adapter: &'static Adapter, dry_run: bool) -> Outcom
         );
     }
     let stamp = files::timestamp(ctx.unix_seconds);
-    match files::apply(&file, &edit, &ctx.config_dir(adapter), &stamp) {
+    match files::apply(
+        &file,
+        &edit,
+        &ctx.config_dir(adapter),
+        &stamp,
+        existing.as_deref(),
+    ) {
         Ok(applied) => {
             let backup = applied
                 .backup

@@ -366,7 +366,7 @@ fn a_dry_run_changes_nothing() {
 
 #[test]
 fn unreadable_configs_are_reported_and_left_untouched() {
-    let home = Home::new("bad", &["claude", "codex", "opencode"]);
+    let home = Home::new("bad", &["claude", "codex", "opencode", "grok"]);
     home.write(
         ".claude/settings.json",
         "{\n  // a comment\n  \"hooks\": {}\n}\n",
@@ -376,11 +376,16 @@ fn unreadable_configs_are_reported_and_left_untouched() {
         ".config/opencode/plugins/cyd-system-monitor.js",
         &fixture("opencode.foreign.js"),
     );
+    // A hooks file of someone's own under our name, in a file we would own whole.
+    home.write(
+        ".grok/hooks/cyd-system-monitor.json",
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"my-own-hook"}]}]}}"#,
+    );
     let before = home.snapshot();
     let codex = no_codex();
     for args in [&["install"][..], &["remove"][..]] {
         let out = run(&home, args, &codex);
-        for slug in ["claude", "codex", "opencode"] {
+        for slug in ["claude", "codex", "opencode", "grok"] {
             assert!(
                 first(&out, slug).starts_with("config unreadable"),
                 "{slug}: {}",
