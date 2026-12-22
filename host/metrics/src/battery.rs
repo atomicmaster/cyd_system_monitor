@@ -355,20 +355,23 @@ mod json {
                             b't' => '\t',
                             b'u' => {
                                 let unit = self.hex4()?;
-                                if (0xD800..0xDC00).contains(&unit)
-                                    && self.input.get(self.pos..self.pos + 2) == Some(b"\\u")
-                                {
+                                // A surrogate is valid only as a high half
+                                // directly followed by a low half; a lone one
+                                // is malformed, as in the hook config parser.
+                                let code = if (0xD800..0xDC00).contains(&unit) {
+                                    if self.input.get(self.pos..self.pos + 2) != Some(b"\\u") {
+                                        return None;
+                                    }
                                     self.pos += 2;
                                     let low = self.hex4()?;
-                                    char::from_u32(
-                                        0x10000
-                                            + ((unit - 0xD800) << 10)
-                                            + low.wrapping_sub(0xDC00),
-                                    )
-                                    .unwrap_or('\u{fffd}')
+                                    if !(0xDC00..0xE000).contains(&low) {
+                                        return None;
+                                    }
+                                    0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00)
                                 } else {
-                                    char::from_u32(unit).unwrap_or('\u{fffd}')
-                                }
+                                    unit
+                                };
+                                char::from_u32(code)?
                             }
                             _ => return None,
                         };
@@ -550,6 +553,29 @@ mod tests {
             b"\x00\x01\x02",
         ] {
             let _ = parse_power_profile(hostile); // must not panic
+        }
+    }
+
+    #[test]
+    fn surrogate_escapes_are_decoded_only_as_a_valid_pair() {
+        let text = |escaped: &str| {
+            json::parse(format!("\"{escaped}\"").as_bytes())
+                .and_then(|v| v.as_str().map(str::to_string))
+        };
+        assert_eq!(text("\\ud83d\\ude00"), Some("\u{1f600}".to_string()));
+        assert_eq!(text("\\u00e9"), Some("\u{e9}".to_string()));
+        // A high surrogate must be followed by a low one: anything else used to
+        // overflow (a panic in debug builds) or decode to a wrong character.
+        for bad in [
+            "\\ud800\\u0041",
+            "\\ud800\\ud800",
+            "\\ud800\\ue000",
+            "\\ud83d\\u0000",
+            "\\ud800x",
+            "\\ud800",
+            "\\ude00",
+        ] {
+            assert_eq!(text(bad), None, "{bad}");
         }
     }
 
