@@ -327,9 +327,9 @@ pub fn probe() -> Option<([AgentState; AGENT_COUNT], std::time::Duration, usize)
     let uid = imp::current_uid();
     let home = imp::resolved_home().unwrap_or_default();
     let started = std::time::Instant::now();
-    let records = imp::scan(uid, &home)?;
+    let (records, same_user) = imp::scan_counted(uid, &home)?;
     let elapsed = started.elapsed();
-    Some((classify(&records, uid, &home), elapsed, records.len()))
+    Some((classify(&records, uid, &home), elapsed, same_user))
 }
 
 #[cfg(target_os = "macos")]
@@ -480,6 +480,12 @@ mod imp {
     /// Lists processes of `uid`. `None` if the listing failed, the pid table is
     /// larger than `MAX_PIDS`, or the wall-clock budget ran out.
     pub fn scan(uid: u32, home: &str) -> Option<Vec<ProcessRecord>> {
+        scan_counted(uid, home).map(|(records, _)| records)
+    }
+
+    /// [`scan`], with how many processes of `uid` it looked at: the records
+    /// are only those that can be an agent, so none is normal.
+    pub fn scan_counted(uid: u32, home: &str) -> Option<(Vec<ProcessRecord>, usize)> {
         let started = Instant::now();
         let budget = Duration::from_millis(SCAN_BUDGET_MS);
         let mut pids = vec![0 as c_int; MAX_PIDS];
@@ -494,6 +500,7 @@ mod imp {
             return None;
         }
         let mut records = Vec::new();
+        let mut same_user = 0;
         for &pid in &pids[..count as usize] {
             if pid <= 0 {
                 continue;
@@ -505,11 +512,12 @@ mod imp {
             if owner(pid) != Some(uid) {
                 continue;
             }
+            same_user += 1;
             if let Some(path) = resolved_path(pid, home) {
                 records.push(ProcessRecord { uid, pid, path });
             }
         }
-        Some(records)
+        Some((records, same_user))
     }
 }
 
@@ -524,6 +532,9 @@ mod imp {
         None
     }
     pub fn scan(_uid: u32, _home: &str) -> Option<Vec<ProcessRecord>> {
+        None
+    }
+    pub fn scan_counted(_uid: u32, _home: &str) -> Option<(Vec<ProcessRecord>, usize)> {
         None
     }
     pub fn process_exists(_pid: i32) -> bool {
