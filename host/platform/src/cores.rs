@@ -12,7 +12,8 @@ pub struct CoresCollector {
     ticks: fn() -> TicksRead,
     kinds: fn() -> Option<Vec<CoreKind>>,
     sampler: CoresSampler,
-    /// Read once, and again when the number of processors changes.
+    /// Read once, and again after a wake or when the number of processors
+    /// changes.
     cached: Vec<CoreKind>,
 }
 
@@ -69,6 +70,8 @@ impl Collector for CoresCollector {
 
     fn on_wake(&mut self) {
         self.sampler.reset();
+        // Kinds that could not be read get another chance.
+        self.cached.clear();
     }
 }
 
