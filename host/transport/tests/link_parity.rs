@@ -297,19 +297,42 @@ fn touch_timeout_declines() {
 }
 
 #[test]
-fn a_second_host_is_refused_by_a_paired_device() {
+fn a_second_host_that_expects_to_be_known_is_refused_by_a_paired_device() {
     let mut device = Device::spawn();
     let mut owner = HostClient::new(HOST, None, CODE, SESSION_A);
     handshake(&mut device, &mut owner);
     device.command("CONFIRM 1");
 
-    let mut stranger = HostClient::new([0xA2; 16], None, 654_321, SESSION_B);
+    let mut stranger = HostClient::new([0xA2; 16], Some([0xD0; 16]), 654_321, SESSION_B);
     let (events, state) = handshake(&mut device, &mut stranger);
     assert!(events.contains(&Event::Refused(Refusal::NotPairedWithYou)));
     assert!(state.paired);
     assert!(stranger
         .snapshot(&Snapshot::new(snapshot(1)), None)
         .is_none());
+}
+
+#[test]
+fn a_new_host_replaces_the_paired_one_only_by_touch() {
+    let mut device = Device::spawn();
+    let mut owner = HostClient::new(HOST, None, CODE, SESSION_A);
+    handshake(&mut device, &mut owner);
+    device.command("CONFIRM 1");
+
+    let mut new = HostClient::new([0xA2; 16], None, 654_321, SESSION_B);
+    let (events, state) = handshake(&mut device, &mut new);
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, Event::Refused(_) | Event::Paired { .. })));
+    assert_eq!(state.phase, AWAITING);
+    let (frames, _) = device.command("CONFIRM 1");
+    let (events, _) = deliver(&mut new, &frames);
+    assert!(events.iter().any(|e| matches!(e, Event::Paired { .. })));
+
+    // The old Host is turned away now.
+    let mut old = HostClient::new(HOST, Some([0xD0; 16]), CODE, SESSION_A);
+    let (events, _) = handshake(&mut device, &mut old);
+    assert!(events.contains(&Event::Refused(Refusal::NotPairedWithYou)));
 }
 
 #[test]

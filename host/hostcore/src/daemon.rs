@@ -508,10 +508,14 @@ impl Supervisor {
         let response = match &command.request {
             Request::PairStart { port } => {
                 match identity::load_or_create_in(&self.config.state_dir) {
-                    Ok(id) if id.device.is_some() => error_response(
-                        "already_paired",
-                        "a display is already paired; unpair it first",
-                    ),
+                    // A stored display that turned this Host away was paired
+                    // elsewhere since: pairing again asks it to switch back.
+                    Ok(id) if id.device.is_some() && lock(&self.pair).parked.is_none() => {
+                        error_response(
+                            "already_paired",
+                            "a display is already paired; unpair it first",
+                        )
+                    }
                     Ok(_) => {
                         let mut pair = lock(&self.pair);
                         pair.requested = true;
@@ -633,6 +637,11 @@ impl Supervisor {
                 continue;
             }
             let pairing = lock(&self.pair).requested;
+            if pairing {
+                // Asks as a new Host. The stored display is kept until another
+                // pairing is confirmed and saved.
+                id.device = None;
+            }
             if id.device.is_none() && !pairing {
                 self.set_link(
                     LinkState::PairingRequired,

@@ -15,7 +15,7 @@ const char* FaultText(LinkFault fault) {
     case LinkFault::kIncompatibleMajor:
       return "Incompatible protocol: Host data rejected";
     case LinkFault::kNotPairedWithHost:
-      return "Another Host is paired: unpair it first";
+      return "Start pairing there to switch computers";
     case LinkFault::kDeclined:
       return "Pairing declined or timed out";
     case LinkFault::kNone:
@@ -33,6 +33,7 @@ LinkView MakeLinkView(const HostLink& link, bool paired) {
     char text[8];
     std::snprintf(text, sizeof(text), "%06u", static_cast<unsigned>(*code));
     view.prompt_visible = true;
+    view.replaces_host = link.pending_replaces_host();
     view.code = text;
   }
   view.details = {

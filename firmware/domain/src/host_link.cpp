@@ -104,7 +104,10 @@ void HostLink::OnPair(const protocol::Envelope& envelope) {
     OpenSession(envelope.session, pair.sender_identity, pair.matching_code);
     return;
   }
-  if (paired_host || pair.intended_peer_identity != kZeroIdentity) {
+  // A Host that names a display expects to be known. One that names none asks to
+  // pair: with a Host already stored, the touch also decides to replace it, and
+  // until then (or if declined) the stored one stays.
+  if (pair.intended_peer_identity != kZeroIdentity) {
     diagnostics_.fault = LinkFault::kNotPairedWithHost;
     SendError(LinkErrorCode::kNotPairedWithYou);
     return;
@@ -113,6 +116,7 @@ void HostLink::OnPair(const protocol::Envelope& envelope) {
   pending_session_ = envelope.session;
   pending_code_ = pair.matching_code;
   pending_since_ms_ = clock_.NowMs();
+  pending_replaces_ = paired_host.has_value();
   phase_ = LinkPhase::kAwaitingConfirmation;
 }
 

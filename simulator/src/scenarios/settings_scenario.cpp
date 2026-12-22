@@ -62,7 +62,7 @@ int RunSettings() {
   result.Expect(panel.visible(), "Show makes the panel visible");
   result.Expect(Checked(panel.use_24h_switch()) && !Checked(panel.manual_zone_switch()),
                 "defaults: 24-hour on, following the Mac");
-  result.Expect(std::strstr(lv_label_get_text(panel.offset_label()), "Follows the Mac") != nullptr,
+  result.Expect(std::strstr(lv_label_get_text(panel.offset_label()), "Follows the computer") != nullptr,
                 "with no manual zone the offset row says it follows the Mac");
   result.Expect(Disabled(panel.offset_up_button()) && Disabled(panel.offset_down_button()),
                 "offset buttons are disabled while following the Mac");
@@ -305,6 +305,33 @@ int RunSettings() {
     result.Expect(link.about_visible() && !sheet.visible(),
                   "the connection text still opens the Host link sheet");
     Click(link.about_done_button());
+  }
+
+  // The pairing prompt says whether it adds a computer or replaces the paired one.
+  {
+    domain::LinkView prompt;
+    prompt.prompt_visible = true;
+    prompt.code = "317734";
+    for (const bool replaces : {false, true}) {
+      prompt.replaces_host = replaces;
+      link.Update(domain::CpuView{.connection = "Connected", .clock = "17:13"}, {}, prompt);
+      RenderOnce();
+      result.Expect(std::strstr(lv_label_get_text(link.prompt_title()),
+                                replaces ? "Switch to" : "Pair with") != nullptr &&
+                        (std::strstr(lv_label_get_text(link.prompt_hint()), "replaced") !=
+                         nullptr) == replaces,
+                    "the pairing prompt names what confirming does");
+      lv_area_t panel_box, hint_box, title_box;
+      lv_obj_get_content_coords(link.prompt_panel(), &panel_box);
+      lv_obj_get_coords(link.prompt_hint(), &hint_box);
+      lv_obj_get_coords(link.prompt_title(), &title_box);
+      result.Expect(hint_box.x1 >= panel_box.x1 && hint_box.x2 <= panel_box.x2 &&
+                        title_box.x1 >= panel_box.x1 && title_box.x2 <= panel_box.x2 &&
+                        hint_box.y2 < panel_box.y2 - 36,
+                    "the prompt's texts fit above its buttons");
+    }
+    link.Update(domain::CpuView{.connection = "Connected", .clock = "17:13"}, {},
+                domain::LinkView{});
   }
 
   // Tapping the connection text opens the Host link panel instead: versions,

@@ -6,7 +6,7 @@
 
 Each Monitor Device and Monitored Host creates a random persistent Pairing Identity. On the first valid physical-USB handshake, the display and Host CLI or setup application show the Host label and a matching short code. Touch confirmation binds the two identities. The code catches accidental selection of the wrong attached monitor; the trusted physical USB boundary remains the security boundary.
 
-MVP allows one Monitor per Host and one Host per Monitor. The CLI can enumerate other compatible devices but does not exchange Host data with them. Unpairing on either side invalidates the peer relationship, stops Host data exchange, and leaves both histories intact. The Monitor immediately continues standalone radio operation while power remains available.
+MVP allows one Monitor per Host and one Host per Monitor. The CLI can enumerate other compatible devices but does not exchange Host data with them. A Host that asks to pair with a display already paired elsewhere brings up `Switch to this computer?` on the display; confirming replaces the old Host, declining keeps it. Unpairing on either side invalidates the peer relationship, stops Host data exchange, and leaves both histories intact. The Monitor immediately continues standalone radio operation while power remains available.
 
 ## Connection recovery
 

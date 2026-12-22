@@ -143,8 +143,8 @@ impl std::fmt::Display for LinkError {
             }
             LinkError::Refused(Refusal::NotPairedWithYou) => write!(
                 f,
-                "the display is paired with another computer; unpair it from there, or send \
-                 DEV:UNPAIR on its console"
+                "the display is paired with another computer; start pairing here and tap \
+                 Confirm on the display to switch it to this one"
             ),
             LinkError::Refused(Refusal::Declined) => {
                 write!(f, "pairing was declined or timed out on the display")

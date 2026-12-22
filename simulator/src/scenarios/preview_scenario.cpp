@@ -255,6 +255,9 @@ int RunPreview(const std::string& dir) {
     link.code = "317734";
     preview.Render(1000, Coverage(RadioState::kNoData, RadioState::kNoData, {}, 0), {}, {}, link);
     save("8-pairing-prompt");
+    link.replaces_host = true;
+    preview.Render(1000, Coverage(RadioState::kNoData, RadioState::kNoData, {}, 0), {}, {}, link);
+    save("8b-switch-computer-prompt");
   }
   {
     // Nothing running: five silhouettes, no words.

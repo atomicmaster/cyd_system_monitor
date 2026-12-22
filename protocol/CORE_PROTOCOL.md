@@ -74,11 +74,14 @@ log text. Host bytes are frames only once the Host has sent the text line
    applied.
 2. `Pair` (Host, session all-zero) carries the Host identity, the intended
    device identity (all-zero on first pairing), and the matching code (six
-   digits, chosen by the Host and shown in its terminal). An unpaired device
-   shows the code and waits for touch confirmation; a paired device accepts a
-   `Pair` whose Host identity matches the stored one without a touch and
-   answers `Error` (body byte `2`, not paired with you) to any other Host.
-   Declined or timed-out confirmation answers `Error` (body byte `3`).
+   digits, chosen by the Host and shown in its terminal). A paired device
+   accepts a `Pair` whose Host identity matches the stored one without a touch.
+   Any other Host that sends an all-zero device identity asks to pair: the
+   device shows the code and waits for touch confirmation, and on a paired
+   device confirming replaces the stored Host, which stays until then. A Host
+   that names a device identity expects to be known and is answered `Error`
+   (body byte `2`, not paired with you). Declined or timed-out confirmation
+   answers `Error` (body byte `3`).
 3. On acceptance the device answers `Pair` (its identity, the Host identity,
    the same code) whose envelope session is the fresh session identity the
    Host chose in its own `Pair` envelope. Both sides then use that session

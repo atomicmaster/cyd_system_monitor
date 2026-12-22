@@ -88,19 +88,18 @@ LinkScreen::LinkScreen(lv_obj_t* parent, DecisionCallback on_decision,
   lv_obj_set_style_radius(prompt_panel_, 10, 0);
   lv_obj_center(prompt_panel_);
   lv_obj_add_flag(prompt_panel_, LV_OBJ_FLAG_HIDDEN);
-  lv_obj_t* prompt_title = lv_label_create(prompt_panel_);
-  theme::StyleHeading(prompt_title);
-  lv_label_set_text(prompt_title, "Pair with this Mac?");
-  lv_obj_align(prompt_title, LV_ALIGN_TOP_MID, 0, 0);
+  prompt_title_ = lv_label_create(prompt_panel_);
+  theme::StyleHeading(prompt_title_);
+  lv_obj_align(prompt_title_, LV_ALIGN_TOP_MID, 0, 0);
   code_label_ = lv_label_create(prompt_panel_);
   lv_obj_set_style_text_font(code_label_, &lv_font_montserrat_18, 0);
   lv_obj_set_style_text_color(code_label_, theme::Color(theme::kCyan), 0);
   lv_obj_set_style_text_letter_space(code_label_, 8, 0);
   lv_obj_align(code_label_, LV_ALIGN_TOP_MID, 0, 28);
-  lv_obj_t* hint = lv_label_create(prompt_panel_);
-  theme::StyleCaption(hint);
-  lv_label_set_text(hint, "The Mac shows the same code");
-  lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 58);
+  prompt_hint_ = lv_label_create(prompt_panel_);
+  theme::StyleCaption(prompt_hint_);
+  lv_obj_set_style_text_align(prompt_hint_, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_align(prompt_hint_, LV_ALIGN_TOP_MID, 0, 54);
   confirm_target_ = {this, true};
   decline_target_ = {this, false};
   MakeButton("Decline", LV_ALIGN_BOTTOM_LEFT, &decline_target_);
@@ -205,7 +204,13 @@ void LinkScreen::Update(const firmware::domain::CpuView& status,
   if (link.prompt_visible) {
     settings_panel_->Hide();
     SetAboutVisible(false);
+    lv_label_set_text_static(
+        prompt_title_, link.replaces_host ? "Switch to this computer?" : "Pair with this computer?");
     lv_label_set_text(code_label_, link.code.c_str());
+    lv_label_set_text_static(prompt_hint_,
+                             link.replaces_host
+                                 ? "The computer shows the same code.\nThe paired one is replaced."
+                                 : "The computer shows the same code");
     lv_obj_remove_flag(prompt_panel_, LV_OBJ_FLAG_HIDDEN);
   } else {
     lv_obj_add_flag(prompt_panel_, LV_OBJ_FLAG_HIDDEN);

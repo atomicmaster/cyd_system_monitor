@@ -78,6 +78,10 @@ class HostLink {
   std::optional<uint32_t> pending_code() const {
     return phase_ == LinkPhase::kAwaitingConfirmation ? std::optional(pending_code_) : std::nullopt;
   }
+  // The pending code comes from a computer that would replace the paired one.
+  bool pending_replaces_host() const {
+    return phase_ == LinkPhase::kAwaitingConfirmation && pending_replaces_;
+  }
   bool paired() { return store_.PairedHost().has_value(); }
   const LinkDiagnostics& diagnostics() const { return diagnostics_; }
   const HostFeed& feed() const { return feed_; }
@@ -96,6 +100,7 @@ class HostLink {
   Identity pending_session_{};
   uint32_t pending_code_ = 0;
   uint64_t pending_since_ms_ = 0;
+  bool pending_replaces_ = false;
 
   Identity session_{};
   Identity host_{};

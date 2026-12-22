@@ -18,6 +18,7 @@ struct LinkDetail {
 // and simulator render identically and tests need no LVGL.
 struct LinkView {
   bool prompt_visible = false;      // touch confirmation is pending
+  bool replaces_host = false;       // confirming replaces the paired computer
   std::string code;                 // the six-digit pairing code while pending, else empty
   std::vector<LinkDetail> details;  // versions and pairing status, one row each
   std::string fault;                // visible incompatibility/refusal cause, else empty

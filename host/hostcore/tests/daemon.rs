@@ -990,6 +990,45 @@ fn a_declined_pairing_is_an_explicit_refusal_and_parks_the_port() {
     assert_eq!(number(&rig.status(), "sessions"), 1, "not retried");
 }
 
+/// One display moves from computer A to B and back, each time by asking on the
+/// new computer and confirming on the display.
+#[test]
+fn a_display_switches_between_computers_by_touch() {
+    let mut a = Rig::new("switch-a");
+    a.pair();
+    a.daemon.take().unwrap().shutdown();
+
+    let ask_and_confirm = |rig: &Rig| {
+        assert!(rig
+            .ask(&simple_request("pair_start"))
+            .contains("\"ok\":true"));
+        rig.wait_status("a matching code", |s| field(s, "pairing_code") != "null");
+        rig.device.confirm(true);
+        rig.wait_status("paired_connected", |s| {
+            field(s, "state") == "paired_connected" && field(s, "snapshots") != "0"
+        });
+    };
+    let start = |name: &str, dir: &Path| Rig {
+        dir: dir.to_owned(),
+        device: a.device.clone(),
+        clock: Clock::new(),
+        daemon: Some(Daemon::start(config(dir, &a.device, &Clock::new())).expect(name)),
+    };
+
+    let b_dir = temp_dir("switch-b");
+    let mut b = start("daemon b", &b_dir);
+    b.wait_status("pairing_required", |s| {
+        field(s, "state") == "pairing_required"
+    });
+    ask_and_confirm(&b);
+    b.daemon.take().unwrap().shutdown();
+
+    // A still knows the display, which no longer knows A.
+    let back = start("daemon a again", &a.dir);
+    back.wait_status("the refusal", |s| detail(s).contains("another computer"));
+    ask_and_confirm(&back);
+}
+
 #[test]
 fn a_first_pairing_nobody_confirms_gives_up_and_parks() {
     let rig = Rig::with_config("unconfirmed", |config| {

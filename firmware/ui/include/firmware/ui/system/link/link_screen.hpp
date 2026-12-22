@@ -53,6 +53,8 @@ class LinkScreen {
   // The Host link rows (a label and a value each), one per LinkView detail.
   lv_obj_t* details_list() const { return details_; }
   lv_obj_t* code_label() const { return code_label_; }
+  lv_obj_t* prompt_title() const { return prompt_title_; }
+  lv_obj_t* prompt_hint() const { return prompt_hint_; }
   lv_obj_t* fault_label() const { return fault_label_; }
 
  private:
@@ -77,7 +79,9 @@ class LinkScreen {
   std::vector<firmware::domain::LinkDetail> shown_details_;
   lv_obj_t* fault_label_ = nullptr;
   lv_obj_t* prompt_panel_ = nullptr;
+  lv_obj_t* prompt_title_ = nullptr;
   lv_obj_t* code_label_ = nullptr;
+  lv_obj_t* prompt_hint_ = nullptr;
 };
 
 }  // namespace firmware::ui::system

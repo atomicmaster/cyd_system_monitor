@@ -304,10 +304,10 @@ void SettingsPanel::Refresh() {
   };
   set(use_24h_switch_, settings_.use_24h);
   set(manual_zone_switch_, settings_.manual_zone);
-  // The offset only applies to a manual zone; otherwise it reads "follows the Mac".
+  // The offset only applies to a manual zone; otherwise it reads "Follows the computer".
   lv_label_set_text(offset_label_, settings_.manual_zone
                                        ? OffsetText(settings_.manual_offset_minutes).c_str()
-                                       : "Follows the Mac");
+                                       : "Follows the computer");
   for (lv_obj_t* button : {offset_down_, offset_up_}) {
     if (settings_.manual_zone) {
       lv_obj_remove_state(button, LV_STATE_DISABLED);

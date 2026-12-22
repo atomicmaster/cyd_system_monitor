@@ -234,18 +234,56 @@ int main() {
     CHECK(link.state().cpu.value_per_mille == 700);
   }
 
-  {  // One-to-one: a different Host is refused and gets no data.
+  {  // One-to-one: a different Host that expects to be known is refused.
     Clock clock;
     Store store;
     store.host = H;
     HostLink link(clock, store, 1);
-    Pairing(link, S1, H2);
+    link.Push(Hello());
     link.TakeOutgoing();
-    Pairing(link, S1, H2);
+    link.Push(Pair(S1, H2, store.device, 123456));
     CHECK(ErrorCode(Out(link)) == 2);
+    CHECK(!link.pending_code() && store.host == H);
     CHECK(link.diagnostics().fault == LinkFault::kNotPairedWithHost);
     link.Push(Snapshot(S1, 1, 100));
     CHECK(!link.state().has_seen_host);
+  }
+
+  {  // A different Host asking to pair replaces the paired one only by touch.
+    Clock clock;
+    Store store;
+    store.host = H;
+    HostLink link(clock, store, 1);
+    Pairing(link, S1, H);
+    link.Push(RamSnapshot(S1, 1));
+    link.TakeOutgoing();
+    Pairing(link, S2, H2);
+    CHECK(link.pending_code() == 123456u && link.pending_replaces_host());
+    CHECK(MakeLinkView(link, link.paired()).replaces_host);
+    CHECK(link.TakeOutgoing().empty() && store.host == H);
+    link.Push(Snapshot(S2, 1, 900));  // no data before the touch
+    CHECK(link.state().cpu.value_per_mille == 100);
+    link.ConfirmPairing(false);
+    CHECK(ErrorCode(Out(link)) == 3 && store.host == H);
+    Pairing(link, S2, H2);
+    clock.now += kPairingConfirmTimeoutMs;
+    link.Tick();
+    CHECK(ErrorCode(Out(link)) == 3 && store.host == H);
+    Pairing(link, S1, H);  // still paired: no touch
+    CHECK(link.phase() == LinkPhase::kSessionOpen && !link.pending_replaces_host());
+    Pairing(link, S2, H2);
+    link.TakeOutgoing();
+    link.ConfirmPairing(true);
+    CHECK(Out(link).envelope.type == proto::MessageType::kPair);
+    CHECK(store.host == H2 && link.phase() == LinkPhase::kSessionOpen);
+    CHECK(!link.state().ram.has_data);  // the old one's readings are gone
+    link.Push(Hello());
+    link.TakeOutgoing();
+    link.Push(Pair(S1, H, store.device, 123456));  // the old one expects to be known
+    CHECK(ErrorCode(Out(link)) == 2);
+    link.Unpair();
+    Pairing(link, S1, H);
+    CHECK(link.pending_code() && !link.pending_replaces_host());
   }
 
   {  // Incompatible versions: visible cause, nothing applied.
