@@ -2,7 +2,7 @@
 
 # Radio memory: options for TB10 and TB11
 
-**Status:** open. This page is the question for the council; the owner decides. The first round of answers and a board run on 2026-12-22 corrected several figures and added options E to G. Until then [TB10](../tickets/TB10.md) and [TB11](../tickets/TB11.md) stand as written. The options are listed in no order of preference.
+**Status:** the council has answered ([outcome](#council-outcome)); the owner has not decided. The first round of answers and a board run on 2026-12-22 corrected several figures and added options E to G. Until then [TB10](../tickets/TB10.md) and [TB11](../tickets/TB11.md) stand as written. The options are listed in no order of preference.
 
 ## The problem
 
@@ -26,7 +26,7 @@ E32R28T board, 2026-12-22, one room with little traffic. The load figures come f
 | Radio task stack | 8,192 B | 5,616 B never used |
 | HCI worker stack | 3,584 B | 2,436 B never used |
 
-The connected figure is the normal build's 27,508 B less the drop seen in the probe build (22,312 to 17,704 B).
+The connected figure is the normal build's 27,508 B less the drop seen in the probe build (22,312 to 17,704 B). The probe build itself, with its own 5 KB of state, ran below the 20 KiB floor.
 
 | Load, WiFi pinned to channel 11 | 302 windows, Host connected |
 | --- | ---: |
@@ -39,7 +39,7 @@ The connected figure is the normal build's 27,508 B less the drop seen in the pr
 | Radio-priority task woken every 16 events: longest wait, most events waiting | 387 µs, 18 |
 | BLE reports per window, maximum | 11 (10 on this run) |
 
-The callback time includes interrupts, the present 56 B event copy and the probe's own keyed insert, but none of TB10's parsing. If it scales, 5 ms per window is reached at roughly 250 to 310 frames, or 1,200 to 1,500 frames/s.
+The wake figure is a separate idle task being woken, not the radio task draining and folding real records. The callback time is a cost every option pays; the insert's share was not measured. It includes interrupts, the present 56 B event copy and the probe's own keyed insert, but none of TB10's parsing. If it scales, 5 ms per window is reached at roughly 250 to 310 frames, or 1,200 to 1,500 frames/s.
 
 Both event rings already exist: 224 slots of the shared 56 B `ObservationEvent`, 12,544 B. The radio task drains them only when a window closes (`RadioRunner::FinishWindow`) and discards the events after counting them.
 
@@ -56,7 +56,7 @@ Available: 22,900 − 20,480 + 12,544 = **14,964 B**.
 5. **One boundary.** Rule code consumes events only through the observation interface, in C++ shared with the simulator ([extension interfaces](../extension-interfaces.md)). Changing what crosses it means changing that document and TB10's contract.
 6. **Context.** WiFi frames arrive in the WiFi task and BLE reports on the HCI worker; the radio task closes windows. WiFi and BLE windows never overlap.
 7. **CPU.** Extraction and aggregation each take at most 5 ms per 205 ms window.
-8. **Views** (TB10, TB11): 64 BSS with labels, 64 WiFi and 128 BLE transmitters, decoded BLE types, up to four UUIDs.
+8. **Views** (TB10, TB11): 64 BSS with labels, 64 WiFi and 128 BLE transmitters, decoded BLE types. Up to four UUIDs are needed while parsing; the views show only the decoded label.
 9. **Room for TB20:** a signature identifier, a name of up to 29 bytes, service data, and match state per transmitter.
 
 ## Options
@@ -129,8 +129,48 @@ B1 was also proposed with 68 B slots that carry their attributes, 8,704 B with n
 
 These stand whichever option is chosen, and need their own decisions.
 
-- `ble-churn/1` cannot reach Medium. Replaying `blechurn-medium-boundary` against §4.2, the known-set fills at bucket 78 and counts as ambient-dominated from bucket 109, so new addresses stop counting. By bucket 179, where the fixture expects Medium, the count is 0.
+- `ble-churn/1` cannot reach Medium on a steady stream, which is what the tier is for; only bursts timed around the table filling can. Replaying `blechurn-medium-boundary` against §4.2, the known-set fills at bucket 78 and counts as ambient-dominated from bucket 109, so new addresses stop counting. By bucket 179, where the fixture expects Medium, the count is 0.
 - `deauth-rate/1` keeps 12 windows per channel. Windows of 103 ms are eligible, and 2,000 ms of them takes 20.
+
+## Council outcome
+
+Three members, two rounds, 2026-12-22. Two of the three changed their first choice in round two.
+
+| Member | Round one | Round two, best first |
+| --- | --- | --- |
+| GPT-6.3-Astra | B1 | E, B1, G, F |
+| Gemini Neon | E | G, E, F, B1 |
+| Claude Fable 5.2 | F | F, G, E, B1 |
+
+G is preferred to each other option by two of the three. It was added by the runner between the rounds, not proposed by a member.
+
+**Agreed by all three**
+
+- A and C are out. One buffer serves both radios. Rules run on the radio task and change state only at window close.
+- An ineligible window is discarded whole; sequence numbers are assigned at acceptance.
+- A bounded wait for the HCI worker plus an arrival-time check handles late packets.
+- The 20 KiB floor stays as the steady-state figure.
+- The choice needs a board test at real load before TB10 starts.
+
+**Contested**
+
+- *What crosses to the rules.* Neon and Fable want counted records, so that a new rule input does not change the shared code. Astra wants one summary per window, because a record with only a first position and a count cannot represent interleaved senders. Storing first and last position in each record answers this for the keys §1.4 of the alert rules saves. The receiver has to be part of the key for deauthentication and disassociation, and retry and FCS state part of the frame class.
+- *Where records are folded.* Neon folds on the radio task after a live drain. Fable folds in the callback, outside the interrupt lock, which is possible because the WiFi task, HCI worker and radio task all run on core 1. Both use the same records, so this can change later without touching the contract.
+- *BLE table.* Astra and Neon want 64 entries, Fable 128 with a shared detail pool. The difference is about 1.2 KB.
+- *Reclaim order.* Fable takes the LVGL pool before the draw buffer; Astra and Neon the draw buffer first.
+
+**Budget for G** with 64 BLE entries. TB10 and TB11 need 23,680 B: events 8,000, WiFi tables 6,144, BLE table and pool 4,416, snapshots 4,096, bookkeeping 1,024. Views come from the LVGL pool. TB12 to TB15 and TB20 add an estimated 13,677 B, and 32 active Alerts another 4,096 B if all are held in RAM.
+
+| Reclaimed, cumulative | Available | Left after TB10 and TB11 | Left after the later tickets and Alerts |
+| --- | ---: | ---: | ---: |
+| Nothing | 14,964 B | −8,716 B | −26,489 B |
+| `BLE_MAX_CONN` to 1, `RadioMessage` union | 19,572 B | −4,108 B | −21,881 B |
+| Main stack to 10 KiB, radio stack to 6 KiB | 27,764 B | 4,084 B | −13,689 B |
+| Dev console test buffer | 31,860 B | 8,180 B | −9,593 B |
+| LVGL pool to 56 KiB | 40,052 B | 16,372 B | −1,401 B |
+| Draw buffer to 24 rows | 50,292 B | 26,612 B | 8,839 B |
+
+"Left" is above the 20 KiB floor. All savings except the stacks' unused bytes are calculated, not yet measured.
 
 ## Questions
 
