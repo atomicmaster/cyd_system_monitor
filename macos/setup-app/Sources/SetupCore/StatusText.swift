@@ -104,7 +104,7 @@ public enum StatusText {
 
     /// One line per metric group, in a stable order.
     public static func metrics(_ metrics: [String: String]) -> [String] {
-        let order = ["cpu", "ram", "storage", "battery", "agents", "network"]
+        let order = ["cpu", "cores", "ram", "storage", "battery", "agents", "network"]
         return order.compactMap { name in metrics[name].map { "\(name): \($0.replacingOccurrences(of: "_", with: " "))" } }
     }
 

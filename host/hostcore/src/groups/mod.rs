@@ -10,6 +10,7 @@ use metrics::wifi_context::WifiContextProvider;
 use metrics::MetricAvailability;
 use platform::agents::AgentsCollector;
 use platform::battery::BatteryCollector;
+use platform::cores::CoresCollector;
 use platform::cpu::CpuCollector;
 use platform::ram::RamCollector;
 use platform::storage::StorageCollector;
@@ -17,6 +18,7 @@ use protocol::{Availability, Snapshot};
 
 mod agents;
 mod battery;
+mod cores;
 mod cpu;
 mod network;
 mod ram;
@@ -35,6 +37,7 @@ pub(crate) trait Group {
 pub(crate) fn all(provider: Box<dyn WifiContextProvider>) -> Vec<Box<dyn Group>> {
     vec![
         Box::new(CpuCollector::new()),
+        Box::new(CoresCollector::new()),
         Box::new(RamCollector::new()),
         Box::new(StorageCollector::new()),
         Box::new(BatteryCollector::new()),

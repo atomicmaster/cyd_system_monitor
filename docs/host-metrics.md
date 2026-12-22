@@ -9,6 +9,7 @@ The macOS adapter runs in the logged-in Operator's per-user LaunchAgent. Ordinar
 | Host Metric | Meaning | macOS source | Default cadence |
 |---|---|---|---:|
 | CPU use | Delta of user, nice, and system ticks relative to all CPU ticks | Public Mach `host_statistics(HOST_CPU_LOAD_INFO)` | 1 s |
+| CPU cores | Load of every logical processor in the operating system's own order (never reordered or merged) and its core's kind: a rank within one computer (Core Kind in [CONTEXT.md](../CONTEXT.md)). More than 64 processors: unsupported. Kinds that cannot be read count as the fastest | Mach `host_processor_info(PROCESSOR_CPU_LOAD_INFO)`; kinds from the IORegistry `cpuN` nodes' `cluster-type` | 1 s |
 | Physical RAM Occupied | Physical total minus free pages; includes reclaimable caches | Public `sysctlbyname("hw.memsize")`, and Mach `host_statistics64(HOST_VM_INFO64)` with `host_page_size` | 1 s |
 | Root disk capacity | Capacity and available space of the filesystem containing `/`; APFS volumes are not summed | BSD `statfs("/")`: `f_blocks` and `f_bavail` times `f_bsize`, in bytes | 30 s |
 | Disk read/write rate | Total of the byte deltas of every physical storage device, internal and external; mounted disk images (virtual interconnect) are excluded because their traffic is already counted on the disk holding the image. A device that appears makes the total unavailable for one sample; one that disappears stops counting | Public user-space IOKit `IOBlockStorageDriver` statistics | 1 s |
@@ -29,6 +30,7 @@ The metrics, cadences and availability rules above apply on Windows too ([ADR 00
 | Host Metric | Windows source | Difference from macOS |
 |---|---|---|
 | CPU use | `GetSystemTimes`; kernel time includes idle time, which is taken out | With more than 64 logical processors, Windows reports only one group of them |
+| CPU cores | `NtQuerySystemInformation(SystemProcessorPerformanceInformation)`; kinds from `GetSystemCpuSetInformation` efficiency classes and last-level caches, and on AMD CPUs with one class from CPUID `Fn8000_0026` | Unsupported with more than one processor group |
 | Physical RAM Occupied | `GlobalMemoryStatusEx`: total minus available | "Available" includes the standby cache, so reclaimable cache is left out. The value is close to Task Manager's "In use", and lower than macOS would report for the same load |
 | Root disk capacity | `GetDiskFreeSpaceExW` on the volume that holds the Windows directory | None |
 | Disk read/write rate | `IOCTL_DISK_PERFORMANCE` of every physical disk | Disks on a virtual bus (mounted images, Storage Spaces) are left out because their traffic is counted on the disks below |

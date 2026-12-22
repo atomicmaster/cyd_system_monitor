@@ -10,8 +10,9 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use protocol::{
     encode_control, AgentsSnapshot, AssociationContext, Availability, BatterySnapshot,
-    CommandOperation, CommandResult, ControlBody, CpuSnapshot, Envelope, Freshness, HelloBody,
-    MessageType, NetworkSnapshot, RamSnapshot, RouteKind, Snapshot, StorageSnapshot, WifiCoverage,
+    CommandOperation, CommandResult, ControlBody, CoreKind, CoresSnapshot, CpuSnapshot, Envelope,
+    Freshness, HelloBody, MessageType, NetworkSnapshot, RamSnapshot, RouteKind, Snapshot,
+    StorageSnapshot, WifiCoverage,
 };
 use transport::client::{Event, HostClient, Phase, Refusal, LINK_LINE};
 
@@ -38,6 +39,8 @@ struct State {
     battery: Option<[u64; 4]>,
     agents: Option<[u64; 6]>,
     network: Option<[u64; 8]>,
+    /// `<availability>/<load hex>/<kind hex>`.
+    cores: Option<String>,
     code: Option<u32>,
     /// The labels of the remembered computers, last connected first.
     hosts: Vec<String>,
@@ -161,6 +164,7 @@ fn parse_state(rest: &str) -> State {
                 .map(|v| v.parse().unwrap());
             std::array::from_fn(|_| n.next().unwrap())
         }),
+        cores: Some(field("cores")).filter(|c| c != "-"),
         code: field("code").parse().ok(),
         hosts: match field("hosts").as_str() {
             "-" => Vec::new(),
@@ -775,6 +779,40 @@ fn a_network_group_reaches_the_firmware_state_and_context_is_independent_of_rate
 /// already in link mode, where those bytes are stream noise to the frame
 /// scanner: it must resync at once, whether the line arrives apart from the
 /// frame, glued to it, or in the middle of a live session.
+#[test]
+fn a_cores_group_reaches_the_firmware_state_in_processor_order() {
+    let mut device = Device::spawn();
+    let mut client = HostClient::new(HOST, None, CODE, SESSION_A);
+    handshake(&mut device, &mut client);
+    let (frames, state) = device.command("CONFIRM 1");
+    deliver(&mut client, &frames);
+    assert_eq!(state.cores, None);
+
+    let processor = |load_percent, kind| protocol::Processor { load_percent, kind };
+    let cores = |availability, processors| Snapshot {
+        cores: Some(CoresSnapshot {
+            availability,
+            source_age_ms: 0,
+            processors,
+        }),
+        ..Snapshot::new(snapshot(100))
+    };
+    let sent = cores(
+        Availability::Available,
+        vec![
+            processor(100, CoreKind::Efficient),
+            processor(0, CoreKind::Fastest),
+            processor(7, CoreKind::LowPower),
+        ],
+    );
+    let (_, state) = device.push(&client.snapshot(&sent, None).unwrap());
+    assert_eq!(state.cores.as_deref(), Some("0/640007/010002"));
+
+    let none = cores(Availability::Unsupported, Vec::new());
+    let (_, state) = device.push(&client.snapshot(&none, None).unwrap());
+    assert_eq!(state.cores.as_deref(), Some("1//"));
+}
+
 #[test]
 fn the_link_line_is_noise_the_firmware_frame_scanner_skips_at_once() {
     let mut device = Device::spawn();

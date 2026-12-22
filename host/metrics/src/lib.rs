@@ -11,6 +11,7 @@
 pub mod agents;
 pub mod battery;
 pub mod cache;
+pub mod cores;
 pub mod flat_json;
 pub mod network;
 pub mod storage;
