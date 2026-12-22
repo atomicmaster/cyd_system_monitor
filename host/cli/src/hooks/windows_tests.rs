@@ -36,6 +36,26 @@ fn written(edit: Result<Edit, String>) -> String {
 }
 
 #[test]
+fn a_folder_named_like_a_shell_word_is_part_of_the_path() {
+    for binary in [
+        r"C:\call center\cyd-host.exe",
+        r"C:\a \call me\cyd-host.exe",
+        "/Users/a/call center/cyd-host",
+        "/Users/a/call me/it's/cyd-host",
+    ] {
+        for adapter in ADAPTERS {
+            let slug = adapter.slug();
+            let installed = written(adapters::install(adapter, None, binary));
+            assert_eq!(
+                state(slug, &installed, binary),
+                HookState::Installed,
+                "{slug} {binary}"
+            );
+        }
+    }
+}
+
+#[test]
 fn every_adapter_matches_its_windows_golden_and_round_trips() {
     for adapter in ADAPTERS {
         let slug = adapter.slug();

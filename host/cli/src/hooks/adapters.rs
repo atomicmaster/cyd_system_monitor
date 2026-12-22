@@ -353,9 +353,13 @@ fn parse_command(command: &str, slug: &str) -> Option<(String, Option<HookActivi
     let marker = marker(slug);
     let at = command.find(&marker)?;
     let mut head = command[..at].trim();
-    // What Windows forms, ours or older, put before the path.
-    if let Some((_, path)) = head.rsplit_once("call ") {
-        head = path.trim_start();
+    // What the Windows forms put before a quoted path: `call`, alone or handed
+    // to `cmd.exe`. The same letters inside a path are part of it.
+    if let Some(at) = head.find("call \"") {
+        let before = head[..at].trim_end();
+        if before.is_empty() || before.to_lowercase().ends_with(" /c") {
+            head = &head[at + "call ".len()..];
+        }
     }
     head = head.strip_prefix("& ").unwrap_or(head);
     let path = if let Some(quoted) = head.strip_prefix('\'').and_then(|h| h.strip_suffix('\'')) {
