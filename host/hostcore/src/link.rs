@@ -18,7 +18,8 @@ use transport::serial::SerialPort;
 use crate::groups::{self, Group, Report};
 use crate::identity::{self, Identity};
 
-/// Opening the port resets the ESP32; give it time to boot to the console.
+/// Opening the port may reset the ESP32 (see `transport::serial`); give it time
+/// to boot to the console.
 pub const BOOT_WAIT: Duration = Duration::from_millis(3_000);
 /// How long a handshake step may go unanswered before it is repeated.
 pub const HANDSHAKE_RETRY: Duration = Duration::from_millis(1_500);

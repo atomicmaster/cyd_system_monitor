@@ -89,7 +89,7 @@ for its reply and may return `rejected`, `link_error` or `timeout`.
 An unpaired display that is merely plugged in is never touched: the daemon
 reports `pairing_required` and waits for `pair_start`. A refusal (another Mac
 owns the display, protocol mismatch, declined or timed-out pairing) parks the
-port: it is not retried, because opening a port resets the ESP32, until the
+port: it is not retried, because opening a port may reset the ESP32, until the
 display is replugged or the Operator acts. A display that is already paired
 and merely does not answer within the 75 s handshake (it is in guided touch
 calibration, or slow to boot) is not refusing anything: the state is `stale`

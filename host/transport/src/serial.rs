@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Minimal raw 115200-8N1 serial port for macOS, so the Host needs no extra
-//! dependency. Opening the port toggles DTR/RTS, which resets the board's
-//! ESP32; callers wait for it to boot before talking.
+//! dependency. Opening the port may toggle DTR/RTS and so reset the board's
+//! ESP32, depending on the USB driver, so callers allow it time to boot before
+//! talking. (On the development Mac it does not: a freshly opened port stays
+//! silent, where a real reset prints several kilobytes of boot text.)
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
