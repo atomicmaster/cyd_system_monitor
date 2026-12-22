@@ -124,6 +124,12 @@ public enum ControlError: Error, Equatable {
 /// A small synchronous client of the daemon's control socket.
 public struct ControlClient {
     public static let maxReplyBytes = 8192
+    /// `status` answers from memory, so it is short.
+    public static let statusTimeoutSeconds = 2
+    /// Commands that talk to the display (`unpair`, ...) are answered by the
+    /// daemon after up to 20 s (docs/host-control-ipc.md); the client waits
+    /// longer, or a successful command would read as refused.
+    public static let commandTimeoutSeconds = 25
     public var socketPath: String
 
     public init(socketPath: String = RunPaths.controlSocket()) {
@@ -136,9 +142,9 @@ public struct ControlClient {
         return decoder
     }
 
-    func roundTrip(_ line: String) throws -> Data {
+    func roundTrip(_ line: String, timeoutSeconds: Int) throws -> Data {
         do {
-            let socket = try UnixSocket.connect(path: socketPath)
+            let socket = try UnixSocket.connect(path: socketPath, timeoutSeconds: timeoutSeconds)
             try socket.writeLine(line)
             return Data(try socket.readLine(maxBytes: Self.maxReplyBytes).utf8)
         } catch SocketError.notRunning {
@@ -163,12 +169,12 @@ public struct ControlClient {
     }
 
     public func status() throws -> DaemonStatus {
-        try Self.parseStatus(roundTrip(Self.requestLine("status")))
+        try Self.parseStatus(roundTrip(Self.requestLine("status"), timeoutSeconds: Self.statusTimeoutSeconds))
     }
 
     /// `pair_start`, `pair_cancel`, `unpair` and the like: succeed or throw.
     public func command(_ name: String, port: String? = nil) throws {
-        let data = try roundTrip(Self.requestLine(name, port: port))
+        let data = try roundTrip(Self.requestLine(name, port: port), timeoutSeconds: Self.commandTimeoutSeconds)
         guard let reply = try? Self.decoder().decode(ControlReply<DaemonStatus>.self, from: data)
         else { throw ControlError.badReply }
         if !reply.ok {

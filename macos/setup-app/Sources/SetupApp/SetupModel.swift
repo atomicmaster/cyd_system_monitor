@@ -20,6 +20,10 @@ final class SetupModel: ObservableObject {
     private lazy var runner = ProviderRunner(sensor: sensor)
     private var timer: Timer?
     private var ticks = 0
+    /// One status query and one launchctl query at a time: a slow daemon or a
+    /// slow launchctl must not pile up a task per tick.
+    private let statusFlight = SingleFlight()
+    private let serviceFlight = SingleFlight()
 
     var canRequestPermission: Bool {
         canRequestLocationPermission(disclosureShown: disclosureShown, status: permission)
@@ -40,20 +44,26 @@ final class SetupModel: ObservableObject {
     private func poll() {
         ticks += 1
         providerConnection = runner.connection
-        Task.detached {
-            let result: Result<DaemonStatus, ControlError>
-            do {
-                result = .success(try ControlClient().status())
-            } catch let error as ControlError {
-                result = .failure(error)
-            } catch {
-                result = .failure(.badReply)
+        let statusFlight = statusFlight
+        if statusFlight.enter() {
+            Task.detached {
+                let result: Result<DaemonStatus, ControlError>
+                do {
+                    result = .success(try ControlClient().status())
+                } catch let error as ControlError {
+                    result = .failure(error)
+                } catch {
+                    result = .failure(.badReply)
+                }
+                statusFlight.leave()
+                await MainActor.run { self.daemon = result }
             }
-            await MainActor.run { self.daemon = result }
         }
-        if ticks % 5 == 1 {
+        let serviceFlight = serviceFlight
+        if ticks % 5 == 1, serviceFlight.enter() {
             Task.detached {
                 let state = Self.readServiceState()
+                serviceFlight.leave()
                 await MainActor.run { self.service = state }
             }
         }

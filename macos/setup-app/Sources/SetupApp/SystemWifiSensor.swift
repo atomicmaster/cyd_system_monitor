@@ -38,9 +38,13 @@ final class SystemWifiSensor: NSObject, WifiSensor, CLLocationManagerDelegate {
         // `locationServicesEnabled()` can block, so it is read off the main thread.
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let enabled = CLLocationManager.locationServicesEnabled()
-            self?.lock.lock()
-            self?.cachedServicesEnabled = enabled
-            self?.lock.unlock()
+            guard let self else { return }
+            self.lock.lock()
+            let changed = self.cachedServicesEnabled != enabled
+            self.cachedServicesEnabled = enabled
+            self.lock.unlock()
+            // The permission shown depends on this too: tell the UI when it moved.
+            if changed { DispatchQueue.main.async { [weak self] in self?.onChange?() } }
         }
     }
 

@@ -57,9 +57,11 @@ public final class ProviderRunner {
         return connectionState
     }
 
-    private func set(_ state: ProviderConnection) {
+    /// Records `state` for run `run`; a run that a newer `start()` superseded
+    /// has no say any more, so its late updates cannot overwrite the new run's.
+    private func set(_ state: ProviderConnection, run: Int) {
         lock.lock()
-        connectionState = state
+        if generation == run { connectionState = state }
         lock.unlock()
     }
 
@@ -114,15 +116,17 @@ public final class ProviderRunner {
 
     private func loop(_ run: Int) {
         while !stopping(run) {
-            set(.connecting)
+            set(.connecting, run: run)
             if let socket = try? UnixSocket.connect(path: socketPath) {
                 try? serve(socket, run: run)
                 socket.close()
             }
-            set(.connecting)
+            set(.connecting, run: run)
             sleep(ms: retryMs, run: run)
         }
-        set(.stopped)
+        // Only this run's own end is "stopped": if a newer run has started, its
+        // state stands.
+        set(.stopped, run: run)
     }
 
     /// One connection: hello, wait for the ack, then send until stopped or the
@@ -132,7 +136,7 @@ public final class ProviderRunner {
         try socket.writeLine(session.helloLine())
         let ack = try socket.readLine(maxBytes: ProviderMessageBuilder.maxLineBytes)
         guard ack.contains("\"hello_ack\"") else { throw SocketError.closed }
-        set(.connected)
+        set(.connected, run: run)
         var lastTMs: UInt64 = 0
         while !stopping(run) {
             let tMs = max(monotonicMs(), lastTMs)
@@ -143,5 +147,29 @@ public final class ProviderRunner {
             // At most `pollMs`, less when the heartbeat falls due sooner.
             sleep(ms: Int(session.nextWaitMs(tMs: monotonicMs())), run: run)
         }
+    }
+}
+
+/// Admits one holder at a time, so a poll does not start a query while the
+/// previous one is still running.
+public final class SingleFlight: @unchecked Sendable {
+    private let lock = NSLock()
+    private var busy = false
+
+    public init() {}
+
+    /// True when the caller may start; it must call `leave()` when done.
+    public func enter() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if busy { return false }
+        busy = true
+        return true
+    }
+
+    public func leave() {
+        lock.lock()
+        busy = false
+        lock.unlock()
     }
 }
