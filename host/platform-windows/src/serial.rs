@@ -113,12 +113,13 @@ fn set_up(handle: HANDLE) -> io::Result<()> {
         ..Default::default()
     };
     // With `MAXDWORD` in both interval and multiplier, a read finishes as soon
-    // as any byte is there. The constant is the driver's own limit, set beyond
-    // any wait of ours; `read_timeout` bounds the wait itself.
+    // as any byte is there. The constant is the driver's own limit: `read_timeout`
+    // bounds the wait itself and asks again if the driver gives up first. It is
+    // small enough for a driver that computes with signed 32-bit numbers.
     let timeouts = COMMTIMEOUTS {
         ReadIntervalTimeout: u32::MAX,
         ReadTotalTimeoutMultiplier: u32::MAX,
-        ReadTotalTimeoutConstant: u32::MAX - 1,
+        ReadTotalTimeoutConstant: 60_000,
         WriteTotalTimeoutMultiplier: 0,
         WriteTotalTimeoutConstant: 0,
     };
@@ -190,33 +191,68 @@ fn io_error(code: u32) -> io::Error {
     }
 }
 
-/// What the kernel writes into while an operation is pending. It is boxed so
-/// that it stays put, and can be leaked if the driver never lets go of it.
+/// What the kernel writes into while an operation is pending.
 struct Transfer {
     overlapped: OVERLAPPED,
     event: OwnedHandle,
     buffer: [u8; CHUNK],
 }
 
-// SAFETY: the raw pointers in OVERLAPPED are only used by the kernel, between
-// the start and the end of one operation, which both happen within one `&mut`
-// call. Nothing in it is tied to the thread that made it.
-unsafe impl Send for Transfer {}
+/// An owned [`Transfer`] behind a raw pointer, because the kernel writes to it
+/// while an operation is pending and no Rust reference may claim it then. It
+/// stays put, and can be leaked if the driver never lets go of it.
+struct Slot(*mut Transfer);
 
-impl Transfer {
-    fn new() -> io::Result<Box<Transfer>> {
+// SAFETY: a slot owns its transfer. The raw pointers in OVERLAPPED are only used
+// by the kernel, between the start and the end of one operation, which both
+// happen within one `&mut` call. Nothing in it is tied to the thread that made
+// it.
+unsafe impl Send for Slot {}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: from `Box::into_raw`, freed once, with nothing pending.
+            drop(unsafe { Box::from_raw(self.0) });
+        }
+    }
+}
+
+impl Slot {
+    fn new() -> io::Result<Slot> {
         // SAFETY: no attributes and no name. Manual reset, as overlapped I/O
         // requires.
         let event = unsafe { CreateEventW(null(), 1, 0, null()) };
         if event.is_null() {
             return Err(io::Error::last_os_error());
         }
-        Ok(Box::new(Transfer {
+        Ok(Slot(Box::into_raw(Box::new(Transfer {
             overlapped: OVERLAPPED::default(),
             // SAFETY: a fresh, valid handle that nothing else owns.
             event: unsafe { OwnedHandle::from_raw_handle(event) },
             buffer: [0; CHUNK],
-        }))
+        }))))
+    }
+
+    /// The transfer, or an error once it was abandoned: the port is dead.
+    fn get(&self) -> io::Result<*mut Transfer> {
+        if self.0.is_null() {
+            return Err(stuck());
+        }
+        Ok(self.0)
+    }
+
+    /// Leaks the transfer, for an operation the driver would not end.
+    fn abandon(&mut self) {
+        self.0 = null_mut();
+    }
+
+    /// The buffer, while nothing is pending.
+    fn buffer(&mut self) -> io::Result<&mut [u8; CHUNK]> {
+        let transfer = self.get()?;
+        // SAFETY: a live transfer; `Io::transfer` returns only when nothing is
+        // pending or after abandoning it.
+        Ok(unsafe { &mut (*transfer).buffer })
     }
 }
 
@@ -238,17 +274,16 @@ enum Direction {
 /// port, or a named pipe in the tests.
 struct Io {
     handle: OwnedHandle,
-    /// `None` once the driver kept a cancelled operation: the port is dead.
-    read: Option<Box<Transfer>>,
-    write: Option<Box<Transfer>>,
+    read: Slot,
+    write: Slot,
 }
 
 impl Io {
     fn new(handle: OwnedHandle) -> io::Result<Io> {
         Ok(Io {
             handle,
-            read: Some(Transfer::new()?),
-            write: Some(Transfer::new()?),
+            read: Slot::new()?,
+            write: Slot::new()?,
         })
     }
 
@@ -274,8 +309,7 @@ impl Io {
                     std::thread::sleep(left.min(Duration::from_millis(1)));
                 }
                 End::Done(count) => {
-                    let transfer = self.read.as_ref().ok_or_else(stuck)?;
-                    buf[..count].copy_from_slice(&transfer.buffer[..count]);
+                    buf[..count].copy_from_slice(&self.read.buffer()?[..count]);
                     return Ok(count);
                 }
             }
@@ -286,17 +320,19 @@ impl Io {
         let deadline = Instant::now() + limit;
         while !bytes.is_empty() {
             let count = bytes.len().min(CHUNK);
-            let transfer = self.write.as_mut().ok_or_else(stuck)?;
-            transfer.buffer[..count].copy_from_slice(&bytes[..count]);
+            self.write.buffer()?[..count].copy_from_slice(&bytes[..count]);
             let left = deadline.saturating_duration_since(Instant::now());
-            if let End::Done(written) = self.transfer(Direction::Write, count, left)? {
-                bytes = &bytes[written..];
-            }
+            let written = match self.transfer(Direction::Write, count, left)? {
+                End::Done(written) => written,
+                // Never sent again: the driver may have taken some of it.
+                End::TimedOut => return Err(write_timeout()),
+            };
+            bytes = &bytes[written..];
             if !bytes.is_empty() && Instant::now() >= deadline {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "timed out writing to the serial device",
-                ));
+                return Err(write_timeout());
+            }
+            if written == 0 {
+                std::thread::sleep(Duration::from_millis(1));
             }
         }
         Ok(())
@@ -311,19 +347,24 @@ impl Io {
             Direction::Read => &mut self.read,
             Direction::Write => &mut self.write,
         };
-        let transfer = slot.as_mut().ok_or_else(stuck)?;
-        let event = transfer.event.as_raw_handle();
-        transfer.overlapped = OVERLAPPED {
-            hEvent: event,
-            ..Default::default()
+        let transfer = slot.get()?;
+        // SAFETY: a live transfer with nothing pending yet. Only the raw
+        // pointers are used from here until the operation has ended.
+        let (event, overlapped, buffer) = unsafe {
+            let event = (*transfer).event.as_raw_handle();
+            (*transfer).overlapped = OVERLAPPED {
+                hEvent: event,
+                ..Default::default()
+            };
+            (
+                event,
+                &raw mut (*transfer).overlapped,
+                (&raw mut (*transfer).buffer).cast::<u8>(),
+            )
         };
-        // Only raw pointers from here until the operation has ended: the kernel
-        // writes to both behind them.
-        let overlapped = &raw mut transfer.overlapped;
-        let buffer = (&raw mut transfer.buffer).cast::<u8>();
         // SAFETY: `length` is at most the buffer's size. The buffer and the
-        // OVERLAPPED are boxed, and this function does not let them go before
-        // the operation has ended.
+        // OVERLAPPED stay where they are, and this function does not let them
+        // go before the operation has ended.
         let started = unsafe {
             match direction {
                 Direction::Read => ReadFile(handle, buffer, length as u32, null_mut(), overlapped),
@@ -354,7 +395,7 @@ impl Io {
             // SAFETY: as above.
             if unsafe { WaitForSingleObject(event, grace) } != WAIT_OBJECT_0 {
                 // The kernel may still write here at any later time.
-                std::mem::forget(slot.take());
+                slot.abandon();
                 return Err(stuck());
             }
         }
@@ -382,6 +423,13 @@ impl Io {
             _ => Ok(End::Done(count)),
         }
     }
+}
+
+fn write_timeout() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        "timed out writing to the serial device",
+    )
 }
 
 fn stuck() -> io::Error {

@@ -272,6 +272,10 @@ pub fn scan_counted(uid: u32, roots: &WindowsRoots) -> Option<(Vec<ProcessRecord
 fn walk(uid: u32, roots: &WindowsRoots, count_all: bool) -> Option<(Vec<ProcessRecord>, usize)> {
     let started = Instant::now();
     let budget = Duration::from_millis(SCAN_BUDGET_MS);
+    // Without the user's folders no path can match, which is not "not running".
+    if *roots == WindowsRoots::default() {
+        return None;
+    }
     let me = TokenOwner::current()?;
     let mut records = Vec::new();
     let mut same_user = 0;

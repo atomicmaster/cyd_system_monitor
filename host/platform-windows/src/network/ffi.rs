@@ -7,7 +7,7 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
     FreeMibTable, GetIfTable2, GetIpForwardTable2, GetIpInterfaceTable, MIB_IF_ROW2, MIB_IF_TABLE2,
     MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2, MIB_IPINTERFACE_ROW, MIB_IPINTERFACE_TABLE,
 };
-use windows_sys::Win32::NetworkManagement::Ndis::{IfOperStatusUp, MediaConnectStateConnected};
+use windows_sys::Win32::NetworkManagement::Ndis::{IfOperStatusUp, MediaConnectStateDisconnected};
 use windows_sys::Win32::Networking::WinSock::{ADDRESS_FAMILY, AF_INET, AF_INET6, AF_UNSPEC};
 
 use super::{Family, InterfaceRow, MetricRow, RouteRow};
@@ -77,7 +77,7 @@ fn interface_row(row: &MIB_IF_ROW2) -> InterfaceRow {
         filter: flags & FILTER_INTERFACE != 0,
         connector: flags & CONNECTOR_PRESENT != 0,
         up: row.OperStatus == IfOperStatusUp,
-        connected: row.MediaConnectState == MediaConnectStateConnected,
+        connected: row.MediaConnectState != MediaConnectStateDisconnected,
         mac,
         rx_bytes: row.InOctets,
         tx_bytes: row.OutOctets,

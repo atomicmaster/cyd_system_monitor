@@ -22,10 +22,11 @@
 //!   adapters are not hardware, so they are `Other`.
 //! - Ethernet: `IF_TYPE_ETHERNET_CSMACD`, `HardwareInterface` and
 //!   `ConnectorPresent`. A Hyper-V guest's synthetic adapter has both flags.
-//! - Tunnel: `IF_TYPE_TUNNEL`, always. A PPP interface, or any other adapter
-//!   that is not hardware but carries a default route (Wintun, TAP, WireGuard,
-//!   VPN clients), when a physical link with carrier exists for it to run over.
-//!   With nothing under it, it is all the traffic there is and stays `Other`.
+//! - Tunnel: `IF_TYPE_TUNNEL`, a PPP interface, or any other adapter that is not
+//!   hardware but carries a default route (Wintun, TAP, WireGuard, VPN clients),
+//!   when a WiFi or Ethernet port with carrier exists for it to run over. With
+//!   none (a VPN over mobile broadband), it is all the traffic that is counted
+//!   and stays `Other`.
 //! - `Other`: everything else, including Hyper-V and WSL virtual switches.
 //!
 //! # Virtual switches and bridges
@@ -71,7 +72,7 @@ struct InterfaceRow {
     connector: bool,
     /// `OperStatus` is up.
     up: bool,
-    /// `MediaConnectState` is connected.
+    /// `MediaConnectState` is not "disconnected"; some drivers never say.
     connected: bool,
     /// The current address, when it is six bytes and not all zero.
     mac: Option<[u8; 6]>,
@@ -192,17 +193,18 @@ fn twin_of<'a>(adapter: &InterfaceRow, interfaces: &'a [InterfaceRow]) -> Option
     let mac = adapter.mac?;
     interfaces
         .iter()
-        .filter(|i| physical_kind(i).is_some() && has_carrier(i) && i.mac == Some(mac))
-        .min_by_key(|i| i.index)
+        .filter(|i| physical_kind(i).is_some() && i.mac == Some(mac))
+        // One without carrier too: the switch above it can stay up, but its
+        // route leads nowhere.
+        .min_by_key(|i| (!has_carrier(i), i.index))
 }
 
-/// `carries_route`: a default route names this interface. `underlay`: some
-/// hardware link has carrier.
+/// `carries_route`: a default route names this interface. `underlay`: a WiFi or
+/// Ethernet port has carrier, so the traffic is counted there.
 fn classify(i: &InterfaceRow, carries_route: bool, underlay: bool) -> LinkKind {
     match i.if_type {
         IF_TYPE_SOFTWARE_LOOPBACK => LinkKind::Loopback,
-        IF_TYPE_TUNNEL => LinkKind::Tunnel,
-        IF_TYPE_PPP if underlay => LinkKind::Tunnel,
+        IF_TYPE_TUNNEL | IF_TYPE_PPP if underlay => LinkKind::Tunnel,
         _ => match physical_kind(i) {
             Some(kind) => kind,
             None if !i.hardware && carries_route && underlay => LinkKind::Tunnel,
@@ -221,18 +223,21 @@ fn system_view(rows: &[InterfaceRow], routes: &[RouteRow], metrics: &[MetricRow]
         .filter_map(|d| rows.iter().find(|i| i.luid == d.luid))
         .map(|i| twin_of(i, &rows).unwrap_or(i).luid)
         .collect();
-    let underlay = rows.iter().any(|i| i.hardware && has_carrier(i));
+    let underlay = rows
+        .iter()
+        .any(|i| physical_kind(i).is_some() && has_carrier(i));
     let interfaces = rows
         .iter()
         .map(|i| {
             // A twin never appears in `routed`: its route moved to the NIC.
             let kind = classify(i, routed.contains(&i.luid), underlay);
+            let physical = matches!(kind, LinkKind::Wifi | LinkKind::Ethernet);
             InterfaceInfo {
                 name: name_of(i.luid),
                 index: i.index,
                 kind,
-                up_running: i.up,
-                link_active: has_carrier(i) && matches!(kind, LinkKind::Wifi | LinkKind::Ethernet),
+                up_running: if physical { has_carrier(i) } else { i.up },
+                link_active: physical && has_carrier(i),
                 station: if kind == LinkKind::Wifi { i.mac } else { None },
                 counters: i.up.then_some(InterfaceCounters {
                     rx_bytes: i.rx_bytes,

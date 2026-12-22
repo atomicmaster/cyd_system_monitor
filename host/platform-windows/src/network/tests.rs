@@ -181,6 +181,53 @@ fn an_external_switch_routes_through_the_physical_nic_it_twins() {
 }
 
 #[test]
+fn an_unplugged_nic_takes_its_switchs_route_down_with_it() {
+    let e = InterfaceRow {
+        up: false,
+        connected: false,
+        ..ethernet(5)
+    };
+    let w = wifi(8);
+    // The virtual adapter can stay up without the cable below it.
+    let switch = InterfaceRow {
+        mac: e.mac,
+        ..virtual_ethernet(30)
+    };
+    let metrics = [metric(&switch, 5), metric(&w, 50)];
+    assert_eq!(
+        primary(&system_view(&[e, switch], &[v4(&switch)], &metrics)),
+        None
+    );
+    let view = system_view(&[e, w, switch], &[v4(&switch), v4(&w)], &metrics);
+    let p = primary(&view).unwrap();
+    assert!(is(&p, &w));
+    assert!(!p.via_tunnel);
+}
+
+#[test]
+fn a_vpn_over_hardware_that_is_no_counted_link_is_counted_itself() {
+    // A mobile broadband modem has carrier but is neither WiFi nor Ethernet.
+    let modem = row(9, 243, true);
+    let tun = wintun(40);
+    let view = system_view(&[modem, tun], &[v4(&tun)], &[metric(&tun, 5)]);
+    assert!(!primary(&view).unwrap().via_tunnel);
+    assert_eq!(counted(&view), names(&[&tun]));
+}
+
+#[test]
+fn a_port_that_is_up_without_carrier_is_not_a_route() {
+    let e = InterfaceRow {
+        connected: false,
+        ..ethernet(5)
+    };
+    let w = wifi(8);
+    let metrics = [metric(&e, 5), metric(&w, 50)];
+    assert_eq!(primary(&system_view(&[e], &[v4(&e)], &metrics)), None);
+    let view = system_view(&[e, w], &[v4(&e), v4(&w)], &metrics);
+    assert!(is(&primary(&view).unwrap(), &w));
+}
+
+#[test]
 fn a_route_left_on_a_disconnected_switch_does_not_move_to_its_physical_nic() {
     let (e, w) = (ethernet(5), wifi(8));
     let switch = InterfaceRow {
