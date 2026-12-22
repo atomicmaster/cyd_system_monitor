@@ -475,6 +475,7 @@ fn arguments_are_validated() {
     assert_eq!(parse(&["status"]).unwrap().adapters.len(), ADAPTERS.len());
 }
 
+#[cfg(unix)]
 #[test]
 fn the_binary_path_is_checked() {
     assert_eq!(binary_path(Some("/a b/cyd-host")).unwrap(), "/a b/cyd-host");
@@ -483,6 +484,38 @@ fn the_binary_path_is_checked() {
     let own = binary_path(None).unwrap();
     assert!(Path::new(&own).is_absolute());
     assert_eq!(fs::canonicalize(&own).unwrap(), PathBuf::from(&own));
+}
+
+#[cfg(windows)]
+#[test]
+fn the_binary_path_is_checked() {
+    let checked = |path| binary_path(Some(path));
+    assert_eq!(
+        checked(r"C:\a b\cyd-host.exe").unwrap(),
+        r"C:\a b\cyd-host.exe"
+    );
+    assert_eq!(checked("d:/a/cyd-host.exe").unwrap(), r"d:\a\cyd-host.exe");
+    for refused in [
+        r"relative\cyd-host.exe",
+        "cyd-host.exe",
+        r"C:cyd-host.exe",
+        r"\a\cyd-host.exe",
+        "/a b/cyd-host",
+        r"\\server\share\cyd-host.exe",
+        "//server/share/cyd-host.exe",
+        r"\\?\C:\a\cyd-host.exe",
+        r"\\?\UNC\server\share\cyd-host.exe",
+        "C:\\a\nb",
+    ] {
+        assert!(checked(refused).is_err(), "{refused:?}");
+    }
+    // Its own path is the canonical one without the `\\?\` form.
+    let own = binary_path(None).unwrap();
+    assert!(adapters::is_windows_path(&own), "{own}");
+    assert_eq!(
+        plain_path(fs::canonicalize(&own).unwrap()),
+        PathBuf::from(&own)
+    );
 }
 
 #[test]
