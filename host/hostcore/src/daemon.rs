@@ -508,8 +508,8 @@ impl Supervisor {
         let response = match &command.request {
             Request::PairStart { port } => {
                 match identity::load_or_create_in(&self.config.state_dir) {
-                    // A stored display that turned this Host away was paired
-                    // elsewhere since: pairing again asks it to switch back.
+                    // A stored display that turned this Host away no longer
+                    // remembers it: pairing again asks to be added.
                     Ok(id) if id.device.is_some() && lock(&self.pair).parked.is_none() => {
                         error_response(
                             "already_paired",
@@ -775,8 +775,14 @@ impl Supervisor {
                     lock(&self.pair).parked = Some(port);
                 }
                 Err(error) => {
+                    // The Operator removed this computer on the display.
+                    let removed = matches!(error, LinkError::Refused(Refusal::NotPairedWithYou));
                     self.set_link(
-                        LinkState::Stale,
+                        if removed {
+                            LinkState::PairingRequired
+                        } else {
+                            LinkState::Stale
+                        },
                         Some(&error.to_string()),
                         Some(&port),
                         None,

@@ -78,7 +78,8 @@ commands:
   status             Print the running daemon's status (one JSON line).
   monitors           List attached candidate displays (daemon required).
   pair [--port P]    Ask the daemon to start pairing; confirm the shown code on
-                     the display.
+                     the display. A display that already remembers five
+                     computers asks which one to remove.
   pair-cancel        Ask the daemon to abandon a pairing attempt.
   stop               Ask the daemon to stop cleanly (exit 0; not restarted).
 ",
@@ -260,6 +261,13 @@ fn show_reply(reply: io::Result<String>) -> ExitCode {
         Ok(text) => {
             println!("{text}");
             if text.contains("\"ok\":true") {
+                if text.contains("\"cmd\":\"pair_start\"") {
+                    // Beside the reply on stdout, which stays one JSON line.
+                    eprintln!(
+                        "Confirm the code (`cyd-host status`) on the display. A display that \
+                         already remembers five computers asks which one to remove."
+                    );
+                }
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE

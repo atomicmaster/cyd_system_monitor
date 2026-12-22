@@ -28,9 +28,9 @@ pub const LINK_SETTLE: Duration = Duration::from_millis(150);
 /// Longer than the board's own touch-confirmation timeout.
 const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(75);
 const SNAPSHOT_PERIOD: Duration = Duration::from_secs(1);
-/// A first pairing repeats its `Pair` this many times at most. Every copy
-/// restarts the display's own confirmation timer, so unbounded repeats would
-/// let that timer outlive the Host's deadline.
+/// A first pairing repeats its `Pair` this many times at most, in case one was
+/// lost. The display ignores an identical repeat (its own confirmation timer is
+/// not restarted), so more would be only noise.
 const MAX_PAIR_RESENDS: u32 = 3;
 /// In a live session the board sends only frames, and its logs are silenced
 /// (link mode), so any text is the board speaking from its console again: it
@@ -143,8 +143,8 @@ impl std::fmt::Display for LinkError {
             }
             LinkError::Refused(Refusal::NotPairedWithYou) => write!(
                 f,
-                "the display is paired with another computer; start pairing here and tap \
-                 Confirm on the display to switch it to this one"
+                "the display does not remember this computer; run `cyd-host pair` (for \
+                 `cyd-host run`, `cyd-host forget` first)"
             ),
             LinkError::Refused(Refusal::Declined) => {
                 write!(f, "pairing was declined or timed out on the display")
@@ -241,6 +241,9 @@ impl Link {
             }
             Progress::AwaitingConfirmation { code } => {
                 println!("Waiting for the display. If it asks, confirm code {code:06}.");
+                println!(
+                    "A display that already remembers five computers asks which one to remove."
+                );
             }
         };
         Link::connect_with(
@@ -281,6 +284,7 @@ impl Link {
         let session = identity::random_bytes()?;
         let first_pairing = identity.device.is_none();
         let mut client = HostClient::new(identity.host, identity.device, code, session);
+        client.set_host_name(&platform::computer::hostname());
         let started = Instant::now();
         // When the last Hello or Pair went out.
         let mut last_sent: Option<Instant> = None;
@@ -367,6 +371,14 @@ impl Link {
         Ok(out.events)
     }
 
+    /// The display ended the session and said why (this computer was removed).
+    fn check_refused(&self) -> Result<(), LinkError> {
+        match self.client.phase() {
+            Phase::Refused(reason) => Err(LinkError::Refused(reason)),
+            _ => Ok(()),
+        }
+    }
+
     /// Sends one complete snapshot per second until the link fails, the
     /// observer asks to stop, a sleep/wake gap requires a fresh session, or
     /// the display restarts.
@@ -392,6 +404,9 @@ impl Link {
                 return Ok(ServeEnd::Resync);
             }
             (last_wall, last_mono) = (wall_now, mono_now);
+            // Also a refusal that arrived right behind the reply that opened
+            // the session, or while a command waited: nothing more is sent.
+            self.check_refused()?;
             let collected = collectors.collect(mono_now);
             self.client
                 .set_local_offset_minutes(platform::time::local_offset_minutes());
@@ -416,6 +431,7 @@ impl Link {
                             Ok(CommandResult::Applied | CommandResult::AlreadyApplied)
                         );
                         observer.on_command(operation, result);
+                        self.check_refused()?;
                         if done {
                             match operation {
                                 CommandOperation::Unpair => return Ok(ServeEnd::Unpaired),
@@ -431,11 +447,8 @@ impl Link {
                     }
                 }
                 let wait = next.saturating_duration_since(Instant::now());
-                for event in self.read_events(wait.min(Duration::from_millis(100)))? {
-                    if let Event::Refused(reason) = event {
-                        return Err(LinkError::Refused(reason));
-                    }
-                }
+                self.read_events(wait.min(Duration::from_millis(100)))?;
+                self.check_refused()?;
                 if self.restarted {
                     return Ok(ServeEnd::DisplayRestarted);
                 }
@@ -446,6 +459,7 @@ impl Link {
     /// Sends a command and waits for its reply, retrying with the same
     /// identity so a lost frame cannot apply it twice.
     pub fn command(&mut self, operation: CommandOperation) -> Result<CommandResult, LinkError> {
+        self.check_refused()?;
         let (identity, frame) = self
             .client
             .command(operation)
@@ -466,6 +480,7 @@ impl Link {
                         }
                     }
                 }
+                self.check_refused()?;
                 if self.restarted {
                     return Err(LinkError::Timeout(
                         "waiting for the command reply: the display restarted",

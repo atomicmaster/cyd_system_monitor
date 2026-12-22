@@ -39,6 +39,8 @@ struct State {
     agents: Option<[u64; 6]>,
     network: Option<[u64; 8]>,
     code: Option<u32>,
+    /// The labels of the remembered computers, last connected first.
+    hosts: Vec<String>,
 }
 
 struct Device {
@@ -160,6 +162,13 @@ fn parse_state(rest: &str) -> State {
             std::array::from_fn(|_| n.next().unwrap())
         }),
         code: field("code").parse().ok(),
+        hosts: match field("hosts").as_str() {
+            "-" => Vec::new(),
+            list => list
+                .split(',')
+                .map(|label| String::from_utf8(from_hex(label)).unwrap())
+                .collect(),
+        },
     }
 }
 
@@ -312,27 +321,141 @@ fn a_second_host_that_expects_to_be_known_is_refused_by_a_paired_device() {
         .is_none());
 }
 
+/// One connection of computer `n`: its identity is `[n; 16]`, its name `pc-n`.
+fn computer(n: u8, known: bool) -> HostClient {
+    let known = known.then_some(DEVICE);
+    let mut client = HostClient::new([n; 16], known, CODE, [0x40 + n; 16]);
+    client.set_host_name(&format!("pc-{n}"));
+    client
+}
+
+/// Pairs computers 1 to 5 by touch, filling the display.
+fn fill(device: &mut Device) {
+    for n in 1..=5 {
+        let mut client = computer(n, false);
+        let (_, state) = handshake(device, &mut client);
+        assert_eq!(state.phase, AWAITING, "computer {n} needs a touch");
+        let (frames, _) = device.command("CONFIRM 1");
+        let (events, _) = deliver(&mut client, &frames);
+        assert_eq!(
+            events,
+            vec![Event::Paired {
+                device_identity: DEVICE
+            }]
+        );
+    }
+}
+
+/// Computer `n`, which expects to be known, connects without a touch or not at all.
+fn reconnect(device: &mut Device, n: u8) -> (Vec<Event>, State) {
+    let (events, state) = handshake(device, &mut computer(n, true));
+    assert_ne!(state.phase, AWAITING);
+    (events, state)
+}
+
+fn connected(events: &[Event]) -> bool {
+    events.iter().any(|e| matches!(e, Event::Paired { .. }))
+}
+
 #[test]
-fn a_new_host_replaces_the_paired_one_only_by_touch() {
+fn a_new_host_is_added_only_by_touch_and_the_old_one_stays() {
     let mut device = Device::spawn();
-    let mut owner = HostClient::new(HOST, None, CODE, SESSION_A);
+    let mut owner = computer(1, false);
     handshake(&mut device, &mut owner);
     device.command("CONFIRM 1");
 
-    let mut new = HostClient::new([0xA2; 16], None, 654_321, SESSION_B);
+    let mut new = computer(2, false);
     let (events, state) = handshake(&mut device, &mut new);
     assert!(!events
         .iter()
         .any(|e| matches!(e, Event::Refused(_) | Event::Paired { .. })));
     assert_eq!(state.phase, AWAITING);
-    let (frames, _) = device.command("CONFIRM 1");
+    assert_eq!(state.hosts, ["pc-1"], "nothing changes before the touch");
+    let (frames, state) = device.command("CONFIRM 1");
     let (events, _) = deliver(&mut new, &frames);
-    assert!(events.iter().any(|e| matches!(e, Event::Paired { .. })));
+    assert!(connected(&events));
+    assert_eq!(state.hosts, ["pc-2", "pc-1"]);
 
-    // The old Host is turned away now.
-    let mut old = HostClient::new(HOST, Some([0xD0; 16]), CODE, SESSION_A);
-    let (events, _) = handshake(&mut device, &mut old);
+    let (events, state) = reconnect(&mut device, 1);
+    assert!(connected(&events), "no touch for the first one");
+    assert_eq!(state.hosts, ["pc-1", "pc-2"]);
+}
+
+#[test]
+fn the_name_reaches_the_firmware_and_a_computer_without_one_is_numbered() {
+    let mut device = Device::spawn();
+    let mut named = HostClient::new(HOST, None, CODE, SESSION_A);
+    named.set_host_name("St\u{fc}dio Mac.local");
+    handshake(&mut device, &mut named);
+    let (_, state) = device.command("CONFIRM 1");
+    assert_eq!(state.hosts, ["St-dio Mac"]);
+
+    let mut unnamed = HostClient::new([0xB7; 16], None, CODE, SESSION_B);
+    unnamed.set_host_name("\u{65e5}\u{672c}");
+    handshake(&mut device, &mut unnamed);
+    let (_, state) = device.command("CONFIRM 1");
+    assert_eq!(state.hosts, ["Computer b7b7b7b7", "St-dio Mac"]);
+}
+
+#[test]
+fn five_computers_reconnect_without_a_touch() {
+    let mut device = Device::spawn();
+    fill(&mut device);
+    for n in 1..=5 {
+        let (events, _) = reconnect(&mut device, n);
+        assert!(connected(&events), "computer {n}");
+    }
+}
+
+#[test]
+fn a_sixth_computer_declined_changes_nothing() {
+    let mut device = Device::spawn();
+    fill(&mut device);
+    let mut sixth = computer(6, false);
+    let (_, state) = handshake(&mut device, &mut sixth);
+    assert_eq!(state.phase, AWAITING);
+    let before = state.hosts;
+    assert_eq!(before.len(), 5);
+    // Accepting without choosing whom to remove does nothing.
+    let (frames, state) = device.command("CONFIRM 1");
+    assert!(frames.is_empty());
+    assert_eq!(state.phase, AWAITING);
+    let (frames, state) = device.command("CONFIRM 0");
+    let (events, _) = deliver(&mut sixth, &frames);
+    assert_eq!(events, vec![Event::Refused(Refusal::Declined)]);
+    assert_eq!(state.hosts, before);
+}
+
+#[test]
+fn a_sixth_computer_takes_the_place_of_the_one_chosen() {
+    let mut device = Device::spawn();
+    fill(&mut device);
+    let mut sixth = computer(6, false);
+    handshake(&mut device, &mut sixth);
+    // Index 2 of pc-5..pc-1 is computer 3.
+    let (frames, state) = device.command("CONFIRM 1 2");
+    let (events, _) = deliver(&mut sixth, &frames);
+    assert!(connected(&events));
+    assert_eq!(state.hosts, ["pc-6", "pc-5", "pc-4", "pc-2", "pc-1"]);
+    let (events, _) = reconnect(&mut device, 3);
     assert!(events.contains(&Event::Refused(Refusal::NotPairedWithYou)));
+}
+
+#[test]
+fn removing_the_connected_computer_refuses_its_live_session() {
+    let mut device = Device::spawn();
+    let mut client = computer(1, false);
+    handshake(&mut device, &mut client);
+    let (frames, _) = device.command("CONFIRM 1");
+    deliver(&mut client, &frames);
+    assert_eq!(client.phase(), Phase::Live);
+
+    let (frames, state) = device.command("FORGET 0");
+    let (events, replies) = deliver(&mut client, &frames);
+    assert_eq!(events, vec![Event::Refused(Refusal::NotPairedWithYou)]);
+    assert!(replies.is_empty());
+    assert!(!state.paired);
+    assert!(client.snapshot(&Snapshot::new(snapshot(1)), None).is_none());
 }
 
 #[test]
