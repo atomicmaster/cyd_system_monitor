@@ -71,10 +71,10 @@ commands:
   run                Pair if needed, then send live snapshots once per second in
                      the foreground. Reconnects (with a new session) if the link
                      is lost. Refuses while the daemon owns the serial port.
-  unpair             Ask the paired display to forget this Mac.
+  unpair             Ask the paired display to forget this computer.
   reset-calibration  Ask the paired display to clear touch calibration
                      and restart into guided calibration.
-  forget             Forget the stored display on this Mac only.
+  forget             Forget the stored display on this computer only.
   status             Print the running daemon's status (one JSON line).
   monitors           List attached candidate displays (daemon required).
   pair [--port P]    Ask the daemon to start pairing; confirm the shown code on

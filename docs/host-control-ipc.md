@@ -48,11 +48,14 @@ not change ([ADR 0029](adr/0029-support-windows-behind-one-platform-crate.md),
   the hash is of the run directory (made absolute, case and separators evened
   out), so each run directory has its own pipes. The run directory is
   `$CYD_RUN_DIR`, else `%LOCALAPPDATA%\CYD System Monitor\run`, private to the
-  user by its access list.
+  user by its access list; a directory the Host creates carries the same label.
 - **Access:** the pipe's access list admits only that user, remote clients are
   refused, and the first instance claims the name, so a second daemon is
   refused. Each end checks that the other runs as the same user before anything
-  is sent. A pipe is gone when its last handle closes, so nothing stale is left.
+  is sent. The user's own sandboxed (low integrity) processes are shut out too:
+  the pipe carries a medium integrity label against reading and writing from
+  below, and a client refuses a pipe without one. A pipe is gone when its last
+  handle closes, so nothing stale is left.
 - **Lock:** `daemon.lock` in the run directory holds the owner's pid, with a
   byte-range lock far beyond the text in place of `flock`.
 
