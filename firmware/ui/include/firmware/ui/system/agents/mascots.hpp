@@ -15,12 +15,14 @@ namespace firmware::ui::system::mascots {
 //   grok    the Grok CLI's mark (braille art in its binary), strokes doubled;
 //   gemini  Gemini's four-point sparkle;
 //   opencode a rounded terminal window with a small block inside.
+// The mascot's still image (frame 0 of its animation).
 const lv_image_dsc_t& Image(size_t slot);
-// The second frame of the busy animation: Codex's cursor off, the crab
-// dancing (claws up, legs apart), Gemini's sparkle shrunk (it twinkles),
-// OpenCode's inner block off (it blinks). Grok rocks instead, so its frame is
-// the same.
-const lv_image_dsc_t& BusyFrame(size_t slot);
+// Number of frames in the busy animation: 1 for Grok (which rocks instead),
+// 2 for Codex, Claude and OpenCode, and 4 for Gemini's spinning pulse.
+size_t FrameCount(size_t slot);
+// Frame `index` (modulo FrameCount(slot)) of the busy animation; frame 0 is
+// always Image(slot).
+const lv_image_dsc_t& Frame(size_t slot, size_t index);
 // The mascot's own colour (theme::kMascot*).
 uint32_t Color(size_t slot);
 

@@ -6,7 +6,10 @@
 #include <vector>
 
 #include "../card_scenario.hpp"
+#include "../lvgl_env.hpp"
 #include "firmware/domain/agents_bar.hpp"
+#include "firmware/ui/system/agents/agents_bar.hpp"
+#include "firmware/ui/system/agents/mascots.hpp"
 #include "protocol.hpp"
 #include "scenarios.hpp"
 
@@ -221,6 +224,126 @@ int RunAgentsBar() {
   view = at(85'000, "35 s without a frame: link stale, retained and dimmed");
   result.Expect(view.dimmed && view.message == "Last" && Labels(view) == "claude(unknown)",
                 "link loss retains the badges with Last");
+
+  // UI animation checks: busy Gemini cycles through every frame in order at a
+  // fixed 17x17 place and size without rotation; idle, unknown, not-running
+  // and stale Gemini stay still on frame 0; the other four mascots keep their
+  // existing animations.
+  {
+    namespace domain = firmware::domain;
+    namespace mascots = firmware::ui::system::mascots;
+    lv_obj_t* screen = InitLvglHeadless();
+    firmware::ui::system::AgentsBar bar(screen, 312, 30);
+    const auto step = [](uint32_t total_ms, const auto& on_tick) {
+      constexpr uint32_t kTickMs = 20;
+      for (uint32_t elapsed = 0; elapsed < total_ms; elapsed += kTickMs) {
+        lv_tick_inc(kTickMs);
+        lv_timer_handler();
+        on_tick();
+      }
+    };
+
+    const size_t gemini_frames = mascots::FrameCount(domain::kSlotGemini);
+    bool frames_distinct_and_sized = gemini_frames == 4;
+    for (size_t i = 0; i < gemini_frames; ++i) {
+      const auto& frame = mascots::Frame(domain::kSlotGemini, i);
+      if (frame.header.w != 17 || frame.header.h != 17) frames_distinct_and_sized = false;
+      for (size_t j = i + 1; j < gemini_frames; ++j) {
+        if (&frame == &mascots::Frame(domain::kSlotGemini, j)) frames_distinct_and_sized = false;
+      }
+    }
+    result.Expect(frames_distinct_and_sized,
+                  "Gemini has four distinct 17x17 flash frames for its busy animation");
+
+    bar.Update({.badges = {{domain::kSlotGemini, domain::AgentActivity::kBusy}}});
+    RenderOnce();
+    lv_obj_t* gemini = bar.mascot(domain::kSlotGemini);
+    lv_obj_update_layout(bar.root());
+    lv_area_t initial_box;
+    lv_obj_get_coords(gemini, &initial_box);
+
+    std::vector<const void*> visited;
+    visited.push_back(lv_image_get_src(gemini));
+    bool box_fixed = true;
+    bool no_rotation = lv_image_get_rotation(gemini) == 0;
+    step(900, [&] {
+      const void* src = lv_image_get_src(gemini);
+      if (src != visited.back()) visited.push_back(src);
+      lv_area_t box;
+      lv_obj_get_coords(gemini, &box);
+      if (box.x1 != initial_box.x1 || box.x2 != initial_box.x2 || box.y1 != initial_box.y1 ||
+          box.y2 != initial_box.y2) {
+        box_fixed = false;
+      }
+      if (lv_image_get_rotation(gemini) != 0) no_rotation = false;
+    });
+    const bool cycled_in_order =
+        visited.size() >= gemini_frames + 1 &&
+        visited[0] == &mascots::Frame(domain::kSlotGemini, 0) &&
+        visited[1] == &mascots::Frame(domain::kSlotGemini, 1) &&
+        visited[2] == &mascots::Frame(domain::kSlotGemini, 2) &&
+        visited[3] == &mascots::Frame(domain::kSlotGemini, 3) &&
+        visited[4] == &mascots::Frame(domain::kSlotGemini, 0);
+    result.Expect(bar.animating(domain::kSlotGemini) && cycled_in_order,
+                  "busy Gemini steps through all four frames in order and wraps cleanly");
+    result.Expect(box_fixed && no_rotation,
+                  "busy Gemini keeps its fixed 17x17 position and uses no rotation transform");
+
+    const domain::AgentsBarView still_cases[] = {
+        {.badges = {{domain::kSlotGemini, domain::AgentActivity::kIdle}}},
+        {.badges = {{domain::kSlotGemini, domain::AgentActivity::kUnknown}}},
+        {.badges = {}},
+        {.message = "Last",
+         .badges = {{domain::kSlotGemini, domain::AgentActivity::kBusy}},
+         .dimmed = true},
+    };
+    bool still_unchanged = true;
+    for (const auto& still_view : still_cases) {
+      bar.Update(still_view);
+      RenderOnce();
+      if (bar.animating(domain::kSlotGemini) ||
+          lv_image_get_src(gemini) != &mascots::Image(domain::kSlotGemini)) {
+        still_unchanged = false;
+      }
+      step(900, [&] {
+        if (lv_image_get_src(gemini) != &mascots::Image(domain::kSlotGemini)) {
+          still_unchanged = false;
+        }
+      });
+    }
+    result.Expect(still_unchanged,
+                  "idle, unknown, not-running and stale Gemini stay still on frame 0");
+
+    // The other four mascots keep their existing busy behaviour.
+    bar.Update({.badges = {{domain::kSlotCodex, domain::AgentActivity::kBusy},
+                           {domain::kSlotClaude, domain::AgentActivity::kBusy},
+                           {domain::kSlotGrok, domain::AgentActivity::kBusy},
+                           {domain::kSlotOpenCode, domain::AgentActivity::kBusy}}});
+    RenderOnce();
+    bool saw_codex_busy = false, saw_claude_busy = false, saw_opencode_busy = false;
+    bool grok_rocked = false, grok_same_image = true;
+    step(700, [&] {
+      if (lv_image_get_src(bar.mascot(domain::kSlotCodex)) ==
+          &mascots::Frame(domain::kSlotCodex, 1)) {
+        saw_codex_busy = true;
+      }
+      if (lv_image_get_src(bar.mascot(domain::kSlotClaude)) ==
+          &mascots::Frame(domain::kSlotClaude, 1)) {
+        saw_claude_busy = true;
+      }
+      if (lv_image_get_src(bar.mascot(domain::kSlotOpenCode)) ==
+          &mascots::Frame(domain::kSlotOpenCode, 1)) {
+        saw_opencode_busy = true;
+      }
+      if (lv_image_get_rotation(bar.mascot(domain::kSlotGrok)) != 0) grok_rocked = true;
+      if (lv_image_get_src(bar.mascot(domain::kSlotGrok)) != &mascots::Image(domain::kSlotGrok)) {
+        grok_same_image = false;
+      }
+    });
+    result.Expect(saw_codex_busy && saw_claude_busy && saw_opencode_busy && grok_rocked &&
+                      grok_same_image,
+                  "Codex, Claude, OpenCode and Grok keep their existing busy animations");
+  }
 
   return scenario.Finish();
 }
