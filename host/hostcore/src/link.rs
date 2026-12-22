@@ -143,7 +143,7 @@ impl std::fmt::Display for LinkError {
             }
             LinkError::Refused(Refusal::NotPairedWithYou) => write!(
                 f,
-                "the display is paired with another Mac; unpair it from that Mac, or send \
+                "the display is paired with another computer; unpair it from there, or send \
                  DEV:UNPAIR on its console"
             ),
             LinkError::Refused(Refusal::Declined) => {
