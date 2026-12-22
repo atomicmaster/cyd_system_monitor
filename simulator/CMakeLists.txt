@@ -33,6 +33,13 @@ if(MSVC)
   get_target_property(lvgl_sources lvgl SOURCES)
   list(FILTER lvgl_sources EXCLUDE REGEX "\\.S$")
   set_target_properties(lvgl PROPERTIES SOURCES "${lvgl_sources}")
+  # LVGL declares its global data dllexport inside and dllimport for consumers,
+  # assuming a DLL. Linked statically, the imports do not resolve.
+  foreach(property COMPILE_DEFINITIONS INTERFACE_COMPILE_DEFINITIONS)
+    get_target_property(definitions lvgl ${property})
+    list(FILTER definitions EXCLUDE REGEX "^LV_ATTRIBUTE_EXTERN_DATA=")
+    set_target_properties(lvgl PROPERTIES ${property} "${definitions}")
+  endforeach()
 endif()
 
 # lv_conf_internal.h looks for "lv_conf.h" unless LV_CONF_PATH names one
