@@ -37,6 +37,67 @@ pub fn read_config(path: &Path) -> Result<Option<String>, String> {
         .map_err(|_| format!("{} is not UTF-8", path.display()))
 }
 
+/// How a config's text is spelled beyond its content, so an edit does not
+/// change it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextForm {
+    /// A UTF-8 byte order mark.
+    pub bom: bool,
+    crlf: bool,
+    final_newline: bool,
+}
+
+impl Default for TextForm {
+    fn default() -> Self {
+        TextForm {
+            bom: false,
+            crlf: false,
+            final_newline: true,
+        }
+    }
+}
+
+const BOM: char = '\u{feff}';
+
+impl TextForm {
+    pub fn of(text: &str) -> TextForm {
+        TextForm {
+            bom: text.starts_with(BOM),
+            crlf: text.contains("\r\n"),
+            final_newline: text.ends_with('\n'),
+        }
+    }
+
+    /// `text` as the adapters edit it: no mark, and LF where it had CRLF.
+    pub fn body(&self, text: &str) -> String {
+        let text = match self.bom {
+            true => text.strip_prefix(BOM).unwrap_or(text),
+            false => text,
+        };
+        match self.crlf {
+            true => text.replace("\r\n", "\n"),
+            false => text.to_string(),
+        }
+    }
+
+    /// An edit of the body, spelled like the file it came from.
+    pub fn apply(&self, edit: Edit) -> Edit {
+        let Edit::Write(mut text) = edit else {
+            return edit;
+        };
+        if !self.final_newline && text.ends_with('\n') {
+            text.pop();
+        }
+        if self.crlf {
+            text = text.replace('\n', "\r\n");
+        }
+        if self.bom {
+            text.insert(0, BOM);
+        }
+        Edit::Write(text)
+    }
+}
+
 /// `YYYYMMDDHHMMSS` in UTC for seconds since the Unix epoch.
 pub fn timestamp(unix_seconds: u64) -> String {
     let days = (unix_seconds / 86_400) as i64;
@@ -258,6 +319,32 @@ mod tests {
             .collect();
         all.sort();
         all
+    }
+
+    #[test]
+    fn an_edit_is_spelled_like_the_file_it_came_from() {
+        for original in [
+            "{\n}\n",
+            "{\r\n}\r\n",
+            "\u{feff}{\r\n}",
+            "\u{feff}{\n}\n",
+            "{}",
+        ] {
+            let form = TextForm::of(original);
+            let body = form.body(original);
+            assert!(!body.contains(['\r', BOM]), "{body:?}");
+            assert_eq!(form.apply(Edit::Write(body + "\n")), {
+                let same = match original.ends_with('\n') {
+                    true => format!("{original}{}", if form.crlf { "\r\n" } else { "\n" }),
+                    false => original.to_string(),
+                };
+                Edit::Write(same)
+            });
+        }
+        assert_eq!(
+            TextForm::default().apply(Edit::Write("a\n".into())),
+            Edit::Write("a\n".into())
+        );
     }
 
     #[test]

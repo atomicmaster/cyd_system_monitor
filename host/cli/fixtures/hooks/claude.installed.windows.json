@@ -1,0 +1,140 @@
+{
+  "model": "opus",
+  "permissions": {
+    "allow": [
+      "Bash(ls:*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "herdr agent report --agent claude --state working"
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe",
+            "args": [
+              "agent-event",
+              "claude",
+              "busy"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "tldraw-notify stop",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe",
+            "args": [
+              "agent-event",
+              "claude",
+              "idle"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo compacted"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe",
+            "args": [
+              "agent-event",
+              "claude",
+              "busy"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe",
+            "args": [
+              "agent-event",
+              "claude",
+              "busy"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe",
+            "args": [
+              "agent-event",
+              "claude",
+              "idle"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe",
+            "args": [
+              "agent-event",
+              "claude",
+              "idle"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "env": {
+    "TELEMETRY": "0",
+    "NOTE": "café \"quoted\""
+  }
+}

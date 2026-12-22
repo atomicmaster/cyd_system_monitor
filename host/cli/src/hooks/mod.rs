@@ -23,7 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use adapters::{adapter_for, classify, install, remove, Adapter, HookState, ADAPTERS};
 use codex::{AppServer, CodexRpc};
 use hostcore::hooks::{HookReport, HooksProbe};
-use metrics::agents::Agent;
+use metrics::agents::{Agent, HookActivity};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
@@ -131,13 +131,30 @@ fn binary_exists(path: &str) -> bool {
     Path::new(path).is_file()
 }
 
+/// A config's text as the adapters edit it, and how to write it back. Only
+/// Windows editors leave byte order marks and CRLF behind; on macOS the text is
+/// taken and written as it always was.
+fn read_form(adapter: &Adapter, text: Option<&str>) -> (files::TextForm, Option<String>) {
+    let mut form = match text {
+        Some(text) if cfg!(windows) => files::TextForm::of(text),
+        _ => files::TextForm::default(),
+    };
+    let body = text.map(|text| form.body(text));
+    // `agy` wants its hooks.json without the mark.
+    form.bom &= adapter.agent != Agent::Gemini;
+    (form, body)
+}
+
 /// The state of one agent's hooks on disk.
 fn read_state(ctx: &Context, adapter: &Adapter) -> HookState {
     if !ctx.agent_installed(adapter) {
         return HookState::AgentNotInstalled;
     }
     match files::read_config(&ctx.file(adapter)) {
-        Ok(text) => classify(adapter, text.as_deref(), ctx.binary, &binary_exists),
+        Ok(text) => {
+            let (_, body) = read_form(adapter, text.as_deref());
+            classify(adapter, body.as_deref(), ctx.binary, &binary_exists)
+        }
         Err(why) => HookState::Unreadable(why),
     }
 }
@@ -219,7 +236,8 @@ impl FileProbe {
         let home = home_dir().ok()?;
         let exe = std::env::current_exe()
             .and_then(std::fs::canonicalize)
-            .ok()?;
+            .ok()
+            .map(plain_path)?;
         Some(FileProbe::new(home, sibling_binary(&exe)?))
     }
 }
@@ -230,7 +248,7 @@ impl FileProbe {
 /// outdated. One that is not there yet keeps its path (and reads as missing).
 fn sibling_binary(exe: &Path) -> Option<String> {
     let sibling = exe.with_file_name(format!("cyd-host{EXE_SUFFIX}"));
-    let sibling = std::fs::canonicalize(&sibling).unwrap_or(sibling);
+    let sibling = std::fs::canonicalize(&sibling).map_or(sibling, plain_path);
     binary_path(Some(sibling.to_str()?)).ok()
 }
 
@@ -296,8 +314,13 @@ fn install_one(ctx: &Context, adapter: &'static Adapter, dry_run: bool, trust: b
             )
         }
     };
-    let edit = match install(adapter, existing.as_deref(), ctx.binary) {
-        Ok(edit) => edit,
+    // A path no command can be written for is not the config's fault.
+    if let Err(why) = adapters::invocation(adapter, ctx.binary, HookActivity::Busy) {
+        return done(vec![format!("failed: {why}")], false);
+    }
+    let (form, body) = read_form(adapter, existing.as_deref());
+    let edit = match install(adapter, body.as_deref(), ctx.binary) {
+        Ok(edit) => form.apply(edit),
         Err(why) => {
             return done(
                 vec![format!("config unreadable ({why}); left alone")],
@@ -309,7 +332,7 @@ fn install_one(ctx: &Context, adapter: &'static Adapter, dry_run: bool, trust: b
     if edit == adapters::Edit::Unchanged {
         lines.push("already installed; nothing changed".to_string());
     } else if dry_run {
-        let before = classify(adapter, existing.as_deref(), ctx.binary, &binary_exists);
+        let before = classify(adapter, body.as_deref(), ctx.binary, &binary_exists);
         lines.push(format!(
             "would write {} (now: {})",
             file.display(),
@@ -356,8 +379,9 @@ fn remove_one(ctx: &Context, adapter: &'static Adapter, dry_run: bool) -> Outcom
         Ok(text) => text,
         Err(why) => return done(format!("config unreadable ({why}); left alone"), false),
     };
-    let edit = match remove(adapter, existing.as_deref()) {
-        Ok(edit) => edit,
+    let (form, body) = read_form(adapter, existing.as_deref());
+    let edit = match remove(adapter, body.as_deref()) {
+        Ok(edit) => form.apply(edit),
         Err(why) => return done(format!("config unreadable ({why}); left alone"), false),
     };
     if edit == adapters::Edit::Unchanged {
@@ -405,18 +429,46 @@ fn execute(args: &Args, ctx: &Context) -> Vec<Outcome> {
         .collect()
 }
 
+/// Windows gives a canonical path in its `\\?\C:\` form, which `cmd.exe` cannot
+/// run.
+fn plain_path(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
+        Some(plain) if cfg!(windows) && adapters::is_windows_path(plain) => PathBuf::from(plain),
+        _ => path,
+    }
+}
+
+/// `--cyd-host`, or why it cannot be a hook's program. On Windows that takes a
+/// drive: `C:x` and `\x` depend on where a hook happens to run, and a network
+/// share can stall one.
+fn requested_path(path: &str) -> Result<PathBuf, String> {
+    let (path, absolute) = if cfg!(windows) {
+        let path = path.replace('/', "\\");
+        let absolute = adapters::is_windows_path(&path);
+        (path, absolute)
+    } else {
+        (path.to_string(), Path::new(path).is_absolute())
+    };
+    match absolute {
+        true => Ok(PathBuf::from(path)),
+        false => Err("--cyd-host must be an absolute path".to_string()),
+    }
+}
+
 /// This executable's own canonical path, or `--cyd-host`.
 fn binary_path(requested: Option<&str>) -> Result<String, String> {
     let path = match requested {
-        Some(path) => {
-            if !Path::new(path).is_absolute() {
-                return Err("--cyd-host must be an absolute path".to_string());
+        Some(path) => requested_path(path)?,
+        None => {
+            let own = std::env::current_exe()
+                .and_then(std::fs::canonicalize)
+                .map(plain_path)
+                .map_err(|e| format!("cannot find this program's path: {e}"))?;
+            if cfg!(windows) && !own.to_str().is_some_and(adapters::is_windows_path) {
+                return Err("cyd-host must run from a local drive, not a network share".into());
             }
-            PathBuf::from(path)
+            own
         }
-        None => std::env::current_exe()
-            .and_then(std::fs::canonicalize)
-            .map_err(|e| format!("cannot find this program's path: {e}"))?,
     };
     let text = path.to_str().ok_or("the cyd-host path is not UTF-8")?;
     if text.chars().any(char::is_control) {
@@ -481,3 +533,5 @@ pub fn command(args: &[String]) -> ExitCode {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod windows_tests;

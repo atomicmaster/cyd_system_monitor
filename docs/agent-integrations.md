@@ -83,6 +83,30 @@ Busy and idle are never inferred from CPU use. An earlier CPU heuristic (busy at
 
 Each agent's adapter is the set of its hooks that call this command, listed below. Checking from the Host that each agent's hooks are present, and installing them with one command, is [TB19](tickets/TB19.md): `cyd-host hooks status|install|remove [agent...]`. Every supported agent now has one; an agent whose hooks are not installed stays `running, activity unknown` while it runs. To find out why a mascot is still, run `cyd-host hooks status`, or read the `hooks` object of `cyd-host status` (the daemon re-reads each agent's hook config every 60 s, files only, and logs when an installed hook goes missing or outdated); neither reads a hook payload or starts Codex.
 
+### Hooks on Windows
+
+`cyd-host hooks status|install|remove` works for all five agents. The config files are the ones named below, under the profile folder (`%USERPROFILE%\.claude\settings.json` and so on; OpenCode also uses `%USERPROFILE%\.config\opencode`). As on macOS, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME` and `XDG_CONFIG_HOME` are not followed. The program is `cyd-host.exe` by its absolute path; `--cyd-host` takes only a path with a drive letter, not a relative, drive-relative or network one.
+
+Each agent starts a hook its own way, so each gets its own form. Below, `<exe>` is the path of `cyd-host.exe`.
+
+| Agent | Written | Source |
+| --- | --- | --- |
+| Claude Code | `"command": "<exe>"`, `"args": ["agent-event", "claude", "busy"]`: no shell | [Hooks reference](https://code.claude.com/docs/en/hooks), exec form |
+| Grok Build | the same, with `grok` | the guide installed with grok 1.0.106 (`~/.grok/docs/user-guide/10-hooks.md`, "Key Fields": a present `args` starts no shell) |
+| Codex | a path of letters, digits and `\ : . _ - ~`: `<exe> agent-event codex busy`; any other: `C:\Windows\System32\cmd.exe /d /c call "<exe>" agent-event codex busy` | [`command_runner.rs`](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/hooks/src/engine/command_runner.rs) and `build_hooks_config`: the session's shell (PowerShell `-NoProfile -Command`), else `%COMSPEC% /C "<command>"`, with `CREATE_NO_WINDOW` |
+| Gemini (`agy`) | a plain path as for Codex; any other: `call "<exe>" agent-event gemini busy` | [hooks documentation](https://antigravity.google/docs/hooks) (`cmd.exe`); [changelog](https://github.com/google-antigravity/antigravity-cli/blob/main/CHANGELOG.md) 1.5.8: the command reaches `cmd.exe` as written |
+| OpenCode | the plugin's `spawnSync(<exe>, […], { …, windowsHide: true })` | Node's `child_process`; OpenCode's server has no console |
+
+Without `cmd.exe`, PowerShell would read a quoted path as a string, not a program. A path that a shell would still change is refused for that agent: `%`, `^`, `$`, a backtick or a curly double quote for Codex and `agy`, and for Codex also `& | < > = , ;` in a path without spaces. There is no `2>/dev/null || true`: a `cyd-host.exe` that has moved shows as a failed (not blocking) hook in the agent until `hooks install` re-points it.
+
+Our entries are recognised however the path is written (case, `/` or `\`, with or without `.exe`); an entry in a form that agent cannot run reads `outdated`, and `install` rewrites it. A config keeps its byte order mark, line endings and missing final newline; `agy`'s `hooks.json` is written without a mark. A rewritten file gets the access its folder hands down: permissions set on the file itself are not carried over.
+
+**No console window.** `cyd-host.exe` declares the `detached` console allocation policy (`host/cli/cyd-host.exe.manifest`), so an agent without a console that starts it directly gets no new window (checked on Windows 11 build 26300 with a probe; Windows 11 before 24H2 ignores the policy). Where a shell comes first, the window is the shell's: Codex hides it, `agy` states it does since 1.5.32 for its background daemon.
+
+**Codex trust** talks to the standalone installer's `codex.exe`, else the native `codex.exe` inside the npm package, both on the process allowlist. A `codex` found on `PATH` is never run, nor is the `codex.cmd` shim.
+
+**Verified on Windows** (x86_64, build 26300): each form in its shell (Windows PowerShell, PowerShell 7, `cmd.exe`, a direct start, the plugin under Node) with a stand-in program at a path with spaces, an apostrophe and a non-ASCII letter; `codex app-server` 0.179.0 with a temporary `CODEX_HOME` listing and trusting all seven hooks. **Not verified:** that any agent runs the installed hooks in a real session, including its parent chain to an allowlisted process.
+
 ## Busy and idle: Claude Code hooks
 
 Claude Code runs a command on lifecycle events. With the hooks below installed in `~/.claude/settings.json`, Claude is **busy** from a prompt until it stops, including while it waits on tools, and **idle** otherwise.

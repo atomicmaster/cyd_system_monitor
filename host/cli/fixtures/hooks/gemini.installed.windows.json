@@ -1,0 +1,57 @@
+{
+  "team-notify": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "notify-send done"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "audit-log"
+          }
+        ]
+      }
+    ]
+  },
+  "cyd-activity": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "call \"C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe\" agent-event gemini busy"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "call \"C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe\" agent-event gemini busy"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "call \"C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe\" agent-event gemini busy"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "call \"C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe\" agent-event gemini idle"
+      }
+    ]
+  }
+}

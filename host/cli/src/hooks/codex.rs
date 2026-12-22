@@ -85,10 +85,25 @@ pub struct AppServer {
 impl Default for AppServer {
     fn default() -> Self {
         AppServer {
-            program: "codex".into(),
+            program: codex_program(),
             timeout: TIMEOUT,
         }
     }
+}
+
+#[cfg(not(windows))]
+fn codex_program() -> OsString {
+    "codex".into()
+}
+
+/// On Windows only a `codex.exe` on the agent allowlist: a name searched on
+/// `PATH`, or in the current directory, could be anyone's. Empty when there is
+/// none.
+#[cfg(windows)]
+fn codex_program() -> OsString {
+    platform::agents::installed_codex()
+        .map(Into::into)
+        .unwrap_or_default()
 }
 
 /// One line from the app server, or the news that one was too long to read.
@@ -147,6 +162,9 @@ fn object(fields: Vec<(&str, Json)>) -> Json {
 
 impl Session {
     fn start(server: &AppServer) -> Result<Session, String> {
+        if server.program.is_empty() {
+            return Err("cannot run codex: no codex.exe on the agent allowlist".to_string());
+        }
         let mut child = Command::new(&server.program)
             .arg("app-server")
             .stdin(Stdio::piped())
