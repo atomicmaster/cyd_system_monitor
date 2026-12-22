@@ -15,14 +15,19 @@ WiFi-context channel is a separate socket with its own contract
 
 - Unix domain stream socket `control.sock` in the per-user run directory:
   `$CYD_RUN_DIR` when set (development and tests), else
-  `~/Library/Application Support/CYD System Monitor/run/`. The directory is
+  `~/Library/Application Support/CYD System Monitor/run/`. Without `$HOME` (an
+  absolute path) and without `$CYD_RUN_DIR` there is no such directory: the
+  daemon and `cyd-host run` refuse to start with an error that names `HOME`,
+  and no path under `/tmp` or any other shared place is substituted. The directory is
   `0700` (created, or tightened when it exists; a symlink, a non-directory or
   another user's directory is refused); the socket is `0600`. The lock file
   `daemon.lock` (below) lives in the same directory.
 - The daemon verifies each peer with `getpeereid`; a connection whose effective
   uid is not the daemon's is closed without a byte read or written and counted
-  (`wrong_uid`). The Swift client refuses a directory or socket that is not
-  private to its own uid before connecting, and verifies the peer uid after.
+  (`wrong_uid`). The Swift client and the `cyd-host` client refuse a
+  directory or socket that is not a real one, private (no group or other
+  access) and owned by their own uid before connecting, and verify the peer uid
+  after; a missing directory or socket still means "no daemon".
 - At most 8 concurrent connections (`busy` beyond that). Each request line must
   arrive complete within 10 s of the connection opening or of the previous
   reply; otherwise the connection is closed. The deadline is absolute (bytes
@@ -85,7 +90,12 @@ An unpaired display that is merely plugged in is never touched: the daemon
 reports `pairing_required` and waits for `pair_start`. A refusal (another Mac
 owns the display, protocol mismatch, declined or timed-out pairing) parks the
 port: it is not retried, because opening a port resets the ESP32, until the
-display is replugged or the Operator acts.
+display is replugged or the Operator acts. A display that is already paired
+and merely does not answer within the 75 s handshake (it is in guided touch
+calibration, or slow to boot) is not refusing anything: the state is `stale`
+with the detail "the display did not answer; retrying", and the daemon tries
+again after its normal wait, never parking the port. A first pairing nobody
+confirms still times out and parks.
 
 ## Status object
 
@@ -113,8 +123,10 @@ display is replugged or the Operator acts.
   devices or an incompatible protocol), `pairing_required` (attached but not
   paired, waiting for `pair_start`, or a pairing in progress with a
   `pairing_code`, or refused), `paired_connected` (handshaken; a complete
-  snapshot goes out every second), `stale` (a paired display's link was lost or
-  is resynchronizing after sleep/wake; retrying). `detail` is human text,
+  snapshot goes out every second), `stale` (a paired display's link was lost,
+  the display restarted or is restarting after a calibration reset, or the Mac
+  woke from sleep; the daemon is reconnecting and `detail` says which, until the
+  next session is up). `detail` is human text,
   never an address. `port` is the device node. `pairing_identity` is the first
   four bytes of the stored display's Pairing Identity as hex (`null` when none);
   the full identity and the Host identity are never reported.
@@ -181,6 +193,25 @@ throttle interval limits any respawn.
   next snapshot; a re-read that fails keeps the old value with its true age,
   which the display shows stale. A provider context older than 15 s is
   dropped.
+- The display restarting (reset button, crash, watchdog): in a live session the
+  board sends nothing but frames, so a clear amount of text (128 bytes that are
+  not part of any frame within 2 s, counting bytes still undecided in the
+  framer) means the board is back in its console and no longer listening. The
+  session ends, the state is `stale` ("the display restarted; reconnecting")
+  and the daemon reconnects with a new session, as after a replug. This needs no
+  protocol change.
+- A calibration reset the display applied ends the session the same way (the
+  board restarts 300 ms after it replies): the display may then sit in guided
+  calibration, unanswering, for minutes, and the retries are patient (see
+  "did not answer" above). The same applies to `cyd-host run`.
+- A handshake step left unanswered is repeated after 1.5 s: for a known display
+  the whole handshake restarts (`CYD:LINK` line, Hello, Pair); for a first
+  pairing only the same Pair is sent again (up to three times; a new Hello would
+  cancel the prompt on the display). Every `CYD:LINK` line begins with a newline
+  so leftover bytes in the board's console line buffer cannot swallow it.
+- A partial frame is abandoned after 250 ms without new bytes
+  ([CORE_PROTOCOL.md](../protocol/CORE_PROTOCOL.md#stream-framing-and-resynchronization)):
+  a corrupted length cannot hide later replies.
 - A provider, a permission or the setup application being absent never stops the
   daemon or its snapshots.
 
@@ -191,6 +222,9 @@ throttle interval limits any respawn.
   (the daemon against the real firmware `HostLink` scripted device: status
   through every state, second-instance refusal, provider degradation after 15 s
   with an injectable clock, status clients closing and reopening, unplug/replug
-  and sleep/wake resynchronization, unpair, stop).
+  and sleep/wake resynchronization, a display that restarts mid-session, a
+  calibration reset, a lost Pair frame, a display busy in calibration, a
+  console holding junk, a damaged identity file, unpair, stop). The scripted
+  board is `firmware/domain/tests/link_cli` (`REBOOT` restarts it).
 - `swift test` in `macos/setup-app` decodes `Fixtures/status-no-device.json`
   (captured from a real `cyd-hostd` run) and `status-paired.json`.
