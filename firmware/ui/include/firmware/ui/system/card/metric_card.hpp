@@ -3,13 +3,17 @@
 
 #include <lvgl.h>
 
+#include <optional>
+
 #include "firmware/domain/card_registry.hpp"
+#include "firmware/ui/system/card/core_bars.hpp"
 
 namespace firmware::ui::system {
 
 // One registered metric card, in the layout its view names (CardLayout):
 //   kDial     an arc with the value in its centre and, under it, one note line
-//             or two fixed rate slots (a coloured letter and a value each);
+//             or two fixed rate slots (a coloured letter and a value each) or
+//             the CPU cores' bars (CoreBars);
 //   kPanel    title, value, note, and a bar along the bottom;
 //   kBattery  a battery cell filled to the charge (a bolt while on power), the
 //             value and detail beside it, and a meter line underneath;
@@ -44,6 +48,8 @@ class MetricCard {
   // The bar (panel), the cell fill (battery), or the arc (dial); else null.
   lv_obj_t* bar() const { return bar_; }
   lv_obj_t* arc() const { return arc_; }
+  // The CPU dial's core bars; null until a view brings some.
+  lv_obj_t* core_bars() const { return core_bars_ ? core_bars_->root() : nullptr; }
   // Battery: the meter line's caption, bar and value, the bolt, the cell, and
   // the power glyph (shown instead of the cell on a batteryless host).
   lv_obj_t* meter_caption() const { return meter_caption_; }
@@ -81,6 +87,7 @@ class MetricCard {
   lv_obj_t* note_label_ = nullptr;
   lv_obj_t* bar_ = nullptr;
   lv_obj_t* arc_ = nullptr;
+  std::optional<CoreBars> core_bars_;
   lv_obj_t* meter_caption_ = nullptr;
   lv_obj_t* meter_ = nullptr;
   lv_obj_t* meter_value_ = nullptr;

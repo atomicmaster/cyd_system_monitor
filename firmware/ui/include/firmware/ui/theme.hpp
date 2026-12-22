@@ -35,6 +35,10 @@ inline constexpr uint32_t kRateSecond = kCyan;
 // maker's part is fitted.
 inline constexpr uint32_t kPowerCpu = kBlue;
 inline constexpr uint32_t kPowerGpu = kGreen;
+// The kinds of CPU cores (CoreBars), always with a different bar height too.
+inline constexpr uint32_t kCoreFastest = kCyan;  // the CPU dial's own colour
+inline constexpr uint32_t kCoreEfficient = kGreen;
+inline constexpr uint32_t kCoreLowPower = kViolet;
 // The agent mascots keep their own colours: Claude Code's terracotta crab
 // (the one deliberate orange outside Alerts, always with its shape) and the
 // monochrome Codex, Grok and OpenCode marks. Gemini is its own blue (not one

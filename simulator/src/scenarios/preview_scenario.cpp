@@ -22,6 +22,25 @@ namespace proto = cyd::protocol;
 constexpr uint64_t kGB = 1000ULL * 1000 * 1000;
 constexpr uint64_t kGiB = 1ULL << 30;
 
+// A CPU's logical processors as runs of one kind, in its own order, with a
+// repeating mix of idle, light and busy loads.
+struct Run {
+  uint8_t count;
+  proto::CoreKind kind;
+};
+proto::CoresSnapshot Cores(std::initializer_list<Run> runs) {
+  constexpr uint8_t kLoads[] = {52, 20, 77, 11, 59, 2, 30, 39, 14, 96, 28, 8, 34, 0, 27, 19, 71};
+  proto::CoresSnapshot cores;
+  cores.availability = proto::Availability::kAvailable;
+  for (const Run& run : runs) {
+    for (uint8_t i = 0; i < run.count; ++i, ++cores.count) {
+      cores.load[cores.count] = kLoads[cores.count % std::size(kLoads)];
+      cores.kind[cores.count] = run.kind;
+    }
+  }
+  return cores;
+}
+
 // Every metric group live, as a busy laptop on WiFi would report it.
 proto::SnapshotGroups LiveGroups(std::array<proto::AgentState, proto::kAgentSlots> agents) {
   proto::SnapshotGroups groups;
@@ -51,6 +70,7 @@ proto::SnapshotGroups LiveGroups(std::array<proto::AgentState, proto::kAgentSlot
   network.channel = 6;
   network.ssid = {'H', 'o', 'm', 'e', 'N', 'e', 't'};
   groups.network = network;
+  groups.cores = Cores({{16, proto::CoreKind::kFastest}});
   return groups;
 }
 
@@ -438,6 +458,29 @@ int RunPreview(const std::string& dir) {
     preview.Render(2000, Coverage(RadioState::kObserving, RadioState::kObserving, Radio::kWifi, 6),
                    "10:42 PM");
     save("14-power-draw");
+  }
+  {
+    // The CPU core bars of several processors, in their own order.
+    using enum proto::CoreKind;
+    const std::pair<const char*, proto::CoresSnapshot> cpus[] = {
+        {"15a-cores-core-i9-14900k", Cores({{16, kFastest}, {16, kEfficient}})},
+        {"15b-cores-core-ultra-155u",
+         Cores({{2, kFastest}, {8, kEfficient}, {2, kFastest}, {2, kLowPower}})},
+        {"15c-cores-ryzen-hx-370", Cores({{8, kFastest}, {16, kEfficient}})},
+        {"15d-cores-apple-m3-pro", Cores({{6, kEfficient}, {6, kFastest}})},
+        {"15e-cores-apple-m5-max", Cores({{12, kEfficient}, {6, kFastest}})},
+        {"15f-cores-64-threads", Cores({{64, kFastest}})},
+    };
+    for (const auto& [name, cores] : cpus) {
+      Preview preview(screen);
+      auto groups = LiveGroups({});
+      groups.cores = cores;
+      preview.PushGroups(2000, 1, groups);
+      preview.Render(2000,
+                     Coverage(RadioState::kObserving, RadioState::kObserving, Radio::kWifi, 6),
+                     "10:42 PM");
+      save(name);
+    }
   }
   return failures == 0 ? 0 : 1;
 }

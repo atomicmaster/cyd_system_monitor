@@ -12,6 +12,7 @@ set(_fu_sources
     "src/capacity/capacity_slice.cpp"
     "src/system/cpu/cpu_card.cpp"
     "src/theme.cpp"
+    "src/system/card/core_bars.cpp"
     "src/system/card/metric_card.cpp"
     "src/system/agents/agents_bar.cpp"
     "src/system/agents/mascots.cpp"

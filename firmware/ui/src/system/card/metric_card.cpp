@@ -378,6 +378,8 @@ void MetricCard::UpdateDial(const firmware::domain::MetricCardView& view, bool d
   const bool rates = view.rates.has_value();
   SetHidden(rate_slots_, !rates);
   SetHidden(note_label_, rates);
+  if (!core_bars_ && !view.cores.empty()) core_bars_.emplace(root_);
+  if (core_bars_) core_bars_->Update(view.cores, dimmed_);
   if (rates) {
     lv_label_set_text(rate_value_[0], view.rates->first.c_str());
     lv_label_set_text(rate_value_[1], view.rates->second.c_str());

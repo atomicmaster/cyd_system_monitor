@@ -572,6 +572,76 @@ int RunSystemScreen() {
     result.Expect(sweep.fits(), "every CPU dial text fits (fresh and Last)");
   }
 
+  // CPU cores: one bar per logical processor in the Host's order, for 1 to 64.
+  {
+    using Bars = firmware::ui::system::CoreBars;
+    using enum proto::CoreKind;
+    bool fits = true;
+    for (size_t count = 1; count <= proto::kMaxProcessors; ++count) {
+      const auto layout = Bars::Layout(count);
+      const auto per_line = static_cast<int32_t>(layout.per_line);
+      const int32_t width = per_line * layout.bar_width + (per_line - 1) * layout.gap;
+      fits = fits && layout.bar_width >= 2 && layout.left >= 0 &&
+             layout.left + width <= Bars::kWidth && layout.lines * layout.per_line >= count &&
+             (layout.lines == 1) == (count <= 16) &&
+             (layout.lines == 1 || layout.per_line % 2 == 0) &&
+             static_cast<int32_t>(layout.lines) * (layout.line_height + 1) - 1 <= Bars::kHeight;
+    }
+    result.Expect(fits, "1 to 64 core bars fit under the dial, at least 2 px wide");
+    bool shapes = true;
+    for (const size_t count : {size_t{16}, size_t{64}}) {
+      const int32_t line = Bars::Layout(count).line_height;
+      shapes = shapes && Bars::TrackHeight(kFastest, line) > Bars::TrackHeight(kEfficient, line) &&
+               Bars::TrackHeight(kEfficient, line) > Bars::TrackHeight(kLowPower, line) &&
+               Bars::TrackHeight(kLowPower, line) >= 3;
+    }
+    result.Expect(shapes, "the kinds of cores differ in height, not only in colour");
+
+    const auto cores = [](uint8_t count) {
+      proto::CoresSnapshot g;
+      g.availability = proto::Availability::kAvailable;
+      g.count = count;
+      g.load.fill(0);
+      for (size_t i = 0; i < count; ++i) g.load[i] = static_cast<uint8_t>(i % 101);
+      return g;
+    };
+    const MetricCard& cpu = overview.Card("cpu");
+    const auto shown = [&] {
+      return cpu.core_bars() != nullptr && !lv_obj_has_flag(cpu.core_bars(), LV_OBJ_FLAG_HIDDEN);
+    };
+    result.Expect(!shown(), "no core bars before a Host reports cores");
+    overview.Push(120'000, {.cores = cores(64)});
+    overview.Render(120'000);
+    lv_obj_update_layout(cpu.root());
+    lv_area_t bars, ring, card;
+    lv_obj_get_coords(cpu.core_bars(), &bars);
+    lv_obj_get_coords(cpu.arc(), &ring);
+    lv_obj_get_coords(cpu.root(), &card);
+    // The ring is open at the bottom: its stroke ends 45 degrees below the
+    // middle, 23 px down the 32 px radius, plus half of its rounded end.
+    const int32_t stroke_end = (ring.y1 + ring.y2) / 2 + 23 + 2;
+    result.Expect(shown() && bars.y1 > stroke_end && bars.x1 > card.x1 && bars.x2 < card.x2 &&
+                      bars.y2 < card.y2,
+                  "the core bars sit inside the card, clear of the dial");
+    overview.Push(121'000, {.cores = proto::CoresSnapshot{proto::Availability::kUnsupported}});
+    overview.Render(121'000);
+    result.Expect(!shown(), "unsupported cores show no bars, never empty ones");
+    lv_mem_monitor_t before, after;
+    const auto cycle = [&](uint64_t ms) {
+      overview.Push(ms, {.cores = cores(16)});
+      overview.Render(ms);
+      overview.Push(ms + 1000, {.cores = cores(64)});
+      overview.Render(ms + 1000);
+    };
+    cycle(122'000);
+    lv_mem_monitor(&before);
+    for (uint64_t i = 1; i <= 50; ++i) cycle(122'000 + i * 2000);
+    lv_mem_monitor(&after);
+    result.Expect(after.free_size >= before.free_size, "changing core bars hold no more memory");
+    overview.Render(230'000);
+    result.Expect(cpu.dimmed() && shown(), "a retained CPU card keeps its core bars, emptied");
+  }
+
   // RAM: shares and sizes up to 512 GB, live, Last, and each unavailable wording.
   {
     FitSweep sweep(overview, "ram");
