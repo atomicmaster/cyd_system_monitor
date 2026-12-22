@@ -30,7 +30,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_NEW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_GENERIC_WRITE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA,
-    OPEN_ALWAYS, OPEN_EXISTING, WRITE_DAC,
+    OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
 };
 use windows_sys::Win32::System::SystemServices::{
     ACCESS_ALLOWED_ACE_TYPE, ACCESS_ALLOWED_CALLBACK_ACE_TYPE, ACCESS_DENIED_ACE_TYPE,
@@ -469,7 +469,7 @@ pub fn open_private(path: &Path, how: Open) -> io::Result<File> {
     }
     if !security.private_to(user.sid()) {
         // SAFETY: an open file and no pointers.
-        let again = unsafe { ReOpenFile(raw(&file), WRITE_DAC, SHARE_ALL, 0) };
+        let again = unsafe { ReOpenFile(raw(&file), READ_CONTROL | WRITE_DAC, SHARE_ALL, 0) };
         if again == INVALID_HANDLE_VALUE {
             return Err(io::Error::last_os_error());
         }
