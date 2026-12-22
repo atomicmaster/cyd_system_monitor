@@ -117,11 +117,4 @@ bool Xpt2046Touch::IrqAsserted() const {
   return gpio_get_level(static_cast<gpio_num_t>(firmware::domain::profile::kTouchIrq)) == 0;
 }
 
-firmware::domain::calibration::RawTouchSample Xpt2046Touch::ReadRawIgnoringIrq() {
-  firmware::domain::calibration::RawTouchSample out;
-  out.raw_x = AveragedRead(kCommandReadX);
-  out.raw_y = AveragedRead(kCommandReadY);
-  return out;
-}
-
 }  // namespace firmware::platform::esp32::touch
