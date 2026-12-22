@@ -1,33 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Single ownership of the USB serial port: an exclusive `flock` on a file in
-//! the per-user run directory. The kernel drops the lock when the holder dies,
+//! Single ownership of the USB serial port: an exclusive lock on a file in the
+//! per-user run directory. The kernel drops the lock when the holder dies,
 //! so a crash never leaves a stale lock. Whoever wants to open the port (the
 //! daemon, or a foreground CLI run) holds it first.
 
-use std::ffi::c_int;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read, Seek, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use platform_macos::ipc::{current_uid, prepare_dir};
+use platform::{files, lock};
 
 pub const LOCK_NAME: &str = "daemon.lock";
-const LOCK_SH: c_int = 1;
-const LOCK_EX: c_int = 2;
-const LOCK_NB: c_int = 4;
 /// A refused `acquire` looks again this many times, this far apart, before it
 /// reports the lock as held: a probe (`is_held`) takes a shared lock for a
 /// few microseconds, and a daemon starting at that moment must not be told
 /// that another one owns the port.
 const ACQUIRE_LOOKS: u32 = 10;
 const ACQUIRE_LOOK_GAP: std::time::Duration = std::time::Duration::from_millis(5);
-
-extern "C" {
-    fn flock(fd: c_int, operation: c_int) -> c_int;
-}
 
 #[derive(Debug)]
 pub enum LockError {
@@ -64,26 +54,15 @@ impl From<io::Error> for LockError {
 /// Held for as long as this value lives.
 #[derive(Debug)]
 pub struct InstanceLock {
-    _file: File,
+    file: File,
 }
 
 impl InstanceLock {
     pub fn acquire(run_dir: &Path) -> Result<InstanceLock, LockError> {
-        prepare_dir(run_dir, current_uid())?;
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(run_dir.join(LOCK_NAME))?;
+        files::private_dir(run_dir)?;
+        let mut file = files::open_private(&run_dir.join(LOCK_NAME), files::Open::ReadWrite)?;
         let mut looks = 0;
-        // SAFETY: a valid open descriptor; flock has no memory effects.
-        while unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::WouldBlock {
-                return Err(error.into());
-            }
+        while !lock::try_exclusive(&file)? {
             looks += 1;
             if looks == ACQUIRE_LOOKS {
                 let mut text = String::new();
@@ -97,7 +76,7 @@ impl InstanceLock {
         file.set_len(0)?;
         file.rewind()?;
         write!(file, "{}", std::process::id())?;
-        Ok(InstanceLock { _file: file })
+        Ok(InstanceLock { file })
     }
 
     /// Whether some process holds the lock right now, without taking it: the
@@ -111,10 +90,21 @@ impl InstanceLock {
         let Ok(file) = File::open(run_dir.join(LOCK_NAME)) else {
             return false;
         };
-        // SAFETY: a valid open descriptor; flock has no memory effects.
-        let refused = unsafe { flock(file.as_raw_fd(), LOCK_SH | LOCK_NB) } != 0;
-        refused && io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock
-        // The shared lock, if taken, goes with `file` as it is dropped here.
+        match lock::try_shared(&file) {
+            Ok(true) => {
+                lock::unlock(&file);
+                false
+            }
+            Ok(false) => true,
+            Err(_) => false,
+        }
+    }
+}
+
+impl Drop for InstanceLock {
+    /// Closing the file would let go as well, but not at once everywhere.
+    fn drop(&mut self) {
+        lock::unlock(&self.file);
     }
 }
 

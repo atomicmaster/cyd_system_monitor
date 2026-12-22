@@ -61,6 +61,9 @@ struct StorageMetricState {
 // (1 h cadence x 3). A snapshot that re-carries an old sample stays stale.
 constexpr uint64_t kBatteryChargeStaleMs = 90'000;
 constexpr uint64_t kBatteryConditionStaleMs = 3ULL * 3600 * 1000;
+// Power draw (W11, optional keys 10-14 of the Battery group): sampled at 1 s,
+// so stale 3 s after its source sample (the same rule as CPU and Network).
+constexpr uint64_t kBatteryPowerStaleMs = 3'000;
 struct BatteryMetricState {
   bool has_data = false;
   protocol::Availability charge_availability = protocol::Availability::kTemporarilyUnavailable;
@@ -77,6 +80,13 @@ struct BatteryMetricState {
   protocol::BatteryCondition condition = protocol::BatteryCondition::kUnknown;
   uint16_t cycle_count = protocol::kBatteryUnknownU16;
   int64_t condition_source_time_ms = 0;
+  bool has_power = false;
+  protocol::Availability cpu_power_availability = protocol::Availability::kTemporarilyUnavailable;
+  uint32_t cpu_power_mw = 0;
+  protocol::Availability gpu_power_availability = protocol::Availability::kTemporarilyUnavailable;
+  uint32_t gpu_power_mw = 0;
+  protocol::Freshness power_freshness = protocol::Freshness::kFresh;
+  int64_t power_source_time_ms = 0;
 };
 // Agents (TB07): same-user process presence for [codex, claude, grok, gemini, opencode]. The
 // wire carries no freshness; the device derives it from the *source* sample
@@ -127,6 +137,19 @@ struct NetworkMetricState {
   // Host does not report them (the card then shows the route kind alone).
   std::optional<std::vector<protocol::RouteKind>> links;
 };
+// CPU cores (W12): the load and kind of each logical processor in the
+// computer's own order. The device derives freshness from the source sample
+// time: stale 3 s after it, the same rule as CPU.
+constexpr uint64_t kCoresStaleMs = 3'000;
+struct CoresMetricState {
+  bool has_data = false;
+  protocol::Availability availability = protocol::Availability::kTemporarilyUnavailable;
+  protocol::Freshness freshness = protocol::Freshness::kFresh;
+  uint8_t count = 0;
+  std::array<uint8_t, protocol::kMaxProcessors> load{};  // percent
+  std::array<protocol::CoreKind, protocol::kMaxProcessors> kind{};
+  int64_t source_time_ms = 0;  // signed: may predate the device clock
+};
 struct HostState {
   ConnectionState connection = ConnectionState::kNegotiating;
   HostMetricState cpu{};
@@ -135,6 +158,7 @@ struct HostState {
   BatteryMetricState battery{};
   AgentsMetricState agents{};
   NetworkMetricState network{};
+  CoresMetricState cores{};
   uint64_t host_last_seen_ms = 0;
   bool has_seen_host = false;  // false on cold boot: last-seen is unknown, not zero
   bool time_available = false;

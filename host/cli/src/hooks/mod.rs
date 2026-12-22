@@ -15,14 +15,17 @@ mod codex;
 mod files;
 mod json;
 
+use std::env::consts::EXE_SUFFIX;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use adapters::{adapter_for, classify, install, remove, Adapter, HookState, ADAPTERS};
+use adapters::{
+    adapter_for, classify, install, remove, Adapter, Format, HookState, Scope, ADAPTERS,
+};
 use codex::{AppServer, CodexRpc};
 use hostcore::hooks::{HookReport, HooksProbe};
-use metrics::agents::Agent;
+use metrics::agents::{Agent, HookActivity};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
@@ -102,17 +105,44 @@ pub struct Context<'a> {
 }
 
 impl Context<'_> {
-    fn file(&self, adapter: &Adapter) -> PathBuf {
-        self.home.join(adapter.file)
+    /// Where the agent's hooks go, its own configuration first. Empty when the
+    /// agent is not installed.
+    fn places(&self, adapter: &Adapter) -> Vec<Place> {
+        let mut dirs = vec![self.home.join(adapter.config_dir)];
+        if adapter.agent == Agent::Gemini {
+            dirs.extend(t3_gemini_dirs(self.home));
+        }
+        dirs.retain(|dir| dir.is_dir());
+        let below = adapter.file[adapter.config_dir.len()..].trim_start_matches('/');
+        dirs.into_iter()
+            .map(|dir| Place {
+                // By component, so Windows shows one kind of separator.
+                file: dir.join(below).components().collect(),
+                dir,
+            })
+            .collect()
     }
+}
 
-    fn config_dir(&self, adapter: &Adapter) -> PathBuf {
-        self.home.join(adapter.config_dir)
-    }
+/// One configuration directory of an agent, and the hook file in it.
+struct Place {
+    dir: PathBuf,
+    file: PathBuf,
+}
 
-    fn agent_installed(&self, adapter: &Adapter) -> bool {
-        self.config_dir(adapter).is_dir()
-    }
+/// T3 Code runs `agy --gemini-dir <dir>` with a directory of its own per
+/// provider, so the hooks in `~/.gemini` never run there. One that has no
+/// `config` has not been used yet.
+fn t3_gemini_dirs(home: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(home.join(".t3/userdata/providers/antigravity")) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|dir| dir.join("config").is_dir())
+        .collect();
+    dirs.sort();
+    dirs
 }
 
 fn describe(state: &HookState) -> String {
@@ -130,13 +160,76 @@ fn binary_exists(path: &str) -> bool {
     Path::new(path).is_file()
 }
 
-/// The state of one agent's hooks on disk.
-fn read_state(ctx: &Context, adapter: &Adapter) -> HookState {
-    if !ctx.agent_installed(adapter) {
-        return HookState::AgentNotInstalled;
+/// A config's text as the adapters edit it, and how to write it back. Only
+/// Windows editors leave byte order marks and CRLF behind; on macOS the text is
+/// taken and written as it always was. A file that is all ours is written our
+/// way.
+fn read_form(adapter: &Adapter, text: Option<&str>) -> (files::TextForm, Option<String>) {
+    let mut form = match text {
+        Some(text) if cfg!(windows) => files::TextForm::of(text),
+        _ => files::TextForm::default(),
+    };
+    let body = text.map(|text| form.body(text));
+    let all_ours = matches!(
+        adapter.format,
+        Format::Plugin
+            | Format::Json {
+                scope: Scope::WholeFile,
+                ..
+            }
+    );
+    if all_ours {
+        form = files::TextForm::default();
     }
-    match files::read_config(&ctx.file(adapter)) {
-        Ok(text) => classify(adapter, text.as_deref(), ctx.binary, &binary_exists),
+    form.bom &= takes_mark(adapter);
+    (form, body)
+}
+
+/// Whether the agent is left a byte order mark it already had. Codex reads no
+/// config that starts with one, and `agy` only since 1.5.8.
+fn takes_mark(adapter: &Adapter) -> bool {
+    adapter.agent == Agent::Claude
+}
+
+/// Whether the file starts with a mark its agent may stop at.
+fn is_marked(adapter: &Adapter, text: Option<&str>) -> bool {
+    cfg!(windows) && !takes_mark(adapter) && text.is_some_and(|t| files::TextForm::of(t).bom)
+}
+
+/// The state of one agent's hooks on disk: the same in every place, or what is
+/// wrong in the first place that differs from installed.
+fn read_state(ctx: &Context, adapter: &Adapter) -> HookState {
+    let places = ctx.places(adapter);
+    let states: Vec<HookState> = places
+        .iter()
+        .map(|place| state_at(ctx, adapter, place))
+        .collect();
+    let Some(wrong) = states.iter().position(|s| *s != HookState::Installed) else {
+        return match states.is_empty() {
+            true => HookState::AgentNotInstalled,
+            false => HookState::Installed,
+        };
+    };
+    let some_present = states.iter().any(|s| *s != HookState::NotInstalled);
+    match &states[wrong] {
+        HookState::NotInstalled if some_present => {
+            HookState::Partial(format!("missing in {}", places[wrong].file.display()))
+        }
+        state => state.clone(),
+    }
+}
+
+fn state_at(ctx: &Context, adapter: &Adapter, place: &Place) -> HookState {
+    match files::read_config(&place.file) {
+        Ok(text) => {
+            let (_, body) = read_form(adapter, text.as_deref());
+            match classify(adapter, body.as_deref(), ctx.binary, &binary_exists) {
+                HookState::Installed if is_marked(adapter, text.as_deref()) => HookState::Outdated(
+                    "the file starts with a byte order mark, which the agent may not read".into(),
+                ),
+                state => state,
+            }
+        }
         Err(why) => HookState::Unreadable(why),
     }
 }
@@ -218,7 +311,8 @@ impl FileProbe {
         let home = home_dir().ok()?;
         let exe = std::env::current_exe()
             .and_then(std::fs::canonicalize)
-            .ok()?;
+            .ok()
+            .map(plain_path)?;
         Some(FileProbe::new(home, sibling_binary(&exe)?))
     }
 }
@@ -228,8 +322,8 @@ impl FileProbe {
 /// `bin` directory) must be resolved the same way or its hooks would read as
 /// outdated. One that is not there yet keeps its path (and reads as missing).
 fn sibling_binary(exe: &Path) -> Option<String> {
-    let sibling = exe.parent()?.join("cyd-host");
-    let sibling = std::fs::canonicalize(&sibling).unwrap_or(sibling);
+    let sibling = exe.with_file_name(format!("cyd-host{EXE_SUFFIX}"));
+    let sibling = std::fs::canonicalize(&sibling).map_or(sibling, plain_path);
     binary_path(Some(sibling.to_str()?)).ok()
 }
 
@@ -269,7 +363,15 @@ fn grant_trust(ctx: &Context) -> String {
         Ok(hooks) => hooks,
         Err(why) => return format!("trust unknown ({why})"),
     };
-    let grants = codex::needs_grant(&hooks);
+    let installed: Vec<String> = [HookActivity::Busy, HookActivity::Idle]
+        .into_iter()
+        .filter_map(|activity| {
+            let codex = adapter_for(Agent::Codex.slug())?;
+            adapters::invocation(codex, ctx.binary, activity).ok()
+        })
+        .map(|invocation| invocation.command)
+        .collect();
+    let grants = codex::needs_grant(&hooks, &installed);
     if grants.is_empty() {
         return format!("trust: {}", codex::describe(&hooks));
     }
@@ -281,12 +383,39 @@ fn grant_trust(ctx: &Context) -> String {
 
 fn install_one(ctx: &Context, adapter: &'static Adapter, dry_run: bool, trust: bool) -> Outcome {
     let slug = adapter.slug();
-    let done = |lines: Vec<String>, fine: bool| Outcome { slug, lines, fine };
-    if !ctx.agent_installed(adapter) {
-        return done(vec!["agent not installed; skipped".to_string()], true);
+    let places = ctx.places(adapter);
+    if places.is_empty() {
+        return Outcome {
+            slug,
+            lines: vec!["agent not installed; skipped".to_string()],
+            fine: true,
+        };
     }
-    let file = ctx.file(adapter);
-    let existing = match files::read_config(&file) {
+    let mut all = Outcome {
+        slug,
+        lines: Vec::new(),
+        fine: true,
+    };
+    for place in &places {
+        let one = install_at(ctx, adapter, place, dry_run);
+        all.lines.extend(one.lines);
+        all.fine &= one.fine;
+    }
+    if trust && all.fine && adapter.agent == Agent::Codex {
+        all.lines.push(if dry_run {
+            "would trust the hooks in Codex".to_string()
+        } else {
+            grant_trust(ctx)
+        });
+    }
+    all
+}
+
+fn install_at(ctx: &Context, adapter: &'static Adapter, place: &Place, dry_run: bool) -> Outcome {
+    let slug = adapter.slug();
+    let done = |lines: Vec<String>, fine: bool| Outcome { slug, lines, fine };
+    let file = &place.file;
+    let existing = match files::read_config(file) {
         Ok(text) => text,
         Err(why) => {
             return done(
@@ -295,8 +424,17 @@ fn install_one(ctx: &Context, adapter: &'static Adapter, dry_run: bool, trust: b
             )
         }
     };
-    let edit = match install(adapter, existing.as_deref(), ctx.binary) {
-        Ok(edit) => edit,
+    // A path no command can be written for is not the config's fault.
+    if let Err(why) = adapters::invocation(adapter, ctx.binary, HookActivity::Busy) {
+        return done(vec![format!("failed: {why}")], false);
+    }
+    let (form, body) = read_form(adapter, existing.as_deref());
+    let edit = match install(adapter, body.as_deref(), ctx.binary) {
+        // Ours are in it, but the agent cannot read them.
+        Ok(adapters::Edit::Unchanged) if is_marked(adapter, existing.as_deref()) => {
+            form.apply(adapters::Edit::Write(body.clone().unwrap_or_default()))
+        }
+        Ok(edit) => form.apply(edit),
         Err(why) => {
             return done(
                 vec![format!("config unreadable ({why}); left alone")],
@@ -308,7 +446,7 @@ fn install_one(ctx: &Context, adapter: &'static Adapter, dry_run: bool, trust: b
     if edit == adapters::Edit::Unchanged {
         lines.push("already installed; nothing changed".to_string());
     } else if dry_run {
-        let before = classify(adapter, existing.as_deref(), ctx.binary, &binary_exists);
+        let before = classify(adapter, body.as_deref(), ctx.binary, &binary_exists);
         lines.push(format!(
             "would write {} (now: {})",
             file.display(),
@@ -316,13 +454,7 @@ fn install_one(ctx: &Context, adapter: &'static Adapter, dry_run: bool, trust: b
         ));
     } else {
         let stamp = files::timestamp(ctx.unix_seconds);
-        match files::apply(
-            &file,
-            &edit,
-            &ctx.config_dir(adapter),
-            &stamp,
-            existing.as_deref(),
-        ) {
+        match files::apply(file, &edit, &place.dir, &stamp, existing.as_deref()) {
             Ok(applied) => {
                 lines.push(format!("installed in {}", file.display()));
                 lines.extend(applied.backup.map(|b| format!("backup: {}", b.display())));
@@ -330,33 +462,43 @@ fn install_one(ctx: &Context, adapter: &'static Adapter, dry_run: bool, trust: b
             Err(why) => return done(vec![format!("failed: {why}")], false),
         }
     }
-    if trust && adapter.agent == Agent::Codex {
-        lines.push(if dry_run {
-            "would trust the hooks in Codex".to_string()
-        } else {
-            grant_trust(ctx)
-        });
-    }
     done(lines, true)
 }
 
 fn remove_one(ctx: &Context, adapter: &'static Adapter, dry_run: bool) -> Outcome {
+    let places = ctx.places(adapter);
+    let mut all = Outcome {
+        slug: adapter.slug(),
+        lines: Vec::new(),
+        fine: true,
+    };
+    if places.is_empty() {
+        all.lines
+            .push("agent not installed; nothing to remove".to_string());
+    }
+    for place in &places {
+        let one = remove_at(ctx, adapter, place, dry_run);
+        all.lines.extend(one.lines);
+        all.fine &= one.fine;
+    }
+    all
+}
+
+fn remove_at(ctx: &Context, adapter: &'static Adapter, place: &Place, dry_run: bool) -> Outcome {
     let slug = adapter.slug();
     let done = |line: String, fine: bool| Outcome {
         slug,
         lines: vec![line],
         fine,
     };
-    if !ctx.agent_installed(adapter) {
-        return done("agent not installed; nothing to remove".to_string(), true);
-    }
-    let file = ctx.file(adapter);
-    let existing = match files::read_config(&file) {
+    let file = &place.file;
+    let existing = match files::read_config(file) {
         Ok(text) => text,
         Err(why) => return done(format!("config unreadable ({why}); left alone"), false),
     };
-    let edit = match remove(adapter, existing.as_deref()) {
-        Ok(edit) => edit,
+    let (form, body) = read_form(adapter, existing.as_deref());
+    let edit = match remove(adapter, body.as_deref()) {
+        Ok(edit) => form.apply(edit),
         Err(why) => return done(format!("config unreadable ({why}); left alone"), false),
     };
     if edit == adapters::Edit::Unchanged {
@@ -369,13 +511,7 @@ fn remove_one(ctx: &Context, adapter: &'static Adapter, dry_run: bool) -> Outcom
         );
     }
     let stamp = files::timestamp(ctx.unix_seconds);
-    match files::apply(
-        &file,
-        &edit,
-        &ctx.config_dir(adapter),
-        &stamp,
-        existing.as_deref(),
-    ) {
+    match files::apply(file, &edit, &place.dir, &stamp, existing.as_deref()) {
         Ok(applied) => {
             let backup = applied
                 .backup
@@ -404,18 +540,46 @@ fn execute(args: &Args, ctx: &Context) -> Vec<Outcome> {
         .collect()
 }
 
+/// Windows gives a canonical path in its `\\?\C:\` form, which `cmd.exe` cannot
+/// run.
+fn plain_path(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
+        Some(plain) if cfg!(windows) && adapters::is_windows_path(plain) => PathBuf::from(plain),
+        _ => path,
+    }
+}
+
+/// `--cyd-host`, or why it cannot be a hook's program. On Windows that takes a
+/// drive: `C:x` and `\x` depend on where a hook happens to run, and a network
+/// share can stall one.
+fn requested_path(path: &str) -> Result<PathBuf, String> {
+    let (path, absolute) = if cfg!(windows) {
+        let path = path.replace('/', "\\");
+        let absolute = adapters::is_windows_path(&path);
+        (path, absolute)
+    } else {
+        (path.to_string(), Path::new(path).is_absolute())
+    };
+    match absolute {
+        true => Ok(PathBuf::from(path)),
+        false => Err("--cyd-host must be an absolute path".to_string()),
+    }
+}
+
 /// This executable's own canonical path, or `--cyd-host`.
 fn binary_path(requested: Option<&str>) -> Result<String, String> {
     let path = match requested {
-        Some(path) => {
-            if !Path::new(path).is_absolute() {
-                return Err("--cyd-host must be an absolute path".to_string());
+        Some(path) => requested_path(path)?,
+        None => {
+            let own = std::env::current_exe()
+                .and_then(std::fs::canonicalize)
+                .map(plain_path)
+                .map_err(|e| format!("cannot find this program's path: {e}"))?;
+            if cfg!(windows) && !own.to_str().is_some_and(adapters::is_windows_path) {
+                return Err("cyd-host must run from a local drive, not a network share".into());
             }
-            PathBuf::from(path)
+            own
         }
-        None => std::env::current_exe()
-            .and_then(std::fs::canonicalize)
-            .map_err(|e| format!("cannot find this program's path: {e}"))?,
     };
     let text = path.to_str().ok_or("the cyd-host path is not UTF-8")?;
     if text.chars().any(char::is_control) {
@@ -425,11 +589,7 @@ fn binary_path(requested: Option<&str>) -> Result<String, String> {
 }
 
 fn home_dir() -> Result<PathBuf, String> {
-    // Not hostcore's `$HOME or /tmp`: editing configs under /tmp would be wrong.
-    match std::env::var_os("HOME").map(PathBuf::from) {
-        Some(home) if home.is_absolute() => Ok(home),
-        _ => Err("HOME is not set to an absolute path".to_string()),
-    }
+    platform::paths::home().map_err(|e| e.to_string())
 }
 
 /// `cyd-host hooks ...`; `args` starts at `hooks`.
@@ -484,3 +644,5 @@ pub fn command(args: &[String]) -> ExitCode {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod windows_tests;

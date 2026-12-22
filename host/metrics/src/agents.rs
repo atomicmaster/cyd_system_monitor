@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Agent Activity: exact same-user process presence for the supported agents
-//! (Codex, Claude, Grok Build, Gemini, OpenCode). Pure and fixture-tested; the macOS collector
-//! only lists processes and resolves their executable paths.
+//! (Codex, Claude, Grok Build, Gemini, OpenCode). Pure and fixture-tested; the collectors
+//! only list processes and resolve their executable paths.
 //!
 //! Identity is the process's *resolved executable path* matched exactly against
-//! the [`ALLOWLIST`] table below, never a bare process name. Nothing here reads
+//! an [`Allowlist`] (the [`ALLOWLIST`] table below for macOS, [`windows`] for
+//! Windows), never a bare process name. Nothing here reads
 //! or accepts command-line arguments, environment, working directory, open
 //! files, prompts, conversations or credentials: a [`ProcessRecord`] carries
 //! only the owner uid, pid and resolved executable path.
@@ -16,6 +17,8 @@
 //! running with activity unknown ([`classify_activity`]). The design of each
 //! entry and each agent's event source, and why, is in
 //! `docs/agent-integrations.md`.
+
+pub mod windows;
 
 /// The supported agents, in the fixed wire slot order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,11 +72,16 @@ pub enum AgentState {
 }
 
 /// One process as the collector saw it: owner, pid and resolved executable path.
+/// Windows users have no uid: that collector reports only this user's processes
+/// (it compares their SIDs) and gives all of them its `current_uid`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessRecord {
     pub uid: u32,
     pub pid: i32,
     pub path: String,
+    /// How long ago the process started, where the collector knows. Windows
+    /// soon gives a pid to another process, so there it must.
+    pub age_ms: Option<u64>,
 }
 
 /// Longest resolved path considered; anything longer is rejected, not truncated.
@@ -453,21 +461,40 @@ pub fn identify(path: &str, home: &str) -> Option<Agent> {
         .map(|entry| entry.agent)
 }
 
+/// One system's rules for which resolved path is which agent. A string is the
+/// current user's home for the macOS table; [`windows::WindowsRoots`] carries
+/// the folders of the Windows one.
+pub trait Allowlist {
+    fn identify(&self, path: &str) -> Option<Agent>;
+}
+
+impl Allowlist for str {
+    fn identify(&self, path: &str) -> Option<Agent> {
+        identify(path, self)
+    }
+}
+
+impl Allowlist for String {
+    fn identify(&self, path: &str) -> Option<Agent> {
+        identify(path, self)
+    }
+}
+
 /// Per-agent state from a process listing: an agent is running when at least
 /// one process owned by `current_uid` has a resolved path on the allowlist.
 /// Duplicates (several processes, helpers) still count once. Records of other
 /// users and non-matching paths are ignored.
-pub fn classify(
+pub fn classify<A: Allowlist + ?Sized>(
     records: &[ProcessRecord],
     current_uid: u32,
-    home: &str,
+    allowlist: &A,
 ) -> [AgentState; AGENT_COUNT] {
     let mut state = [AgentState::NotRunning; AGENT_COUNT];
     for record in records {
         if record.uid != current_uid {
             continue;
         }
-        if let Some(agent) = identify(&record.path, home) {
+        if let Some(agent) = allowlist.identify(&record.path) {
             state[agent as usize] = AgentState::RunningActivityUnknown;
         }
     }
@@ -494,6 +521,10 @@ pub struct HookRecord {
 /// A busy report this old with nothing since (a session that crashed or was
 /// killed mid-turn) counts as idle. Tool calls refresh it.
 pub const HOOK_BUSY_TIMEOUT_MS: u64 = 15 * 60_000;
+
+/// The process list and the event files are read one after the other, so an
+/// event may look this much older than the process that wrote it.
+const HOOK_AGE_SLACK_MS: u64 = 1_000;
 
 /// The event file name for a process of `agent`: `<slug>-<pid>`, such as
 /// `claude-4242`.
@@ -527,37 +558,42 @@ pub fn parse_hook_file(name: &str, contents: &str) -> Option<(Agent, i32, HookAc
 /// timeout); idle when its processes have reported and none is busy; activity
 /// unknown before any report (no hooks installed, or a session with no prompt
 /// yet). `hooks` are the event files present now. CPU use is never consulted.
-pub fn classify_activity(
+pub fn classify_activity<A: Allowlist + ?Sized>(
     records: &[ProcessRecord],
     current_uid: u32,
-    home: &str,
+    allowlist: &A,
     hooks: &[HookRecord],
 ) -> [AgentState; AGENT_COUNT] {
-    let mut states = classify(records, current_uid, home);
+    let mut states = classify(records, current_uid, allowlist);
     for agent in AGENTS {
         let i = agent as usize;
         if states[i] != AgentState::NotRunning {
-            states[i] = from_hooks(agent, records, current_uid, home, hooks);
+            states[i] = from_hooks(agent, records, current_uid, allowlist, hooks);
         }
     }
     states
 }
 
 /// One running agent's activity from the event files of its own processes.
-fn from_hooks(
+fn from_hooks<A: Allowlist + ?Sized>(
     agent: Agent,
     records: &[ProcessRecord],
     current_uid: u32,
-    home: &str,
+    allowlist: &A,
     hooks: &[HookRecord],
 ) -> AgentState {
-    let running = |pid: i32| {
-        records
-            .iter()
-            .any(|r| r.uid == current_uid && r.pid == pid && identify(&r.path, home) == Some(agent))
+    // An event older than its process is from an earlier one with the same pid.
+    let own = |hook: &HookRecord| {
+        records.iter().any(|r| {
+            r.uid == current_uid
+                && r.pid == hook.pid
+                && allowlist.identify(&r.path) == Some(agent)
+                && r.age_ms
+                    .is_none_or(|age| hook.age_ms <= age.saturating_add(HOOK_AGE_SLACK_MS))
+        })
     };
     let mut reported = false;
-    for hook in hooks.iter().filter(|h| h.agent == agent && running(h.pid)) {
+    for hook in hooks.iter().filter(|h| h.agent == agent && own(h)) {
         reported = true;
         if hook.activity == HookActivity::Busy && hook.age_ms < HOOK_BUSY_TIMEOUT_MS {
             return AgentState::Busy;
@@ -582,6 +618,7 @@ mod tests {
             uid,
             pid: 1,
             path: path.to_string(),
+            age_ms: None,
         }
     }
 
@@ -596,6 +633,7 @@ mod tests {
             uid: UID,
             pid,
             path: path.to_string(),
+            age_ms: None,
         }
     }
 
@@ -665,6 +703,15 @@ mod tests {
             activity(&foreign, &[hook(Agent::Grok, 30, HookActivity::Busy, 0)]),
             [0, 0, 0, 0, 0]
         );
+        // A report from before the process started is another process's.
+        let young = [ProcessRecord {
+            age_ms: Some(5_000),
+            ..proc(40, CLAUDE)
+        }];
+        for (age, expected) in [(4_000, 2), (5_100, 2), (60_000, 1)] {
+            let report = hook(Agent::Claude, 40, HookActivity::Busy, age);
+            assert_eq!(activity(&young, &[report])[1], expected, "{age}");
+        }
         // Busy past the timeout is idle.
         assert_eq!(
             activity(

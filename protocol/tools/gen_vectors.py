@@ -48,7 +48,8 @@ nest = lambda d: b"\x81" * d + b"\x00"
 
 
 def write(name, data, note):
-    (OUT / name).write_text(f"# SPDX-License-Identifier: CC0-1.0\n# {note}\n{data.hex()}\n")
+    (OUT / name).write_text(f"# SPDX-License-Identifier: CC0-1.0\n# {note}\n{data.hex()}\n",
+                           newline="\n")
 
 
 snap = frame(envelope(4, CPU))
@@ -129,8 +130,28 @@ write("hello-v1-unknown-body-field.hex",
       frame(envelope(1, with_unknown(HELLO, 9, ARRAY))),
       "Hello with unknown optional body key 9 holding an array: skipped")
 write("pair-v1-unknown-body-field.hex",
-      frame(envelope(3, with_unknown(PAIR, 3, ARRAY))),
-      "Pair with unknown optional body key 3 holding an array: skipped")
+      frame(envelope(3, with_unknown(PAIR, 4, ARRAY))),
+      "Pair with unknown optional body key 4 holding an array: skipped")
+def pair_name(value):
+    return frame(envelope(3, with_unknown(PAIR, 3, value)))
+def name_bytes(value):
+    return uint(2, len(value)) + value
+write("pair-v1-name.hex", pair_name(name_bytes(b"DESKTOP-7F3K2")),
+      "Pair with the Host's name in key 3")
+write("pair-v1-name-max.hex", pair_name(name_bytes(b" ~" + b"n" * 22)),
+      "Pair with a 24-byte name holding both ends of printable ASCII: valid")
+write("pair-v1-name-too-long.hex", pair_name(name_bytes(b"n" * 25)),
+      "Pair with a 25-byte name: malformed")
+write("pair-v1-name-empty.hex", pair_name(name_bytes(b"")),
+      "Pair with an empty name: malformed, a Host without one leaves key 3 out")
+write("pair-v1-name-control.hex", pair_name(name_bytes(b"desk\ntop")),
+      "Pair with a control byte in the name: malformed")
+write("pair-v1-name-delete.hex", pair_name(name_bytes(b"desk\x7f")),
+      "Pair with DEL in the name: malformed")
+write("pair-v1-name-high-byte.hex", pair_name(name_bytes("b\u00fcro".encode())),
+      "Pair with a non-ASCII name: malformed")
+write("pair-v1-name-as-text.hex", pair_name(uint(3, 4) + b"desk"),
+      "Pair with the name as a text string instead of bytes: malformed")
 CMD = uint(5, 2) + kv([(0, u(42)), (1, u(2))])
 CMD_REPLY = uint(5, 3) + kv([(0, u(42)), (1, u(2)), (2, u(1))])
 write("command-v1-unknown-body-field.hex",
@@ -396,10 +417,10 @@ write("battery-snapshot-v1-not-a-map.hex",
       frame(envelope(4, with_battery(uint(2, 3) + b"\x01\x02\x03"))),
       "Battery group is a byte string, not a field map: malformed")
 write("battery-snapshot-v1-unknown-field.hex",
-      battery_frame(BATTERY + [(10, uint(4, 2) + u(1) + u(2))]),
-      "unknown optional Battery field 10 holding [1, 2]: skipped, snapshot applies")
+      battery_frame(BATTERY + [(15, uint(4, 2) + u(1) + u(2))]),
+      "unknown optional Battery field 15 holding [1, 2]: skipped, snapshot applies")
 write("battery-snapshot-v1-unknown-too-deep.hex",
-      battery_frame(BATTERY + [(10, nest(4))]),
+      battery_frame(BATTERY + [(15, nest(4))]),
       "unknown Battery field nested four arrays deep: over the skip limit, malformed")
 write("battery-snapshot-v1-noncanonical.hex",
       battery_frame(battery_replaced(1, (1, b"\x18\x05"))),
@@ -407,6 +428,75 @@ write("battery-snapshot-v1-noncanonical.hex",
 write("battery-snapshot-v1-duplicate-group.hex",
       frame(envelope(4, with_battery(ram_group(BATTERY), extra_body=[(7, ram_group(BATTERY))]))),
       "Battery group present twice in the snapshot body: malformed")
+
+# Optional power-draw fields (W11) inside the Battery group (keys 10-14):
+# 10 CPU package power availability (0-4), 11 CPU package mW (u32),
+# 12 GPU power availability (0-4), 13 GPU mW (u32), 14 power source age ms (u32).
+# All five or none; a value is 0 whenever its availability is not 0.
+BATTERY_POWER = [(10, u(0)), (11, u(25_313)), (12, u(0)), (13, u(34_560)), (14, u(250))]
+
+
+def battery_power_with(base=BATTERY_ABSENT, **fields):
+    out = list(base)
+    for key, value in BATTERY_POWER:
+        out.append((key, fields.get(f"k{key}", value)))
+    return out
+
+
+write("battery-snapshot-v1-power.hex",
+      battery_frame(battery_power_with()),
+      "Battery absent with CPU package (25,313 mW) and GPU (34,560 mW) power draw (age 250 ms)")
+write("battery-snapshot-v1-power-cpu-only.hex",
+      battery_frame(battery_power_with(k12=u(2), k13=u(0))),
+      "Battery absent with CPU package power only; GPU absent (0 mW)")
+write("battery-snapshot-v1-power-gpu-only.hex",
+      battery_frame(battery_power_with(k10=u(1), k11=u(0))),
+      "Battery absent with GPU power only; CPU package unsupported (0 mW)")
+write("battery-snapshot-v1-power-unavailable.hex",
+      battery_frame(battery_power_with(k10=u(3), k11=u(0), k12=u(4), k13=u(0), k14=u(0))),
+      "Battery absent with CPU temporarily unavailable and GPU read error (both 0 mW)")
+write("battery-snapshot-v1-power-unsupported.hex",
+      battery_frame(battery_power_with(k10=u(1), k11=u(0), k12=u(2), k13=u(0), k14=u(0))),
+      "Battery absent with CPU unsupported and GPU absent (falls back to No battery on display)")
+write("battery-snapshot-v1-power-max.hex",
+      battery_frame([(0, u(4)), (1, u(1000)), (2, u(4)), (3, u(0xFFFF)), (4, u(0xffffffff)),
+                     (5, u(4)), (6, u(1000)), (7, u(3)), (8, u(0xFFFF)), (9, u(0xffffffff)),
+                     (10, u(0)), (11, u(0xffffffff)), (12, u(0)), (13, u(0xffffffff)),
+                     (14, u(0xffffffff))]),
+      "Battery plus power at every maximum: valid, the largest Battery group (60 bytes)")
+write("battery-snapshot-v1-power-unknown-field.hex",
+      battery_frame(battery_power_with() + [(15, uint(4, 2) + u(1) + u(2))]),
+      "Battery with power (15 fields) plus unknown optional field 15 (16 total): skipped, valid")
+write("battery-snapshot-v1-power-partial.hex",
+      battery_frame(BATTERY_ABSENT + BATTERY_POWER[:4]),
+      "Battery with only four of the five power keys (missing age key 14): malformed")
+write("battery-snapshot-v1-power-partial-single.hex",
+      battery_frame(BATTERY_ABSENT + BATTERY_POWER[:1]),
+      "Battery with only one power key (key 10): malformed")
+write("battery-snapshot-v1-power-cpu-value-when-unavailable.hex",
+      battery_frame(battery_power_with(k10=u(3), k11=u(1000))),
+      "Battery power with non-zero CPU mW while CPU power is temporarily unavailable: malformed")
+write("battery-snapshot-v1-power-gpu-value-when-absent.hex",
+      battery_frame(battery_power_with(k12=u(2), k13=u(1))),
+      "Battery power with non-zero GPU mW while GPU power is absent: malformed")
+write("battery-snapshot-v1-power-bad-cpu-availability.hex",
+      battery_frame(battery_power_with(k10=u(5), k11=u(0))),
+      "Battery power CPU availability 5 is not a defined value: malformed")
+write("battery-snapshot-v1-power-bad-gpu-availability.hex",
+      battery_frame(battery_power_with(k12=u(5), k13=u(0))),
+      "Battery power GPU availability 5 is not a defined value: malformed")
+write("battery-snapshot-v1-power-cpu-overflow.hex",
+      battery_frame(battery_power_with(k11=u(1 << 32))),
+      "Battery power CPU mW above 32 bits: malformed")
+write("battery-snapshot-v1-power-gpu-overflow.hex",
+      battery_frame(battery_power_with(k13=u(1 << 32))),
+      "Battery power GPU mW above 32 bits: malformed")
+write("battery-snapshot-v1-power-age-overflow.hex",
+      battery_frame(battery_power_with(k14=u(1 << 32))),
+      "Battery power source age above 32 bits: malformed")
+write("battery-snapshot-v1-power-duplicate-key.hex",
+      battery_frame(BATTERY_ABSENT + [BATTERY_POWER[0], BATTERY_POWER[0]] + BATTERY_POWER[1:]),
+      "Battery power key 10 present twice: malformed")
 
 
 # Agents group (TB07), key 8: availability, source age and five fixed agent
@@ -636,3 +726,81 @@ write("network-snapshot-v1-unknown-too-deep.hex",
 write("network-snapshot-v1-duplicate-group.hex",
       frame(envelope(4, with_network(ram_group(NET), extra_body=[(9, ram_group(NET))]))),
       "Network group present twice in the snapshot body: malformed")
+
+# CPU cores group (W12), key 10: 0 availability, 1 source age ms, 2 the load of
+# each logical processor in the system's order (byte string of 1-64 bytes, each
+# 0-100 percent), 3 its core's kind (same length; 0 performance, 1 efficient, 2
+# low power, 3 super, 4 V-Cache). Both strings are empty when the availability is not 0.
+def with_cores(group, extra_body=(), groups=()):
+    items = [(0, u(0)), (1, u(723)), (2, u(1000)), (3, u(0)), (4, u(4))]
+    items += list(groups) + [(10, group)] + list(extra_body)
+    return uint(5, len(items)) + kv(items)
+
+
+# A Core Ultra 7 155U: 2 P with two threads, the first before the 8 E and the
+# second after them, then 2 low-power E.
+CORES = [(0, u(0)), (1, u(20)),
+         (2, bstr(bytes([91, 12, 40, 3, 0, 7, 66, 5, 0, 1, 100, 35, 2, 0]))),
+         (3, bstr(bytes([0] * 2 + [1] * 8 + [0] * 2 + [2] * 2)))]
+
+
+def cores_frame(items, **kw):
+    return frame(envelope(4, with_cores(ram_group(items), **kw)))
+
+
+def cores_with(**fields):
+    return [(key, fields.get(f"k{key}", value)) for key, value in CORES]
+
+
+write("cores-snapshot-v1.hex", cores_frame(CORES),
+      "CPU plus CPU cores group: 14 logical processors of three kinds in mixed order (age 20 ms)")
+write("cores-snapshot-v1-one.hex", cores_frame(cores_with(k2=bstr(b"\x00"), k3=bstr(b"\x00"))),
+      "CPU cores group with a single idle processor")
+write("cores-snapshot-v1-every-kind.hex",
+      cores_frame(cores_with(k2=bstr(bytes([10, 20, 30, 40, 50])), k3=bstr(bytes(range(5))))),
+      "CPU cores group with each of the five core kinds once")
+write("cores-snapshot-v1-unsupported.hex",
+      cores_frame([(0, u(1)), (1, u(0)), (2, bstr(b"")), (3, bstr(b""))]),
+      "CPU cores unsupported (more than 64 processors): no processors, never zeros")
+write("cores-snapshot-v1-max.hex",
+      cores_frame([(0, u(0)), (1, u(0xffffffff)), (2, bstr(bytes([100] * 64))), (3, bstr(bytes([4] * 64)))]),
+      "CPU cores at every maximum: 64 processors, the largest group (144 bytes)")
+write("cores-snapshot-v1-with-groups.hex",
+      cores_frame(CORES, groups=[(5, ram_group(RAM)), (6, ram_group(STORAGE)), (7, ram_group(BATTERY)),
+                                 (8, ram_group(AGENTS)), (9, ram_group(NET))]),
+      "CPU plus the RAM, Storage, Battery, Agents, Network and CPU cores (10) groups")
+write("cores-snapshot-v1-sixteen-body-keys.hex",
+      cores_frame(CORES, groups=[(5, ram_group(RAM)), (6, ram_group(STORAGE)), (7, ram_group(BATTERY)),
+                                 (8, ram_group(AGENTS)), (9, ram_group(NET))],
+                  extra_body=[(k, u(0)) for k in range(11, 16)]),
+      "a snapshot body of 16 keys, five of them unknown: at the limit, snapshot applies")
+write("cores-snapshot-v1-seventeen-body-keys.hex",
+      cores_frame(CORES, groups=[(5, ram_group(RAM)), (6, ram_group(STORAGE)), (7, ram_group(BATTERY)),
+                                 (8, ram_group(AGENTS)), (9, ram_group(NET))],
+                  extra_body=[(k, u(0)) for k in range(11, 17)]),
+      "a snapshot body of 17 keys: over the limit, malformed")
+bad = {
+    "bad-availability": (cores_with(k0=u(5)), "availability 5 is not defined"),
+    "load-over-100": (cores_with(k2=bstr(b"\x65" + bytes(13))), "a load of 101 percent"),
+    "bad-kind": (cores_with(k3=bstr(b"\x05" + bytes(13))), "core kind 5 is not defined"),
+    "length-mismatch": (cores_with(k3=bstr(bytes(13))), "14 loads with 13 kinds"),
+    "oversize": (cores_with(k2=bstr(bytes(65)), k3=bstr(bytes(65))), "65 processors, over the bound of 64"),
+    "available-empty": (cores_with(k2=bstr(b""), k3=bstr(b"")), "available with no processors"),
+    "loads-when-unavailable": (cores_with(k0=u(3)), "loads while unavailable"),
+    "age-overflow": (cores_with(k1=u(1 << 32)), "source age above 32 bits"),
+    "loads-as-uint": (cores_with(k2=u(5)), "loads encoded as an integer, not a byte string"),
+    "missing-field": (CORES[:3], "CPU cores group without the kinds (key 3)"),
+    "duplicate-key": (CORES + [CORES[3]], "CPU cores key 3 twice"),
+    "noncanonical": (cores_with(k1=b"\x18\x05"), "source age encoded with a needless extra byte"),
+    "unknown-too-deep": (CORES + [(4, nest(4))], "unknown CPU cores field nested four arrays deep"),
+}
+for name, (items, note) in bad.items():
+    write(f"cores-snapshot-v1-{name}.hex", cores_frame(items), f"{note}: malformed")
+write("cores-snapshot-v1-not-a-map.hex",
+      frame(envelope(4, with_cores(uint(2, 3) + b"\x01\x02\x03"))),
+      "CPU cores group is a byte string, not a field map: malformed")
+write("cores-snapshot-v1-unknown-field.hex", cores_frame(CORES + [(4, uint(4, 2) + u(1) + u(2))]),
+      "unknown optional CPU cores field 4 holding [1, 2]: skipped, snapshot applies")
+write("cores-snapshot-v1-duplicate-group.hex",
+      cores_frame(CORES, extra_body=[(10, ram_group(CORES))]),
+      "CPU cores group present twice in the snapshot body: malformed")

@@ -4,17 +4,15 @@
 //! back it up, and replace it atomically. Paths are always under the `home`
 //! the caller passes, so tests use a fake home and never the real one.
 
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use platform::files::{create_private_dirs, replace, Access};
+
 use super::adapters::Edit;
 use super::json::MAX_BYTES;
-
-/// Mode of a config file we create.
-const NEW_FILE_MODE: u32 = 0o644;
 
 /// The file's text, or `None` when there is no such file. A file that is too
 /// large or not UTF-8 is an error ("config unreadable"), never truncated.
@@ -37,6 +35,67 @@ pub fn read_config(path: &Path) -> Result<Option<String>, String> {
     String::from_utf8(bytes)
         .map(Some)
         .map_err(|_| format!("{} is not UTF-8", path.display()))
+}
+
+/// How a config's text is spelled beyond its content, so an edit does not
+/// change it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextForm {
+    /// A UTF-8 byte order mark.
+    pub bom: bool,
+    crlf: bool,
+    final_newline: bool,
+}
+
+impl Default for TextForm {
+    fn default() -> Self {
+        TextForm {
+            bom: false,
+            crlf: false,
+            final_newline: true,
+        }
+    }
+}
+
+const BOM: char = '\u{feff}';
+
+impl TextForm {
+    pub fn of(text: &str) -> TextForm {
+        TextForm {
+            bom: text.starts_with(BOM),
+            crlf: text.contains("\r\n"),
+            final_newline: text.ends_with('\n'),
+        }
+    }
+
+    /// `text` as the adapters edit it: no mark, and LF where it had CRLF.
+    pub fn body(&self, text: &str) -> String {
+        let text = match self.bom {
+            true => text.strip_prefix(BOM).unwrap_or(text),
+            false => text,
+        };
+        match self.crlf {
+            true => text.replace("\r\n", "\n"),
+            false => text.to_string(),
+        }
+    }
+
+    /// An edit of the body, spelled like the file it came from.
+    pub fn apply(&self, edit: Edit) -> Edit {
+        let Edit::Write(mut text) = edit else {
+            return edit;
+        };
+        if !self.final_newline && text.ends_with('\n') {
+            text.pop();
+        }
+        if self.crlf {
+            text = text.replace('\n', "\r\n");
+        }
+        if self.bom {
+            text.insert(0, BOM);
+        }
+        Edit::Write(text)
+    }
 }
 
 /// `YYYYMMDDHHMMSS` in UTC for seconds since the Unix epoch.
@@ -87,7 +146,7 @@ fn unchanged_since_read(path: &Path, expected: Option<&str>) -> Result<(), Strin
 /// Backs up, then writes or deletes, `path`. `expected` is the text the edit
 /// was computed from (`None`: there was no file); if the file differs from it
 /// just before the change, nothing is written. Parent directories below
-/// `config_dir` are created `0700`; `config_dir` itself must already exist
+/// `config_dir` are created private; `config_dir` itself must already exist
 /// (an agent that is not installed never gets a directory).
 ///
 /// A config kept as a symlink (a dotfiles repository) is edited in place: the
@@ -136,21 +195,22 @@ pub fn apply(
             }
         }
         Edit::Write(text) => {
+            // What could not be read again could not be removed either.
+            if text.len() > MAX_BYTES {
+                return Err(format!(
+                    "{} would become larger than {MAX_BYTES} bytes; nothing was written",
+                    path.display()
+                ));
+            }
             let dir = path.parent().ok_or("config file has no directory")?;
             if !dir.is_dir() {
                 if !config_dir.is_dir() {
                     return Err(format!("{} does not exist", config_dir.display()));
                 }
-                DirBuilder::new()
-                    .recursive(true)
-                    .mode(0o700)
-                    .create(dir)
-                    .map_err(|e| io_note(dir, "create", e))?;
+                create_private_dirs(dir).map_err(|e| io_note(dir, "create", e))?;
             }
-            let mode = existing
-                .as_ref()
-                .map_or(NEW_FILE_MODE, |m| m.permissions().mode() & 0o777);
-            write_atomic(&path, text, mode, expected)?;
+            let access = existing.as_ref().map_or(Access::DEFAULT, Access::of);
+            write_atomic(&path, text, access, expected)?;
         }
     }
     Ok(Applied { backup })
@@ -169,13 +229,11 @@ fn backup(path: &Path, stamp: &str) -> Result<PathBuf, String> {
         };
         let target = path.with_file_name(format!("{name}.bak-cyd-{stamp}{suffix}"));
         let mut source = fs::File::open(path).map_err(|e| io_note(path, "back up", e))?;
-        let mode = source
+        let access = source
             .metadata()
-            .map_or(NEW_FILE_MODE, |m| m.permissions().mode() & 0o777);
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
+            .map_or(Access::DEFAULT, |m| Access::of(&m));
+        match access
+            .on_create(OpenOptions::new().write(true).create_new(true))
             .open(&target)
         {
             Ok(mut out) => {
@@ -196,7 +254,7 @@ fn backup(path: &Path, stamp: &str) -> Result<PathBuf, String> {
 
 /// A new temp file next to `path`, with a name no one else has: `create_new`
 /// never opens (or follows a link at) an existing name.
-fn create_temp(path: &Path, mode: u32) -> io::Result<(PathBuf, fs::File)> {
+fn create_temp(path: &Path, access: Access) -> io::Result<(PathBuf, fs::File)> {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let name = path
         .file_name()
@@ -206,10 +264,8 @@ fn create_temp(path: &Path, mode: u32) -> io::Result<(PathBuf, fs::File)> {
     for _ in 0..100 {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let temp = path.with_file_name(format!(".{name}.cyd-tmp-{}-{n}", std::process::id()));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
+        match access
+            .on_create(OpenOptions::new().write(true).create_new(true))
             .open(&temp)
         {
             Ok(file) => return Ok((temp, file)),
@@ -222,17 +278,22 @@ fn create_temp(path: &Path, mode: u32) -> io::Result<(PathBuf, fs::File)> {
 
 /// Temp file in the same directory, then rename over the target, unless the
 /// target no longer holds what was read.
-fn write_atomic(path: &Path, text: &str, mode: u32, expected: Option<&str>) -> Result<(), String> {
-    let (temp, mut file) = create_temp(path, mode).map_err(|e| io_note(path, "write", e))?;
+fn write_atomic(
+    path: &Path,
+    text: &str,
+    access: Access,
+    expected: Option<&str>,
+) -> Result<(), String> {
+    let (temp, mut file) = create_temp(path, access).map_err(|e| io_note(path, "write", e))?;
     let written = (|| -> Result<(), String> {
         let io = |e| io_note(path, "write", e);
         file.write_all(text.as_bytes()).map_err(io)?;
         // The umask may have trimmed the mode; set it exactly.
-        file.set_permissions(fs::Permissions::from_mode(mode))
-            .map_err(io)?;
+        access.set(&file).map_err(io)?;
         file.sync_all().map_err(io)?;
+        drop(file);
         unchanged_since_read(path, expected)?;
-        fs::rename(&temp, path).map_err(io)
+        replace(&temp, path).map_err(io)
     })();
     if written.is_err() {
         let _ = fs::remove_file(&temp);
@@ -243,6 +304,8 @@ fn write_atomic(path: &Path, text: &str, mode: u32, expected: Option<&str>) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("cyd-files-{name}-{}", std::process::id()));
@@ -251,6 +314,7 @@ mod tests {
         dir
     }
 
+    #[cfg(unix)]
     fn mode(path: &Path) -> u32 {
         fs::metadata(path).unwrap().permissions().mode() & 0o7777
     }
@@ -262,6 +326,32 @@ mod tests {
             .collect();
         all.sort();
         all
+    }
+
+    #[test]
+    fn an_edit_is_spelled_like_the_file_it_came_from() {
+        for original in [
+            "{\n}\n",
+            "{\r\n}\r\n",
+            "\u{feff}{\r\n}",
+            "\u{feff}{\n}\n",
+            "{}",
+        ] {
+            let form = TextForm::of(original);
+            let body = form.body(original);
+            assert!(!body.contains(['\r', BOM]), "{body:?}");
+            assert_eq!(form.apply(Edit::Write(body + "\n")), {
+                let same = match original.ends_with('\n') {
+                    true => format!("{original}{}", if form.crlf { "\r\n" } else { "\n" }),
+                    false => original.to_string(),
+                };
+                Edit::Write(same)
+            });
+        }
+        assert_eq!(
+            TextForm::default().apply(Edit::Write("a\n".into())),
+            Edit::Write("a\n".into())
+        );
     }
 
     #[test]
@@ -292,6 +382,7 @@ mod tests {
         let dir = scratch("write");
         let file = dir.join("settings.json");
         fs::write(&file, "old").unwrap();
+        #[cfg(unix)]
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
         let applied = apply(
             &file,
@@ -302,6 +393,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "new");
+        #[cfg(unix)]
         assert_eq!(mode(&file), 0o600);
         let backup = applied.backup.unwrap();
         assert_eq!(
@@ -342,7 +434,8 @@ mod tests {
         assert!(!file.exists());
         let applied = apply(&file, &Edit::Write("x".into()), &dir, "s", None).unwrap();
         assert_eq!(applied.backup, None);
-        assert_eq!(mode(&file), NEW_FILE_MODE);
+        #[cfg(unix)]
+        assert_eq!(mode(&file), 0o644);
         assert_eq!(names(&dir), ["hooks.json"]);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -373,6 +466,7 @@ mod tests {
         assert!(!config.exists());
         fs::create_dir(&config).unwrap();
         apply(&file, &Edit::Write("x".into()), &config, "s", None).unwrap();
+        #[cfg(unix)]
         assert_eq!(mode(&config.join("hooks")), 0o700);
         let _ = fs::remove_dir_all(&home);
     }
@@ -411,6 +505,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_planted_link_at_the_old_temp_name_is_never_written_through() {
         let dir = scratch("tempname");
@@ -426,6 +521,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn special_mode_bits_are_never_copied_to_the_new_file_or_the_backup() {
         let dir = scratch("modes");
@@ -438,6 +534,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn deleting_a_symlinked_config_removes_the_link_never_its_target() {
         let dir = scratch("linkdelete");
@@ -453,6 +550,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_dangling_symlink_is_refused_with_a_clear_message_and_left_alone() {
         let dir = scratch("dangling");
@@ -468,6 +566,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_symlinked_config_is_edited_through_the_link() {
         let dir = scratch("link");

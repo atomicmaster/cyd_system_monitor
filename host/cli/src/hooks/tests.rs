@@ -7,8 +7,9 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+
+use platform::files::{is_private, Access};
 
 use super::adapters::{self, plugin_source, Edit, Format, HookState, ADAPTERS};
 use super::codex::tests::{hook, Fake};
@@ -174,18 +175,18 @@ impl Home {
         fs::read_to_string(self.dir.join(rel)).ok()
     }
 
-    /// Every file under the home with its contents and mode.
-    fn snapshot(&self) -> BTreeMap<String, (Vec<u8>, u32)> {
-        fn walk(dir: &Path, root: &Path, out: &mut BTreeMap<String, (Vec<u8>, u32)>) {
+    /// Every file under the home with its contents and access.
+    fn snapshot(&self) -> BTreeMap<String, (Vec<u8>, Access)> {
+        fn walk(dir: &Path, root: &Path, out: &mut BTreeMap<String, (Vec<u8>, Access)>) {
             for entry in fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
                     walk(&path, root, out);
                 } else {
-                    let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+                    let access = Access::of(&fs::metadata(&path).unwrap());
                     out.insert(
                         path.strip_prefix(root).unwrap().display().to_string(),
-                        (fs::read(&path).unwrap(), mode),
+                        (fs::read(&path).unwrap(), access),
                     );
                 }
             }
@@ -275,14 +276,7 @@ fn install_all_then_status_all_then_remove_all_in_a_fake_home() {
         2,
         "only the two files that existed are backed up"
     );
-    assert_eq!(
-        fs::metadata(home.dir.join(".gemini/config"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o700
-    );
+    assert!(is_private(&home.dir.join(".gemini/config")).unwrap());
 
     // Nothing at BIN exists here, so everything reads as outdated, not missing.
     let status = run(&home, &["status"], &codex);
@@ -481,6 +475,7 @@ fn arguments_are_validated() {
     assert_eq!(parse(&["status"]).unwrap().adapters.len(), ADAPTERS.len());
 }
 
+#[cfg(unix)]
 #[test]
 fn the_binary_path_is_checked() {
     assert_eq!(binary_path(Some("/a b/cyd-host")).unwrap(), "/a b/cyd-host");
@@ -489,6 +484,38 @@ fn the_binary_path_is_checked() {
     let own = binary_path(None).unwrap();
     assert!(Path::new(&own).is_absolute());
     assert_eq!(fs::canonicalize(&own).unwrap(), PathBuf::from(&own));
+}
+
+#[cfg(windows)]
+#[test]
+fn the_binary_path_is_checked() {
+    let checked = |path| binary_path(Some(path));
+    assert_eq!(
+        checked(r"C:\a b\cyd-host.exe").unwrap(),
+        r"C:\a b\cyd-host.exe"
+    );
+    assert_eq!(checked("d:/a/cyd-host.exe").unwrap(), r"d:\a\cyd-host.exe");
+    for refused in [
+        r"relative\cyd-host.exe",
+        "cyd-host.exe",
+        r"C:cyd-host.exe",
+        r"\a\cyd-host.exe",
+        "/a b/cyd-host",
+        r"\\server\share\cyd-host.exe",
+        "//server/share/cyd-host.exe",
+        r"\\?\C:\a\cyd-host.exe",
+        r"\\?\UNC\server\share\cyd-host.exe",
+        "C:\\a\nb",
+    ] {
+        assert!(checked(refused).is_err(), "{refused:?}");
+    }
+    // Its own path is the canonical one without the `\\?\` form.
+    let own = binary_path(None).unwrap();
+    assert!(adapters::is_windows_path(&own), "{own}");
+    assert_eq!(
+        plain_path(fs::canonicalize(&own).unwrap()),
+        PathBuf::from(&own)
+    );
 }
 
 #[test]
@@ -574,6 +601,74 @@ fn nothing_but_the_listed_files_is_read() {
     );
 }
 
+/// T3 Code gives `agy` a configuration directory of its own.
+#[test]
+fn gemini_hooks_also_go_where_t3_code_runs_agy() {
+    const T3: &str = ".t3/userdata/providers/antigravity";
+    let home = Home::new("t3", &["gemini"]);
+    let used = home.dir.join(T3).join("abc/config");
+    fs::create_dir_all(&used).unwrap();
+    fs::create_dir_all(home.dir.join(T3).join("unused")).unwrap();
+    let before = home.snapshot();
+    let codex = no_codex();
+    assert_eq!(
+        first(&run(&home, &["status", "gemini"], &codex), "gemini"),
+        "not installed"
+    );
+
+    let installed = run(&home, &["install", "gemini"], &codex);
+    assert!(installed[0].fine, "{installed:?}");
+    let own = fs::read_to_string(home.dir.join(".gemini/config/hooks.json")).unwrap();
+    assert_eq!(fs::read_to_string(used.join("hooks.json")).unwrap(), own);
+    assert!(!home.dir.join(T3).join("unused/config").exists());
+    let ctx = Context {
+        home: &home.dir,
+        binary: BIN,
+        unix_seconds: 0,
+        codex: &codex,
+    };
+    let gemini = adapters::adapter_for("gemini").unwrap();
+    // The test's binary does not exist, which reads as outdated in both.
+    assert!(matches!(read_state(&ctx, gemini), HookState::Outdated(_)));
+
+    let removed = run(&home, &["remove", "gemini"], &codex);
+    assert!(
+        removed[0].fine && removed[0].lines.len() == 2,
+        "{removed:?}"
+    );
+    let left: Vec<_> = home
+        .snapshot()
+        .into_iter()
+        .filter(|(name, _)| !format!("{name:?}").contains(".bak-cyd-"))
+        .collect();
+    assert_eq!(left, before.into_iter().collect::<Vec<_>>());
+}
+
+#[test]
+fn gemini_hooks_missing_in_t3_code_only_are_partial() {
+    let home = Home::new("t3-partial", &["gemini"]);
+    let binary = home.dir.join("cyd-host");
+    fs::write(&binary, "").unwrap();
+    let codex = no_codex();
+    let ctx = Context {
+        home: &home.dir,
+        binary: binary.to_str().unwrap(),
+        unix_seconds: 0,
+        codex: &codex,
+    };
+    let gemini = adapters::adapter_for("gemini").unwrap();
+    assert!(install_one(&ctx, gemini, false, false).fine);
+    assert_eq!(read_state(&ctx, gemini), HookState::Installed);
+    // T3 Code is set up later.
+    let config = ".t3/userdata/providers/antigravity/abc/config";
+    fs::create_dir_all(home.dir.join(config)).unwrap();
+    assert!(
+        matches!(read_state(&ctx, gemini), HookState::Partial(why) if why.contains("missing in"))
+    );
+    assert!(install_one(&ctx, gemini, false, false).fine);
+    assert_eq!(read_state(&ctx, gemini), HookState::Installed);
+}
+
 #[test]
 fn the_daemon_summary_names_every_agent_and_never_asks_codex() {
     let home = Home::new("summary", &["claude", "codex", "gemini"]);
@@ -619,6 +714,7 @@ fn the_daemon_summary_names_every_agent_and_never_asks_codex() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn the_daemons_cyd_host_is_compared_by_its_canonical_path() {
     let home = Home::new("sibling", &["claude"]);

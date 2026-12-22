@@ -3,7 +3,7 @@
 //! Agent Activity presence (group key 8).
 
 use metrics::Collector;
-use platform_macos::agents::{AgentsCollector, AgentsReading};
+use platform::agents::{AgentsCollector, AgentsReading};
 use protocol::{AgentsSnapshot, Availability, Snapshot, AGENT_SLOTS};
 
 use super::{without_value, Group, Report};

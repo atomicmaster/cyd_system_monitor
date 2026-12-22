@@ -224,6 +224,7 @@ int main() {
   pair_body.sender_identity.fill(0x11);
   pair_body.intended_peer_identity.fill(0x22);
   pair_body.matching_code = 123456;
+  pair_body.name = "DESKTOP-7F3K2";
   pair.pair = pair_body;
   if (cyd::protocol::Encode(pair, &control_frame) !=
           cyd::protocol::Error::kNone ||
@@ -231,6 +232,7 @@ int main() {
           cyd::protocol::Error::kNone ||
       !decoded.envelope.pair ||
       decoded.envelope.pair->matching_code != 123456 ||
+      decoded.envelope.pair->name != "DESKTOP-7F3K2" ||
       decoded.envelope.pair->sender_identity != pair_body.sender_identity)
     return 16;
 

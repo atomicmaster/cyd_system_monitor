@@ -27,6 +27,8 @@ void DeriveBatteryFreshness(BatteryMetricState* battery, uint64_t now_ms) {
       FreshnessAt(now_ms, battery->charge_source_time_ms, kBatteryChargeStaleMs);
   battery->condition_freshness =
       FreshnessAt(now_ms, battery->condition_source_time_ms, kBatteryConditionStaleMs);
+  battery->power_freshness =
+      FreshnessAt(now_ms, battery->power_source_time_ms, kBatteryPowerStaleMs);
 }
 void DeriveAgentsFreshness(AgentsMetricState* agents, uint64_t now_ms) {
   agents->freshness = FreshnessAt(now_ms, agents->source_time_ms, kAgentsStaleMs);
@@ -36,6 +38,9 @@ void DeriveNetworkFreshness(NetworkMetricState* network, uint64_t now_ms) {
       FreshnessAt(now_ms, network->traffic_source_time_ms, kNetworkTrafficStaleMs);
   network->context_freshness =
       FreshnessAt(now_ms, network->context_source_time_ms, kNetworkContextStaleMs);
+}
+void DeriveCoresFreshness(CoresMetricState* cores, uint64_t now_ms) {
+  cores->freshness = FreshnessAt(now_ms, cores->source_time_ms, kCoresStaleMs);
 }
 }  // namespace
 void HostStateReducer::ApplySnapshot(const protocol::Decoded& decoded, uint64_t now_ms,
@@ -88,6 +93,14 @@ void HostStateReducer::ApplySnapshot(const protocol::Decoded& decoded, uint64_t 
                       .condition = g.condition,
                       .cycle_count = g.cycle_count,
                       .condition_source_time_ms = SourceTime(now_ms, g.condition_age_ms)};
+    if (g.power) {
+      state_.battery.has_power = true;
+      state_.battery.cpu_power_availability = g.power->cpu_availability;
+      state_.battery.cpu_power_mw = g.power->cpu_mw;
+      state_.battery.gpu_power_availability = g.power->gpu_availability;
+      state_.battery.gpu_power_mw = g.power->gpu_mw;
+      state_.battery.power_source_time_ms = SourceTime(now_ms, g.power->source_age_ms);
+    }
     DeriveBatteryFreshness(&state_.battery, now_ms);
   }
   if (groups.agents) {
@@ -117,6 +130,16 @@ void HostStateReducer::ApplySnapshot(const protocol::Decoded& decoded, uint64_t 
                       .links = g.links};
     DeriveNetworkFreshness(&state_.network, now_ms);
   }
+  if (groups.cores) {
+    const auto& g = *groups.cores;
+    state_.cores = {.has_data = true,
+                    .availability = g.availability,
+                    .count = g.count,
+                    .load = g.load,
+                    .kind = g.kind,
+                    .source_time_ms = SourceTime(now_ms, g.source_age_ms)};
+    DeriveCoresFreshness(&state_.cores, now_ms);
+  }
 }
 void HostStateReducer::Advance(uint64_t now_ms) {
   if (state_.connection == ConnectionState::kIncompatible || !state_.has_seen_host) return;
@@ -133,6 +156,7 @@ void HostStateReducer::Advance(uint64_t now_ms) {
   if (state_.battery.has_data) DeriveBatteryFreshness(&state_.battery, now_ms);
   if (state_.agents.has_data) DeriveAgentsFreshness(&state_.agents, now_ms);
   if (state_.network.has_data) DeriveNetworkFreshness(&state_.network, now_ms);
+  if (state_.cores.has_data) DeriveCoresFreshness(&state_.cores, now_ms);
 }
 void HostStateReducer::MarkIncompatible() { state_.connection = ConnectionState::kIncompatible; }
 void HostStateReducer::ForgetHost() {

@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: CC-BY-SA-4.0 -->
 
-# Host Metric contract for macOS MVP
+# Host Metric contract
 
 The macOS adapter runs in the logged-in Operator's per-user LaunchAgent. Ordinary collection requires no root, Full Disk Access, Accessibility, or Screen Recording permission. Apple GPU/ANE Activity Diagnostics and the fixed-purpose privileged helper are deferred to V2 and are not MVP collection or installation requirements.
 
@@ -9,6 +9,7 @@ The macOS adapter runs in the logged-in Operator's per-user LaunchAgent. Ordinar
 | Host Metric | Meaning | macOS source | Default cadence |
 |---|---|---|---:|
 | CPU use | Delta of user, nice, and system ticks relative to all CPU ticks | Public Mach `host_statistics(HOST_CPU_LOAD_INFO)` | 1 s |
+| CPU cores | Load of every logical processor in the operating system's own order (never reordered or merged) and its core's kind (Core Kind in [CONTEXT.md](../CONTEXT.md)). More than 64 processors: unsupported. Kinds that cannot be read count as performance | Mach `host_processor_info(PROCESSOR_CPU_LOAD_INFO)`; kinds from the IORegistry `cpuN` nodes' `cluster-type`, named by `hw.perflevelN.name` | 1 s |
 | Physical RAM Occupied | Physical total minus free pages; includes reclaimable caches | Public `sysctlbyname("hw.memsize")`, and Mach `host_statistics64(HOST_VM_INFO64)` with `host_page_size` | 1 s |
 | Root disk capacity | Capacity and available space of the filesystem containing `/`; APFS volumes are not summed | BSD `statfs("/")`: `f_blocks` and `f_bavail` times `f_bsize`, in bytes | 30 s |
 | Disk read/write rate | Total of the byte deltas of every physical storage device, internal and external; mounted disk images (virtual interconnect) are excluded because their traffic is already counted on the disk holding the image. A device that appears makes the total unavailable for one sample; one that disappears stops counting | Public user-space IOKit `IOBlockStorageDriver` statistics | 1 s |
@@ -19,7 +20,30 @@ The macOS adapter runs in the logged-in Operator's per-user LaunchAgent. Ordinar
 | Current WiFi BSS | Optional SSID/BSSID context when the Operator grants macOS Location Services access | Public CoreWLAN | 1 s or association change |
 | Battery charge/state | Current charge and charging state, or absent on hosts without a battery | Public IOPowerSources API | 30 s or power change |
 | Battery condition | Best-effort maximum capacity and condition with source age | Defensive parsing of `system_profiler SPPowerDataType -json` | 1 h |
+| Component Power Draw | CPU package and discrete GPU power in milliwatts on a batteryless host only (never whole-system or wall power); omitted when a battery is present | None (reported `unsupported`; private SMC interfaces are not used) | 1 s |
 | Agent Activity | Exact same-user resolved-binary-path matches for Codex, Claude, Grok Build, Gemini (`agy`), and OpenCode; activity remains unknown without an adapter signal | `libproc` (`proc_listallpids`, `proc_pidinfo`, `proc_pidpath`), plus the event files the agents' hooks write | 5 s |
+
+## Windows sources
+
+The metrics, cadences and availability rules above apply on Windows too ([ADR 0029](adr/0029-support-windows-behind-one-platform-crate.md)). The sources are in `host/platform-windows`; none needs administrator rights.
+
+| Host Metric | Windows source | Difference from macOS |
+|---|---|---|
+| CPU use | `GetSystemTimes`; kernel time includes idle time, which is taken out | With more than 64 logical processors, Windows reports only one group of them |
+| CPU cores | `NtQuerySystemInformation(SystemProcessorPerformanceInformation)`; kinds from `GetSystemCpuSetInformation` efficiency classes and last-level caches, and on AMD CPUs with one class from CPUID `Fn8000_0026` | Unsupported with more than one processor group |
+| Physical RAM Occupied | `GlobalMemoryStatusEx`: total minus available | "Available" includes the standby cache, so reclaimable cache is left out. The value is close to Task Manager's "In use", and lower than macOS would report for the same load |
+| Root disk capacity | `GetDiskFreeSpaceExW` on the volume that holds the Windows directory | None |
+| Disk read/write rate | `IOCTL_DISK_PERFORMANCE` of every physical disk | Disks on a virtual bus (mounted images, Storage Spaces) are left out because their traffic is counted on the disks below |
+| Interfaces and addresses | `GetIfTable2`, `GetIpForwardTable2`, `GetIpInterfaceTable` | Filter rows are dropped. Default routes are ordered by route plus interface metric; a pair of `/1` routes, which some VPNs add, ranks before them |
+| Network RX/TX rate | The 64-bit counters of `GetIfTable2` | A default route on a virtual switch, bridge or team with the MAC address of a connected adapter counts as that adapter |
+| Host Station Identity | The current address of the active WiFi interface in `GetIfTable2` | None |
+| Host WiFi band/channel, Current WiFi BSS | None yet | Unavailable until something implements the [provider](wifi-context-provider.md) on Windows |
+| Battery charge/state | `GetSystemPowerStatus` | No time to full while charging |
+| Battery condition | None | Unsupported with a battery, absent without one |
+| Component Power Draw | Collected only when battery charge is `Absent`, on one persistent background thread so `collect` never blocks. CPU package power from PDH `\Energy Meter(*)\Power` (`PdhAddEnglishCounterW`), summing only `RAPL_Package*_PKG` instances (never `_Total` or per-core counters), with first-sample and post-wake re-baselining (`TemporarilyUnavailable`). GPU power from `nvml.dll` loaded strictly from System32 (`LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_SYSTEM32`), summing all NVIDIA GPUs (`Absent` when no NVML/GPU) | Covers only the named CPU package and/or NVIDIA GPU sources, never whole-system or wall power; omitted on laptops so discrete GPUs are never woken |
+| Agent Activity | `CreateToolhelp32Snapshot`, the token's user, `QueryFullProcessImageNameW` | Its own [allowlist](agent-integrations.md#windows) |
+
+Sample ages use `QueryInterruptTime`, which keeps counting while the computer sleeps.
 
 ## V2 Apple Activity Diagnostics
 
@@ -50,4 +74,7 @@ The daemon supplies Host Station Identity and link state without Location permis
 - [64-bit interface data](https://developer.apple.com/documentation/kernel/if_data64)
 - [IOPowerSources](https://developer.apple.com/documentation/iokit/iopowersources_h)
 - [Metal GPU counter scope](https://developer.apple.com/documentation/metal/gpu-counters-and-counter-sample-buffers)
+- [GetIfTable2](https://learn.microsoft.com/windows/win32/api/netioapi/nf-netioapi-getiftable2)
+- [MEMORYSTATUSEX](https://learn.microsoft.com/windows/win32/api/sysinfoapi/ns-sysinfoapi-memorystatusex)
+- [SYSTEM_POWER_STATUS](https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-system_power_status)
 - [Launch Agent model](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)

@@ -13,8 +13,9 @@ using firmware::domain::AgentActivity;
 
 constexpr int32_t kContentWidth = 308;  // the 312 px Overview row less 2 px padding each side
 constexpr int32_t kSlotCount = static_cast<int32_t>(cyd::protocol::kAgentSlots);
-constexpr uint32_t kBeatMs = 300;  // half a dance step / cursor blink
-constexpr uint32_t kRockMs = 420;  // the Grok mark's swing to one side
+constexpr uint32_t kBeatMs = 300;      // half a dance step / cursor blink
+constexpr uint32_t kSpinStepMs = 180;  // one step of Gemini's 4-frame spinning pulse (720 ms cycle)
+constexpr uint32_t kRockMs = 420;      // the Grok mark's swing to one side
 constexpr int32_t kRockTenthsOfDegree = 150;
 constexpr uint32_t kDimAnimationMs = 300;
 
@@ -31,12 +32,13 @@ void SetOpacity(void* object, int32_t value) {
   lv_obj_set_style_opa(static_cast<lv_obj_t*>(object), static_cast<lv_opa_t>(value), 0);
 }
 
-// Two-frame animation: the first half of each beat shows the mascot, the
-// second its busy frame. The slot is the image's user data.
+// Frame-by-frame animation: cycles through the slot's pre-rendered flash
+// frames. The slot is the image's user data.
 void SetFrame(void* object, int32_t value) {
   auto* image = static_cast<lv_obj_t*>(object);
   const auto slot = static_cast<size_t>(reinterpret_cast<uintptr_t>(lv_obj_get_user_data(image)));
-  const void* frame = value < 50 ? &mascots::Image(slot) : &mascots::BusyFrame(slot);
+  const size_t index = value > 0 ? static_cast<size_t>(value) : 0;
+  const void* frame = &mascots::Frame(slot, index);
   if (lv_image_get_src(image) != frame) lv_image_set_src(image, frame);
 }
 
@@ -54,6 +56,20 @@ void Loop(lv_obj_t* object, lv_anim_exec_xcb_t exec, int32_t from, int32_t to, u
   lv_anim_set_playback_duration(&animation, ms);
   lv_anim_set_repeat_count(&animation, LV_ANIM_REPEAT_INFINITE);
   lv_anim_set_path_cb(&animation, lv_anim_path_ease_in_out);
+  lv_anim_start(&animation);
+}
+
+// One-way linear cycle through `frames` equally timed frames. At the cycle's
+// end `value` hits `frames`, which `mascots::Frame` wraps cleanly to frame 0.
+void Cycle(lv_obj_t* object, lv_anim_exec_xcb_t exec, int32_t frames, uint32_t duration_ms) {
+  lv_anim_t animation;
+  lv_anim_init(&animation);
+  lv_anim_set_var(&animation, object);
+  lv_anim_set_exec_cb(&animation, exec);
+  lv_anim_set_values(&animation, 0, frames);
+  lv_anim_set_duration(&animation, duration_ms);
+  lv_anim_set_repeat_count(&animation, LV_ANIM_REPEAT_INFINITE);
+  lv_anim_set_path_cb(&animation, lv_anim_path_linear);
   lv_anim_start(&animation);
 }
 
@@ -129,7 +145,9 @@ void AgentsBar::Set(size_t slot, State state) {
   if (slot == firmware::domain::kSlotGrok) {
     Loop(image, SetRock, -kRockTenthsOfDegree, kRockTenthsOfDegree, kRockMs);
   } else {
-    Loop(image, SetFrame, 0, 100, kBeatMs);
+    const size_t frames = mascots::FrameCount(slot);
+    const uint32_t step_ms = frames > 2 ? kSpinStepMs : kBeatMs;
+    Cycle(image, SetFrame, static_cast<int32_t>(frames), static_cast<uint32_t>(frames) * step_ms);
   }
 }
 

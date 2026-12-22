@@ -22,6 +22,25 @@ namespace proto = cyd::protocol;
 constexpr uint64_t kGB = 1000ULL * 1000 * 1000;
 constexpr uint64_t kGiB = 1ULL << 30;
 
+// A CPU's logical processors as runs of one kind, in its own order, with a
+// repeating mix of idle, light and busy loads.
+struct Run {
+  uint8_t count;
+  proto::CoreKind kind;
+};
+proto::CoresSnapshot Cores(std::initializer_list<Run> runs) {
+  constexpr uint8_t kLoads[] = {52, 20, 77, 11, 59, 2, 30, 39, 14, 96, 28, 8, 34, 0, 27, 19, 71};
+  proto::CoresSnapshot cores;
+  cores.availability = proto::Availability::kAvailable;
+  for (const Run& run : runs) {
+    for (uint8_t i = 0; i < run.count; ++i, ++cores.count) {
+      cores.load[cores.count] = kLoads[cores.count % std::size(kLoads)];
+      cores.kind[cores.count] = run.kind;
+    }
+  }
+  return cores;
+}
+
 // Every metric group live, as a busy laptop on WiFi would report it.
 proto::SnapshotGroups LiveGroups(std::array<proto::AgentState, proto::kAgentSlots> agents) {
   proto::SnapshotGroups groups;
@@ -51,15 +70,15 @@ proto::SnapshotGroups LiveGroups(std::array<proto::AgentState, proto::kAgentSlot
   network.channel = 6;
   network.ssid = {'H', 'o', 'm', 'e', 'N', 'e', 't'};
   groups.network = network;
+  groups.cores = Cores({{16, proto::CoreKind::kPerformance}});
   return groups;
 }
 
 class Preview {
  public:
-  explicit Preview(lv_obj_t* screen)
+  explicit Preview(lv_obj_t* screen, firmware::ui::system::LinkActions link_actions = {})
       : feed_(clock_, 1),
-        ui_(
-            screen, [](bool) {}, [](const domain::DisplaySettings&) {}, {},
+        ui_(screen, std::move(link_actions), [](const domain::DisplaySettings&) {}, {},
             {.read_radios =
                  [this](bool& wifi, bool& ble) {
                    wifi = wifi_on;
@@ -231,30 +250,110 @@ int RunPreview(const std::string& dir) {
     save("6b-radio-settings");
   }
   {
-    Preview preview(screen);
+    const auto make_id = [](uint8_t tag) {
+      domain::Identity id{};
+      id.fill(tag);
+      return id;
+    };
+    const std::vector<domain::ComputerRow> three = {
+        {make_id(0x11), "Studio-Mac", true},
+        {make_id(0x22), "Workstation-PC", false},
+        {make_id(0x33), "MacBook-Air (3333)", false},
+    };
+    const std::vector<domain::ComputerRow> five = {
+        {make_id(0x11), "Studio-Mac", true},          {make_id(0x22), "Workstation-PC", false},
+        {make_id(0x33), "MacBook-Air (3333)", false}, {make_id(0x44), "Lab-Desktop", false},
+        {make_id(0x55), "Computer 55555555", false},
+    };
+    const std::vector<domain::LinkDetail> details = {
+        {"Supported", "1.0"}, {"Host", "1.0"}, {"Negotiated", "1.0"}};
+
+    // 7-host-link: version rows + tappable Computers row ("3 of 5").
+    Preview preview(screen, {.forget = [](const domain::Identity&) { return false; }});
     preview.Push(2000, 1);
     domain::LinkView link;
-    link.details = {
-        {"Supported", "1.0"}, {"Host", "1.0"}, {"Negotiated", "1.0"}, {"Pairing", "Paired"}};
+    link.details = details;
+    link.computers = three;
     preview.Render(2000, Coverage(RadioState::kObserving, RadioState::kObserving, Radio::kWifi, 6),
                    "10:42 PM", {}, link);
-    // The sheet is opened by a finger, long after the cards' fade-in
-    // animations have finished.
     for (int i = 0; i < 10; ++i) {
       lv_tick_inc(100);
       lv_timer_handler();
     }
-    // A tap on the connection text opens it, as on the board.
     lv_obj_send_event(preview.ui().system().connection_label(), LV_EVENT_CLICKED, nullptr);
     save("7-host-link");
+
+    // 7b-computers: 5 paired computers, first connected.
+    link.computers = five;
+    preview.Render(2000, Coverage(RadioState::kObserving, RadioState::kObserving, Radio::kWifi, 6),
+                   "10:42 PM", {}, link);
+    lv_obj_send_event(preview.ui().computers_entry_row(), LV_EVENT_CLICKED, nullptr);
+    save("7b-computers");
+
+    // 7d-remove-computer: tap a row -> Removing confirmation sheet.
+    lv_obj_send_event(preview.ui().sheet_row(1), LV_EVENT_CLICKED, nullptr);
+    save("7d-remove-computer");
+
+    // 7e-remove-failed: Remove fails -> "Could not be saved".
+    lv_obj_send_event(preview.ui().sheet_remove_button(), LV_EVENT_CLICKED, nullptr);
+    save("7e-remove-failed");
+
+    // 7c-computers-empty: empty Computers list.
+    lv_obj_send_event(preview.ui().sheet_cancel_button(), LV_EVENT_CLICKED, nullptr);
+    lv_timer_handler();
+    link.computers.clear();
+    preview.Render(2000, Coverage(RadioState::kObserving, RadioState::kObserving, Radio::kWifi, 6),
+                   "10:42 PM", {}, link);
+    save("7c-computers-empty");
+
+    // 7f-computers-longest: 24x'W' and 24x'W' + " (a1b2)", connected and unconnected.
+    const std::string wide24(24, 'W');
+    link.computers = {
+        {make_id(0xa1), wide24 + " (a1b2)", true},
+        {make_id(0xb2), wide24 + " (a1b2)", false},
+        {make_id(0xc3), wide24, false},
+        {make_id(0xd4), "Short", false},
+        {make_id(0xe5), "Computer e5e5e5e5", false},
+    };
+    preview.Render(2000, Coverage(RadioState::kObserving, RadioState::kObserving, Radio::kWifi, 6),
+                   "10:42 PM", {}, link);
+    save("7f-computers-longest");
   }
   {
+    const auto make_id = [](uint8_t tag) {
+      domain::Identity id{};
+      id.fill(tag);
+      return id;
+    };
+    const std::vector<domain::ComputerRow> five = {
+        {make_id(0x11), "Studio-Mac", false},         {make_id(0x22), "Workstation-PC", false},
+        {make_id(0x33), "MacBook-Air (3333)", false}, {make_id(0x44), "Lab-Desktop", false},
+        {make_id(0x55), "Computer 55555555", false},
+    };
+
     Preview preview(screen);
     domain::LinkView link;
-    link.prompt_visible = true;
-    link.code = "317734";
+    link.prompt = domain::PairingPrompt{1, "Studio-Mac", "317734", false};
     preview.Render(1000, Coverage(RadioState::kNoData, RadioState::kNoData, {}, 0), {}, {}, link);
     save("8-pairing-prompt");
+
+    link.computers = five;
+    link.prompt = domain::PairingPrompt{2, "New-Laptop", "654321", true};
+    preview.Render(1000, Coverage(RadioState::kNoData, RadioState::kNoData, {}, 0), {}, {}, link);
+    save("8b-pairing-full");
+
+    lv_obj_send_event(preview.ui().prompt_primary_button(), LV_EVENT_CLICKED, nullptr);
+    save("8c-pairing-choose");
+
+    lv_obj_send_event(preview.ui().prompt_row(4), LV_EVENT_CLICKED, nullptr);
+    save("8d-pairing-confirm");
+
+    // Longest names in Confirming: 24x'W' + " (a1b2)".
+    const std::string wide24(24, 'W');
+    link.computers[4].label = wide24 + " (a1b2)";
+    link.prompt->label = wide24 + " (c3d4)";
+    preview.Render(1000, Coverage(RadioState::kNoData, RadioState::kNoData, {}, 0), {}, {}, link);
+    save("8e-pairing-confirm-longest");
   }
   {
     // Nothing running: five silhouettes, no words.
@@ -308,6 +407,82 @@ int RunPreview(const std::string& dir) {
     std::printf("LVGL pool, all five busy: %u of %u bytes used, peak %u\n",
                 static_cast<unsigned>(memory.total_size - memory.free_size),
                 static_cast<unsigned>(memory.total_size), static_cast<unsigned>(memory.max_used));
+  }
+  {
+    // Gemini busy: step through its four 180 ms frames (720 ms cycle) on the
+    // live Overview so each frame can be inspected in context beside the other
+    // mascots.
+    Preview preview(screen);
+    preview.Push(
+        2000, 1,
+        {proto::AgentState::kRunning, proto::AgentState::kRunning, proto::AgentState::kRunning,
+         proto::AgentState::kBusy, proto::AgentState::kRunning});
+    preview.Render(2000, Coverage(RadioState::kObserving, RadioState::kObserving, Radio::kWifi, 6),
+                   "10:42 PM");
+    const auto advance_and_save = [&](const char* name, uint32_t ms) {
+      constexpr uint32_t kTickMs = 20;
+      for (uint32_t elapsed = 0; elapsed < ms; elapsed += kTickMs) {
+        lv_tick_inc(kTickMs);
+        lv_timer_handler();
+      }
+      const std::string path = dir + "/" + name + ".bmp";
+      lv_mem_monitor_t memory;
+      lv_mem_monitor(&memory);
+      if (SaveScreenshot(path, 3)) {
+        std::printf("wrote %s (LVGL pool %u used, peak %u)\n", path.c_str(),
+                    static_cast<unsigned>(memory.total_size - memory.free_size),
+                    static_cast<unsigned>(memory.max_used));
+      } else {
+        std::fprintf(stderr, "preview: could not write %s\n", path.c_str());
+        ++failures;
+      }
+    };
+    // Let the Overview settle for one full 720 ms cycle plus 40 ms so frame 0
+    // is sampled cleanly, then step 180 ms to each remaining frame.
+    advance_and_save("13-gemini-busy-f0", 760);
+    advance_and_save("13-gemini-busy-f1", 180);
+    advance_and_save("13-gemini-busy-f2", 180);
+    advance_and_save("13-gemini-busy-f3", 180);
+  }
+  {
+    // Batteryless desktop showing live CPU package + GPU power draw (W11).
+    Preview preview(screen);
+    auto groups = LiveGroups({});
+    proto::BatterySnapshot power;
+    power.charge_availability = proto::Availability::kAbsent;
+    power.condition_availability = proto::Availability::kAbsent;
+    power.power = proto::BatteryPowerSnapshot{proto::Availability::kAvailable, 25'313,
+                                              proto::Availability::kAvailable, 34'560, 100};
+    groups.battery = power;
+    preview.PushGroups(2000, 1, groups);
+    preview.Render(2000, Coverage(RadioState::kObserving, RadioState::kObserving, Radio::kWifi, 6),
+                   "10:42 PM");
+    save("14-power-draw");
+  }
+  {
+    // The CPU core bars of several processors, in their own order.
+    using enum proto::CoreKind;
+    const std::pair<const char*, proto::CoresSnapshot> cpus[] = {
+        {"15a-cores-core-i9-14900k", Cores({{16, kPerformance}, {16, kEfficient}})},
+        {"15b-cores-core-ultra-155u",
+         Cores({{2, kPerformance}, {8, kEfficient}, {2, kPerformance}, {2, kLowPower}})},
+        {"15c-cores-ryzen-hx-370", Cores({{8, kPerformance}, {16, kEfficient}})},
+        {"15d-cores-apple-m3-pro", Cores({{6, kEfficient}, {6, kPerformance}})},
+        {"15e-cores-apple-m5-max", Cores({{12, kPerformance}, {6, kSuper}})},
+        {"15g-cores-ryzen-9800x3d", Cores({{16, kVCache}})},
+        {"15h-cores-ryzen-9950x3d", Cores({{16, kVCache}, {16, kPerformance}})},
+        {"15f-cores-64-threads", Cores({{64, kPerformance}})},
+    };
+    for (const auto& [name, cores] : cpus) {
+      Preview preview(screen);
+      auto groups = LiveGroups({});
+      groups.cores = cores;
+      preview.PushGroups(2000, 1, groups);
+      preview.Render(2000,
+                     Coverage(RadioState::kObserving, RadioState::kObserving, Radio::kWifi, 6),
+                     "10:42 PM");
+      save(name);
+    }
   }
   return failures == 0 ? 0 : 1;
 }

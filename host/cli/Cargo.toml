@@ -13,5 +13,5 @@ path = "src/main.rs"
 [dependencies]
 hostcore = { path = "../hostcore" }
 metrics = { path = "../metrics" }
-platform-macos = { path = "../platform-macos" }
+platform = { path = "../platform" }
 protocol = { path = "../protocol" }

@@ -15,6 +15,7 @@ namespace cyd::protocol {
 // fields are optional extensions; the Host always sends a complete snapshot.
 constexpr std::size_t kMaxFrameBytes = 2048;
 constexpr std::size_t kSessionIdBytes = 16;
+constexpr std::size_t kMaxHostNameBytes = 24; // Pair key 3
 
 enum class Error {
   kNone,
@@ -94,6 +95,13 @@ enum class BatteryCondition : uint8_t {
   kServiceRecommended,
   kPoor // poor or replace
 };
+struct BatteryPowerSnapshot {
+  Availability cpu_availability = Availability::kTemporarilyUnavailable;
+  uint32_t cpu_mw = 0;
+  Availability gpu_availability = Availability::kTemporarilyUnavailable;
+  uint32_t gpu_mw = 0;
+  uint32_t source_age_ms = 0;
+};
 struct BatterySnapshot {
   Availability charge_availability = Availability::kTemporarilyUnavailable;
   uint16_t charge_per_mille = 0;
@@ -105,12 +113,16 @@ struct BatterySnapshot {
   BatteryCondition condition = BatteryCondition::kUnknown;
   uint16_t cycle_count = kBatteryUnknownU16;
   uint32_t condition_age_ms = 0;
+  // Optional CPU package and GPU power draw (keys 10-14), sent when a host
+  // has no battery. All five keys or none; a value is 0 when its availability
+  // is not kAvailable.
+  std::optional<BatteryPowerSnapshot> power;
 };
 // Agents (TB07): exact same-user process presence for the five supported
 // agents, in fixed slot order [codex, claude, grok, gemini, opencode]; gemini
-// and opencode were appended, the first three keep their slots. Busy and idle need an
-// adapter that MVP Hosts do not have. Not kAvailable means every state is
-// kNotRunning and the device shows `--`, never "not running". No freshness
+// and opencode were appended, the first three keep their slots. Busy and idle
+// need an adapter that MVP Hosts do not have. Not kAvailable means every state
+// is kNotRunning and the device shows `--`, never "not running". No freshness
 // field.
 constexpr std::size_t kAgentSlots = 5;
 enum class AgentState : uint8_t {
@@ -176,6 +188,25 @@ struct NetworkSnapshot {
   // back to route_kind). The rates are these links' totals.
   std::optional<std::vector<RouteKind>> links;
 };
+// CPU cores (W12): the load and kind of each logical processor (thread), in
+// the operating system's own order. Not kAvailable means no processors; the
+// device then draws no bars, never zeros. No freshness field.
+constexpr std::size_t kMaxProcessors = 64; // 32 cores with two threads each
+enum class CoreKind : uint8_t {
+  kPerformance, // an ordinary or fast core; every core of a uniform CPU
+  kEfficient,   // slower and smaller
+  kLowPower,    // the slowest, for background work
+  kSuper,       // Apple's fastest, above its Performance cores
+  kVCache       // a Performance core with stacked cache (AMD 3D V-Cache)
+};
+constexpr std::size_t kCoreKinds = 5;
+struct CoresSnapshot {
+  Availability availability = Availability::kTemporarilyUnavailable;
+  uint32_t source_age_ms = 0;
+  uint8_t count = 0;                          // processors in use below
+  std::array<uint8_t, kMaxProcessors> load{}; // percent, 0-100
+  std::array<CoreKind, kMaxProcessors> kind{};
+};
 struct HelloBody {
   uint8_t supported_major = 1;
   uint8_t supported_minor = 0;
@@ -188,6 +219,9 @@ struct PairBody {
   std::array<uint8_t, kSessionIdBytes> sender_identity{};
   std::array<uint8_t, kSessionIdBytes> intended_peer_identity{};
   uint32_t matching_code = 0;
+  // The Host's name for people to read (printable ASCII, never identity).
+  // Empty when the sender gives none, which leaves key 3 out.
+  std::string name;
 };
 struct CommandBody {
   uint32_t command_identity = 0;
@@ -220,6 +254,7 @@ struct SnapshotGroups {
   std::optional<BatterySnapshot> battery;
   std::optional<AgentsSnapshot> agents;
   std::optional<NetworkSnapshot> network;
+  std::optional<CoresSnapshot> cores;
 };
 struct Decoded {
   Envelope envelope;

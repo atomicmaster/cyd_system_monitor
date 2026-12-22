@@ -12,7 +12,8 @@ This notice will be expanded with exact dependency names, versions, copyright ho
 
 ## M0 toolchain pins
 
-- **Rust 1.97.1** (pinned in [`rust-toolchain.toml`](rust-toolchain.toml)), Apache-2.0/MIT dual-licensed. `host/` and `protocol/generated/rust` have no external crate dependencies yet; concrete collectors and codecs will add crates with their own notices as they land.
+- **Rust 1.97.1** (pinned in [`rust-toolchain.toml`](rust-toolchain.toml)), Apache-2.0/MIT dual-licensed. `protocol/generated/rust` and macOS builds of `host/` have no external crate dependencies.
+- **`windows-sys` 0.101.0** and its dependency **`windows-link` 0.101.0** (Microsoft, `MIT OR Apache-2.0`, <https://github.com/microsoft/windows-rs>), used by `host/platform-windows` in Windows builds only ([ADR 0029](docs/adr/0029-support-windows-behind-one-platform-crate.md)).
 - **ESP-IDF v5.3** (target pin for `firmware/`; see [docs/development.md](docs/development.md)). Its bundled libraries and their licenses are covered above and in the release-time dependency inventory this file defers to.
 - **LVGL v9.2.2** (MIT licensed), pinned by F05 alongside the first `firmware/ui/` screens. ESP32 image: the `lvgl/lvgl` managed component from the ESP Component Registry, pinned via `firmware/platform/esp32/idf_component.yml`. Desktop simulator: CMake `FetchContent` from `https://github.com/lvgl/lvgl.git` at tag `v9.2.2`, built headless as a static library with the software renderer only (no SDL, no windowing/X11 dependency). Both sides use a minimal `lv_conf.h` enabling only basic widgets (label, button, button matrix) needed by the diagnostic and calibration screens.
 - **`espressif/esp_lcd_ili9341`** managed component (ESP Component Registry), Apache-2.0 licensed, pinned via the same `idf_component.yml`, used by `firmware/platform/esp32/display/` to drive the ILI9341V panel controller.

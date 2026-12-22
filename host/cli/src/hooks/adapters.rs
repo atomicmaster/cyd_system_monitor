@@ -6,10 +6,13 @@
 //! system; `files.rs` reads and writes, `mod.rs` ties the two together.
 //!
 //! A hook is "ours" when its command contains `agent-event <slug> ` (the
-//! agent's slug followed by a space). That is how status, re-pointing and
-//! removal find our entries among an agent's other hooks, which are never
-//! touched. Adding an agent is one entry in [`ADAPTERS`] plus a config
-//! fixture in `fixtures/hooks/`.
+//! agent's slug followed by a space), or it runs a `cyd-host` with exactly our
+//! three `args`. That is how status, re-pointing and removal find our entries
+//! among an agent's other hooks, which are never touched. Adding an agent is
+//! one entry in [`ADAPTERS`] plus a config fixture in `fixtures/hooks/`.
+//!
+//! The binary's path says which system's commands to write: macOS has one
+//! form, Windows one per agent ([`Launch`]).
 
 use metrics::agents::{Agent, HookActivity};
 
@@ -56,9 +59,24 @@ pub enum Format {
     Plugin,
 }
 
+/// How an agent starts a hook on Windows, where each uses its own way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Launch {
+    /// `command` is the program and `args` its arguments, with no shell.
+    Exec,
+    /// One string, run by PowerShell or by `cmd.exe`: Codex uses the session's
+    /// shell.
+    PowerShellOrCmd,
+    /// One string, run by `cmd.exe` as written.
+    Cmd,
+    /// Our plugin starts the program itself.
+    Plugin,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Adapter {
     pub agent: Agent,
+    pub windows: Launch,
     /// Home-relative; the agent counts as installed when this directory exists.
     pub config_dir: &'static str,
     /// Home-relative config file.
@@ -101,12 +119,14 @@ use HookActivity::{Busy, Idle};
 pub const ADAPTERS: &[Adapter] = &[
     Adapter {
         agent: Agent::Codex,
+        windows: Launch::PowerShellOrCmd,
         config_dir: ".codex",
         file: ".codex/hooks.json",
         format: Format::Json {
             key: "hooks",
             scope: Scope::Shared,
-            timeout: Some(5),
+            // Codex caps `SessionEnd` and `Interrupt` at 3 s and warns above it.
+            timeout: Some(3),
         },
         events: &[
             group("UserPromptSubmit", Busy, None),
@@ -120,6 +140,7 @@ pub const ADAPTERS: &[Adapter] = &[
     },
     Adapter {
         agent: Agent::Claude,
+        windows: Launch::Exec,
         config_dir: ".claude",
         file: ".claude/settings.json",
         format: Format::Json {
@@ -138,6 +159,7 @@ pub const ADAPTERS: &[Adapter] = &[
     },
     Adapter {
         agent: Agent::Grok,
+        windows: Launch::Exec,
         config_dir: ".grok",
         file: ".grok/hooks/cyd-system-monitor.json",
         format: Format::Json {
@@ -159,6 +181,7 @@ pub const ADAPTERS: &[Adapter] = &[
     },
     Adapter {
         agent: Agent::Gemini,
+        windows: Launch::Cmd,
         config_dir: ".gemini",
         file: ".gemini/config/hooks.json",
         format: Format::Json {
@@ -175,6 +198,7 @@ pub const ADAPTERS: &[Adapter] = &[
     },
     Adapter {
         agent: Agent::OpenCode,
+        windows: Launch::Plugin,
         config_dir: ".config/opencode",
         file: ".config/opencode/plugins/cyd-system-monitor.js",
         format: Format::Plugin,
@@ -203,6 +227,108 @@ pub fn command_line(binary: &str, slug: &str, activity: HookActivity) -> String 
     )
 }
 
+/// Whether `binary` is a Windows path (`C:\...`); a macOS one starts with `/`.
+pub fn is_windows_path(binary: &str) -> bool {
+    matches!(binary.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic())
+}
+
+/// `cmd.exe` by its full path: by name, `cmd.exe` itself would look in the
+/// agent's working directory first, where a project could plant one.
+fn cmd_program() -> String {
+    const USUAL: &str = r"C:\Windows";
+    let root = std::env::var("SystemRoot")
+        .ok()
+        .filter(|root| is_windows_path(root) && root.chars().all(is_plain))
+        // The usual one is written one way, whatever the variable's case.
+        .filter(|root| !root.eq_ignore_ascii_case(USUAL));
+    format!(r"{}\System32\cmd.exe", root.as_deref().unwrap_or(USUAL))
+}
+
+/// A character PowerShell and `cmd.exe` both read as part of a bare word.
+fn is_plain(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '\\' | '/' | ':' | '.' | '_' | '-' | '~')
+}
+
+/// The command for the agents that run a string through a shell. A plain path
+/// is a bare word everywhere. Any other needs quotes, which PowerShell reads as
+/// a string rather than a program, so `cmd.exe` is named to run it; `call`
+/// keeps `cmd.exe` from stripping the quotes. A path that a shell would still
+/// change is refused rather than written broken.
+fn shell_command(launch: Launch, binary: &str, tail: &str) -> Result<String, String> {
+    if binary.chars().all(is_plain) {
+        return Ok(format!("{binary} {tail}"));
+    }
+    let expands = |c: char| {
+        matches!(c, '"' | '%' | '^')
+            || launch == Launch::PowerShellOrCmd
+                && matches!(c, '$' | '`' | '\u{201c}' | '\u{201d}' | '\u{201e}')
+    };
+    // PowerShell drops the quotes around an argument without white space, and
+    // `cmd.exe` then reads these as its own.
+    let unquoted = launch == Launch::PowerShellOrCmd
+        && !binary.contains(char::is_whitespace)
+        && binary.contains(['&', '|', '<', '>', '(', ')', '=', ',', ';']);
+    if binary.contains(expands) || unquoted {
+        return Err(format!(
+            "the agent's shell would not read the path {binary} as written; \
+             put cyd-host.exe in another folder or pass --cyd-host"
+        ));
+    }
+    Ok(match launch {
+        Launch::PowerShellOrCmd => {
+            format!("{} /d /c call \"{binary}\" {tail}", cmd_program())
+        }
+        _ => format!("call \"{binary}\" {tail}"),
+    })
+}
+
+/// What a handler of ours holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invocation {
+    pub command: String,
+    /// Only for an exec form.
+    pub args: Option<[String; 3]>,
+}
+
+/// The handler that runs `binary` for one event of this agent.
+pub fn invocation(
+    adapter: &Adapter,
+    binary: &str,
+    activity: HookActivity,
+) -> Result<Invocation, String> {
+    let (slug, word) = (adapter.slug(), activity_word(activity));
+    let command = if !is_windows_path(binary) {
+        command_line(binary, slug, activity)
+    } else if adapter.windows == Launch::Exec {
+        return Ok(Invocation {
+            command: binary.to_string(),
+            args: Some(["agent-event", slug, word].map(String::from)),
+        });
+    } else {
+        shell_command(
+            adapter.windows,
+            binary,
+            &format!("agent-event {slug} {word}"),
+        )?
+    };
+    Ok(Invocation {
+        command,
+        args: None,
+    })
+}
+
+/// A Windows path or command without the differences that do not matter: case,
+/// the kind of slash, and whether `.exe` is written.
+fn respelled(text: &str) -> String {
+    let lower = text.to_lowercase().replace('/', "\\") + " ";
+    lower
+        .replace(".exe\"", "\"")
+        .replace(".exe'", "'")
+        .replace(".exe ", " ")
+        .trim_end()
+        .to_string()
+}
+
 fn marker(slug: &str) -> String {
     format!("agent-event {slug} ")
 }
@@ -211,21 +337,57 @@ pub fn is_ours(command: &str, slug: &str) -> bool {
     command.contains(&marker(slug))
 }
 
+/// The activity an exec form of ours reports. Someone else's program may take
+/// the same words, so the program and every argument count.
+fn exec_activity(handler: &Json, slug: &str) -> Option<HookActivity> {
+    let program = handler_command(handler)?.rsplit(['/', '\\']).next()?;
+    let [event, agent, activity] = handler.get("args")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let ours = matches!(respelled(program).as_str(), "cyd-host")
+        && event.as_str() == Some("agent-event")
+        && agent.as_str() == Some(slug);
+    activity_of(activity.as_str()?).filter(|_| ours)
+}
+
+fn handler_is_ours(handler: &Json, slug: &str) -> bool {
+    handler_command(handler).is_some_and(|c| is_ours(c, slug))
+        || exec_activity(handler, slug).is_some()
+}
+
 /// The binary path and reported activity in one of our commands.
 fn parse_command(command: &str, slug: &str) -> Option<(String, Option<HookActivity>)> {
     let marker = marker(slug);
-    let at = command.find(&marker)?;
-    let head = command[..at].trim();
-    let path = match head.strip_prefix('\'').and_then(|h| h.strip_suffix('\'')) {
-        Some(quoted) => quoted.replace("'\\''", "'"),
-        None => head.to_string(),
+    // The last one: the path before it may hold the same words.
+    let at = command.rfind(&marker)?;
+    let mut head = command[..at].trim();
+    // What the Windows forms put before a quoted path: `call`, alone or handed
+    // to `cmd.exe`. The same letters inside a path are part of it.
+    if let Some(at) = head.find("call \"") {
+        let before = head[..at].trim_end();
+        if before.is_empty() || before.to_lowercase().ends_with(" /c") {
+            head = &head[at + "call ".len()..];
+        }
+    }
+    head = head.strip_prefix("& ").unwrap_or(head);
+    let path = if let Some(quoted) = head.strip_prefix('\'').and_then(|h| h.strip_suffix('\'')) {
+        quoted.replace("'\\''", "'")
+    } else {
+        head.strip_prefix('"')
+            .and_then(|h| h.strip_suffix('"'))
+            .unwrap_or(head)
+            .to_string()
     };
-    let activity = match command[at + marker.len()..].split_whitespace().next() {
-        Some("busy") => Some(HookActivity::Busy),
-        Some("idle") => Some(HookActivity::Idle),
+    let word = command[at + marker.len()..].split_whitespace().next();
+    Some((path, word.and_then(activity_of)))
+}
+
+fn activity_of(word: &str) -> Option<HookActivity> {
+    match word {
+        "busy" => Some(HookActivity::Busy),
+        "idle" => Some(HookActivity::Idle),
         _ => None,
-    };
-    Some((path, activity))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -307,16 +469,26 @@ fn event_list<'a>(container: Option<&'a Json>, event: &str) -> Result<&'a [Json]
 }
 
 fn judge(
-    command: &str,
-    slug: &str,
+    adapter: &Adapter,
+    handler: &Json,
     want: HookActivity,
     binary: &str,
     exists: &dyn Fn(&str) -> bool,
 ) -> EventState {
-    let Some((path, activity)) = parse_command(command, slug) else {
+    let command = handler_command(handler).unwrap_or_default();
+    let windows = is_windows_path(binary);
+    let parsed = match exec_activity(handler, adapter.slug()) {
+        Some(activity) => Some((command.to_string(), Some(activity))),
+        None => parse_command(command, adapter.slug()),
+    };
+    let Some((path, activity)) = parsed else {
         return EventState::Outdated("unrecognised command".to_string());
     };
-    if path != binary {
+    let same = match windows {
+        true => respelled(&path) == respelled(binary),
+        false => path == binary,
+    };
+    if !same {
         return EventState::Outdated(format!("pointing at {path}"));
     }
     if activity != Some(want) {
@@ -325,8 +497,27 @@ fn judge(
             activity_word(want)
         ));
     }
-    if !exists(&path) {
-        return EventState::Outdated(format!("binary {path} does not exist"));
+    // On Windows an agent may not be able to run another agent's form, or an
+    // older one, even with the right path in it.
+    if windows {
+        let fits = invocation(adapter, binary, want).is_ok_and(|expected| {
+            let args = handler.get("args").and_then(Json::as_array);
+            respelled(command) == respelled(&expected.command)
+                && match (args, &expected.args) {
+                    (None, None) => true,
+                    (Some(have), Some(args)) => have
+                        .iter()
+                        .map(Json::as_str)
+                        .eq(args.iter().map(|a| Some(&**a))),
+                    _ => false,
+                }
+        });
+        if !fits {
+            return EventState::Outdated("a command this agent cannot run as written".to_string());
+        }
+    }
+    if !exists(binary) {
+        return EventState::Outdated(format!("binary {binary} does not exist"));
     }
     EventState::Ok
 }
@@ -348,11 +539,10 @@ pub fn inspect_json(
         let mut seen_ok = false;
         let mut bad = None;
         for_each_handler(list, &mut |handler| {
-            let command = handler_command(handler).unwrap_or_default();
-            if !is_ours(command, adapter.slug()) {
+            if !handler_is_ours(handler, adapter.slug()) {
                 return;
             }
-            match judge(command, adapter.slug(), spec.activity, binary, exists) {
+            match judge(adapter, handler, spec.activity, binary, exists) {
                 EventState::Outdated(why) => bad = bad.take().or(Some(why)),
                 _ => seen_ok = true,
             }
@@ -423,9 +613,26 @@ fn js_escape(text: &str) -> String {
     out
 }
 
-/// The OpenCode plugin with the binary path filled in.
+/// The options the plugin starts the program with.
+const PLUGIN_SPAWN: &str = "stdio: \"ignore\", timeout: 2000";
+
+/// The OpenCode plugin with the binary path filled in. On Windows OpenCode's
+/// server has no console, so the program's window has to be hidden.
 pub fn plugin_source(binary: &str) -> String {
-    PLUGIN_TEMPLATE.replace(PLUGIN_PLACEHOLDER, &js_escape(binary))
+    let source = PLUGIN_TEMPLATE.replace(PLUGIN_PLACEHOLDER, &js_escape(binary));
+    match is_windows_path(binary) {
+        true => source.replace(PLUGIN_SPAWN, &format!("{PLUGIN_SPAWN}, windowsHide: true")),
+        false => source,
+    }
+}
+
+/// Whether `text` is our plugin for `binary`, however its path is spelled.
+fn plugin_is_current(text: &str, binary: &str) -> bool {
+    text == plugin_source(binary)
+        || is_windows_path(binary)
+            && plugin_path(text).is_some_and(|path| {
+                respelled(&path) == respelled(binary) && text == plugin_source(&path)
+            })
 }
 
 fn plugin_is_ours(text: &str) -> bool {
@@ -464,7 +671,7 @@ pub fn classify(
         return HookState::NotInstalled;
     };
     if let Format::Plugin = adapter.format {
-        if text == plugin_source(binary) {
+        if plugin_is_current(text, binary) {
             return if exists(binary) {
                 HookState::Installed
             } else {
@@ -497,14 +704,23 @@ pub enum Edit {
     Delete,
 }
 
-fn new_entry(adapter: &Adapter, spec: &EventSpec, binary: &str, timeout: Option<u32>) -> Json {
-    let mut handler = Json::Obj(vec![
-        ("type".into(), Json::str("command")),
-        (
-            "command".into(),
-            Json::Str(command_line(binary, adapter.slug(), spec.activity)),
+/// Puts `want` in a handler, leaving its other fields.
+fn set_invocation(handler: &mut Json, want: &Invocation) {
+    handler.set("command", Json::Str(want.command.clone()));
+    match &want.args {
+        Some(args) => handler.set(
+            "args",
+            Json::Arr(args.iter().map(|a| Json::str(a)).collect()),
         ),
-    ]);
+        None => {
+            handler.remove("args");
+        }
+    }
+}
+
+fn new_entry(spec: &EventSpec, want: &Invocation, timeout: Option<u32>) -> Json {
+    let mut handler = Json::Obj(vec![("type".into(), Json::str("command"))]);
+    set_invocation(&mut handler, want);
     if let Some(seconds) = timeout {
         handler.set("timeout", Json::Num(seconds.to_string()));
     }
@@ -541,20 +757,19 @@ fn merge(adapter: &Adapter, root: &mut Json, binary: &str) -> Result<(), String>
         let Some(Json::Arr(list)) = events.get_mut(spec.event) else {
             return Err(format!("\"{}\" is not a list", spec.event));
         };
-        let want = command_line(binary, adapter.slug(), spec.activity);
+        let want = invocation(adapter, binary, spec.activity)?;
         let mut found = false;
         for_each_handler_mut(list, &mut |handler| {
-            let ours = handler_command(handler).is_some_and(|c| is_ours(c, adapter.slug()));
-            if ours {
+            if handler_is_ours(handler, adapter.slug()) {
                 found = true;
-                handler.set("command", Json::Str(want.clone()));
+                set_invocation(handler, &want);
                 if let (Some(seconds), None) = (timeout, handler.get("timeout")) {
                     handler.set("timeout", Json::Num(seconds.to_string()));
                 }
             }
         });
         if !found {
-            list.push(new_entry(adapter, spec, binary, timeout));
+            list.push(new_entry(spec, &want, timeout));
         }
     }
     Ok(())
@@ -582,7 +797,7 @@ fn whole_file_is_ours(adapter: &Adapter, root: &Json) -> Result<(), String> {
     let Json::Obj(events) = events else {
         return Err(NOT_OURS.to_string());
     };
-    let ours = |item: &Json| handler_command(item).is_some_and(|c| is_ours(c, adapter.slug()));
+    let ours = |item: &Json| handler_is_ours(item, adapter.slug());
     for (_, list) in events {
         let Json::Arr(list) = list else {
             return Err(NOT_OURS.to_string());
@@ -638,7 +853,7 @@ pub fn install(adapter: &Adapter, existing: Option<&str>, binary: &str) -> Resul
 /// events left empty by that are dropped by the caller.
 fn strip_ours(list: &mut Vec<Json>, slug: &str) -> bool {
     let mut removed = false;
-    let ours = |item: &Json| handler_command(item).is_some_and(|c| is_ours(c, slug));
+    let ours = |item: &Json| handler_is_ours(item, slug);
     list.retain_mut(|item| {
         if handler_command(item).is_some() {
             if ours(item) {
@@ -677,17 +892,20 @@ pub fn remove(adapter: &Adapter, existing: Option<&str>) -> Result<Edit, String>
     }
     container(&root, key)?;
     let mut removed = false;
-    if scope == Scope::OwnKey {
-        removed = root.remove(key);
-    } else if let Some(Json::Obj(fields)) = root.get_mut(key) {
+    if let Some(Json::Obj(fields)) = root.get_mut(key) {
         fields.retain_mut(|(_, value)| {
             let Json::Arr(list) = value else { return true };
             let touched = strip_ours(list, adapter.slug());
             removed |= touched;
             !(touched && list.is_empty())
         });
-        if removed && fields.is_empty() {
-            root.remove(key);
+        // The group under our own key goes with its settings, unless someone
+        // put a hook of theirs in it.
+        let theirs = fields
+            .iter()
+            .any(|(_, value)| matches!(value, Json::Arr(list) if !list.is_empty()));
+        if removed && fields.is_empty() || scope == Scope::OwnKey && !theirs {
+            removed = root.remove(key);
         }
     }
     if !removed {
@@ -1136,6 +1354,18 @@ mod tests {
             assert!(install(a, Some(foreign), BIN).is_err(), "install {foreign}");
             assert!(remove(a, Some(foreign)).is_err(), "remove {foreign}");
         }
+    }
+
+    #[test]
+    fn codex_timeout_stays_within_its_cap_for_interrupt_and_session_end() {
+        let codex = ADAPTERS.iter().find(|a| a.slug() == "codex").unwrap();
+        assert!(matches!(
+            codex.format,
+            Format::Json {
+                timeout: Some(1..=3),
+                ..
+            }
+        ));
     }
 
     #[test]

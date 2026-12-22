@@ -13,7 +13,7 @@ constexpr Identity kZeroIdentity{};
 }  // namespace
 
 HostLink::HostLink(const MonotonicClock& clock, PairingStore& store, uint32_t boot_identity)
-    : clock_(clock), store_(store), feed_(clock, boot_identity) {
+    : clock_(clock), store_(store), hosts_(store.LoadPairedHosts()), feed_(clock, boot_identity) {
   feed_.RequireExplicitSession();
   feed_.SetControlHandler([this](const protocol::FrameStream::Result& r) { OnResult(r); });
 }
@@ -22,7 +22,7 @@ void HostLink::Tick() {
   feed_.Tick();
   if (phase_ == LinkPhase::kAwaitingConfirmation &&
       clock_.NowMs() - pending_since_ms_ >= kPairingConfirmTimeoutMs) {
-    ConfirmPairing(false);
+    AnswerPairing(pending_.id, false);
   }
 }
 
@@ -70,7 +70,10 @@ void HostLink::OnHello(const protocol::Envelope& envelope) {
   diagnostics_.fault = LinkFault::kNone;
   diagnostics_.negotiated_minor = std::min(hello.supported_minor, diagnostics_.supported_minor);
   phase_ = LinkPhase::kNegotiated;
-  if (hello.utc_ms) feed_.ApplyHostUtc(*hello.utc_ms, envelope.local_offset_minutes);
+  hello_time_.reset();
+  if (hello.utc_ms) {
+    hello_time_ = HelloTime{*hello.utc_ms, envelope.local_offset_minutes, clock_.NowMs()};
+  }
 
   protocol::Envelope reply;
   reply.type = protocol::MessageType::kHelloReply;
@@ -94,37 +97,89 @@ void HostLink::OnPair(const protocol::Envelope& envelope) {
     return;
   }
   if (phase_ == LinkPhase::kAwaitingConfirmation && envelope.session == pending_session_ &&
-      pair.sender_identity == pending_host_ && pair.matching_code == pending_code_) {
+      pair.sender_identity == pending_.host.identity && pair.matching_code == pending_.code) {
     return;
   }
-  const auto paired_host = store_.PairedHost();
+  const bool known = std::any_of(hosts_.begin(), hosts_.end(), [&](const PairedHost& host) {
+    return host.identity == pair.sender_identity;
+  });
   const bool names_this_device = pair.intended_peer_identity == kZeroIdentity ||
                                  pair.intended_peer_identity == store_.DeviceIdentity();
-  if (paired_host && *paired_host == pair.sender_identity && names_this_device) {
+  if (known && names_this_device) {
+    // Only the order and the name can change here, so a failed save is harmless.
+    Remember({pair.sender_identity, pair.name});
     OpenSession(envelope.session, pair.sender_identity, pair.matching_code);
     return;
   }
-  if (paired_host || pair.intended_peer_identity != kZeroIdentity) {
+  // A Host that names a display expects to be known. One that names none asks to
+  // pair, which needs a touch and, with every place taken, a computer to remove.
+  if (pair.intended_peer_identity != kZeroIdentity) {
     diagnostics_.fault = LinkFault::kNotPairedWithHost;
     SendError(LinkErrorCode::kNotPairedWithYou);
     return;
   }
-  pending_host_ = pair.sender_identity;
+  CloseSession();
+  pending_ = {pending_.id + 1, {pair.sender_identity, pair.name}, pair.matching_code};
   pending_session_ = envelope.session;
-  pending_code_ = pair.matching_code;
   pending_since_ms_ = clock_.NowMs();
   phase_ = LinkPhase::kAwaitingConfirmation;
 }
 
-void HostLink::ConfirmPairing(bool accepted) {
-  if (phase_ != LinkPhase::kAwaitingConfirmation) return;
-  if (!accepted || !store_.SavePairedHost(pending_host_)) {
-    diagnostics_.fault = LinkFault::kDeclined;
+void HostLink::AnswerPairing(uint32_t request, bool accepted, std::optional<Identity> remove) {
+  if (pending() == nullptr || pending_.id != request) return;
+  if (!full()) {
+    remove.reset();
+  } else if (accepted &&
+             (!remove || std::none_of(hosts_.begin(), hosts_.end(), [&](const PairedHost& host) {
+               return host.identity == *remove;
+             }))) {
+    return;
+  }
+  if (!accepted || !Remember(pending_.host, remove)) {
+    diagnostics_.fault = accepted ? LinkFault::kNotSaved : LinkFault::kDeclined;
     phase_ = LinkPhase::kNegotiated;
     SendError(LinkErrorCode::kDeclined);
     return;
   }
-  OpenSession(pending_session_, pending_host_, pending_code_);
+  OpenSession(pending_session_, pending_.host.identity, pending_.code);
+}
+
+bool HostLink::Remember(PairedHost host, std::optional<Identity> remove) {
+  PairedHosts next = {host};
+  for (const auto& stored : hosts_) {
+    if (stored.identity == host.identity) {
+      if (host.name.empty()) next.front().name = stored.name;
+    } else if (stored.identity != remove) {
+      next.push_back(stored);
+    }
+  }
+  if (next == hosts_) return true;
+  if (!store_.SavePairedHosts(next)) return false;
+  hosts_ = std::move(next);
+  return true;
+}
+
+bool HostLink::Erase(const Identity& host) {
+  PairedHosts next = hosts_;
+  std::erase_if(next, [&](const PairedHost& stored) { return stored.identity == host; });
+  if (next.size() != hosts_.size()) {
+    if (!store_.SavePairedHosts(next)) return false;
+    hosts_ = std::move(next);
+  }
+  if (state_host_ == host) {
+    feed_.ForgetHost();
+    state_host_.reset();
+  }
+  return true;
+}
+
+bool HostLink::Forget(const Identity& host) {
+  if (!Erase(host)) return false;
+  if (connected_host() != nullptr && host_ == host) {
+    SendError(LinkErrorCode::kNotPairedWithYou, session_);
+    CloseSession();
+  }
+  return true;
 }
 
 void HostLink::OpenSession(const Identity& session, const Identity& host, uint32_t code) {
@@ -133,9 +188,14 @@ void HostLink::OpenSession(const Identity& session, const Identity& host, uint32
   code_ = code;
   applied_command_.reset();
   tx_sequence_ = 0;
-  // Another Mac must not appear beside the last one's readings.
+  // Another computer must not appear beside the last one's readings.
   if (state_host_ && *state_host_ != host) feed_.ForgetHost();
   state_host_ = host;
+  if (hello_time_) {
+    feed_.ApplyHostUtc(hello_time_->utc_ms + (clock_.NowMs() - hello_time_->received_ms),
+                       hello_time_->offset_minutes);
+    hello_time_.reset();
+  }
   feed_.StartSession(session);
   phase_ = LinkPhase::kSessionOpen;
   diagnostics_.fault = LinkFault::kNone;
@@ -159,12 +219,6 @@ void HostLink::CloseSession() {
   }
 }
 
-bool HostLink::Unpair() {
-  if (!store_.ClearPairedHost()) return false;
-  CloseSession();
-  return true;
-}
-
 void HostLink::OnCommand(const protocol::Decoded& decoded) {
   const auto& envelope = decoded.envelope;
   if (!envelope.command || envelope.session != session_) return;
@@ -183,7 +237,7 @@ void HostLink::OnCommand(const protocol::Decoded& decoded) {
     result = 1;  // already applied
   } else if (command.operation == 1) {
     // Success is only reported once it is stored: the Host forgets this display on it.
-    close_after = store_.ClearPairedHost();
+    close_after = Erase(host_);
     result = close_after ? 0 : 2;
   } else if (command.operation == 2) {
     result = (calibration_reset_ && calibration_reset_()) ? 0 : 2;
@@ -201,8 +255,9 @@ void HostLink::OnCommand(const protocol::Decoded& decoded) {
   if (close_after) CloseSession();
 }
 
-void HostLink::SendError(LinkErrorCode code) {
+void HostLink::SendError(LinkErrorCode code, const Identity& session) {
   protocol::Envelope error;
+  error.session = session;
   error.type = protocol::MessageType::kError;
   error.body = {static_cast<uint8_t>(code)};
   Send(std::move(error));

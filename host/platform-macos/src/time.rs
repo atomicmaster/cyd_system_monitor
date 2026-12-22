@@ -58,46 +58,27 @@ pub fn local_offset_minutes() -> Option<i16> {
         .filter(|m| (-1440..=1440).contains(m))
 }
 
-/// A shareable monotonic clock in milliseconds (the daemon's `Clock`, or a
-/// test's): the one every sample age is measured on.
-pub type NowMs = std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
-
 /// Milliseconds on a monotonic clock that keeps counting while the Mac
 /// sleeps, from an arbitrary origin. Every sample age and staleness limit in
 /// the daemon is measured on it, so a reading taken before a sleep is as old
 /// after wake as the sleep was long. (`std::time::Instant` is
 /// `CLOCK_UPTIME_RAW` on macOS and stops during sleep.)
 pub fn monotonic_ms() -> u64 {
-    imp::monotonic_ns() / 1_000_000
+    monotonic_ns() / 1_000_000
 }
 
-#[cfg(target_os = "macos")]
-mod imp {
-    /// `CLOCK_MONOTONIC_RAW` from `<time.h>`.
-    const CLOCK_MONOTONIC_RAW: u32 = 4;
+/// `CLOCK_MONOTONIC_RAW` from `<time.h>`.
+const CLOCK_MONOTONIC_RAW: u32 = 4;
 
-    extern "C" {
-        fn clock_gettime_nsec_np(clock_id: u32) -> u64;
-    }
-
-    pub fn monotonic_ns() -> u64 {
-        // MONOTONIC_RAW is mach_continuous_time: it counts sleep (UPTIME_RAW
-        // does not) and, unlike CLOCK_MONOTONIC, is never slewed by NTP.
-        // SAFETY: no pointers; returns 0 only for an invalid clock id.
-        unsafe { clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) }
-    }
+extern "C" {
+    fn clock_gettime_nsec_np(clock_id: u32) -> u64;
 }
 
-#[cfg(not(target_os = "macos"))]
-mod imp {
-    use std::sync::OnceLock;
-    use std::time::Instant;
-
-    /// Elsewhere only a stand-in: `Instant` (which may stop during sleep).
-    pub fn monotonic_ns() -> u64 {
-        static ORIGIN: OnceLock<Instant> = OnceLock::new();
-        ORIGIN.get_or_init(Instant::now).elapsed().as_nanos() as u64
-    }
+fn monotonic_ns() -> u64 {
+    // MONOTONIC_RAW is mach_continuous_time: it counts sleep (UPTIME_RAW
+    // does not) and, unlike CLOCK_MONOTONIC, is never slewed by NTP.
+    // SAFETY: no pointers; returns 0 only for an invalid clock id.
+    unsafe { clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) }
 }
 
 #[cfg(test)]

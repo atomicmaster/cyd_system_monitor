@@ -38,6 +38,50 @@ WiFi-context channel is a separate socket with its own contract
   it. The path plus NUL must fit `sun_path` (104 bytes); otherwise the daemon
   runs without the control socket and logs it.
 
+## Windows: named pipes and the background program
+
+On Windows the same two channels are named pipes; the JSON protocol below does
+not change ([ADR 0029](adr/0029-support-windows-behind-one-platform-crate.md),
+`host/platform-windows/src/ipc.rs`).
+
+- **Names:** `\\.\pipe\cyd-system-monitor-<user SID>-<hash>-control.sock`, where
+  the hash is of the run directory (made absolute, case and separators evened
+  out), so each run directory has its own pipes. The run directory is
+  `$CYD_RUN_DIR`, else `%LOCALAPPDATA%\CYD System Monitor\run`, private to the
+  user by its access list; a directory the Host creates carries the same label.
+- **Access:** the pipe's access list admits only that user, remote clients are
+  refused, and the first instance claims the name, so a second daemon is
+  refused. Each end checks that the other runs as the same user before anything
+  is sent. The user's own sandboxed (low integrity) processes are shut out too:
+  the pipe carries a medium integrity label against reading and writing from
+  below, and a client refuses a pipe without one. A pipe is gone when its last
+  handle closes, so nothing stale is left.
+- **Limit:** pipe names are shared by every user of the computer, so another
+  user could take ours first. Nothing is sent to such a pipe, but the daemon
+  then runs without its control channel, and says so in its log.
+- **Lock:** `daemon.lock` in the run directory holds the owner's pid, with a
+  byte-range lock far beyond the text in place of `flock`.
+
+The daemon runs in the background under `cyd-supervisor`, a windowless program
+the user's `HKCU\...\CurrentVersion\Run` value `CYD System Monitor` starts at
+sign-in (`cyd-host service`, no administrator, no Windows service).
+
+- It runs `cyd-hostd --log-dir <dir>` from its own directory without a console
+  window. After a failure or crash the daemon is started again no sooner than
+  10 s after the previous start; exit status 0 (`stop`) ends the supervisor.
+- One supervisor per run directory (`supervisor.lock`). While another process
+  holds `daemon.lock`, such as `cyd-host run`, it starts nothing and looks
+  again every 10 s.
+- The daemon is in a job object that ends it with the supervisor, so a killed
+  supervisor leaves no daemon behind.
+- `service stop` sends `stop` over this pipe and also writes `supervisor.stop`
+  in the run directory, which the supervisor reads while it waits between
+  starts, when no daemon is there to ask. A daemon still running 10 s after the
+  request is ended.
+- The supervisor logs starts, exits and restarts to `supervisor.log` in the log
+  directory, with the last lines a failing daemon printed (1 MiB, one previous
+  file).
+
 ## Framing and versioning
 
 One JSON object per line, UTF-8, `\n`-terminated, each way.
@@ -47,7 +91,7 @@ One JSON object per line, UTF-8, `\n`-terminated, each way.
   (`/dev/` plus at most 64 characters of `A-Za-z0-9._-`). Strings carry no escape
   sequences, keys are unique, at most 16 fields. Both sockets use the same
   parser (`metrics::flat_json::parse_flat_object`) and the same socket setup,
-  line bound and peer check (`platform_macos::ipc`), so they accept the same
+  line bound and peer check (`platform::ipc`), so they accept the same
   subset.
 - **Responses** are at most **8192 bytes**. Every response carries `"v":1` and
   `"ok"`. Success: `{"v":1,"ok":true,"cmd":"<cmd>"}` plus one payload key for
@@ -76,19 +120,19 @@ Nothing malformed is silent: each of these is dropped without effect and counted
 | --- | --- | --- |
 | `status` | | Returns the status object below. Answered from shared state, so it works during a 75 s pairing wait. |
 | `monitors` | | `"monitors":[{"port","pairing_identity","state"}]`: candidate serial devices (`/dev/cu.usbserial*`, `usbmodem*`, `wchusbserial*`, `SLAB_USBtoUART`). A Pairing Identity is learned only by handshaking, so it is filled in only for the device this daemon is currently paired with; other entries have `null` and `"unknown"`. |
-| `pair_start` | optional `port` | Starts pairing with the attached display. Refused with `already_paired` if a display is paired (unpair first). The daemon opens the port, negotiates, and reports `pairing_required` with a six-digit `pairing_code`. **The confirmation is the touch on the display**, which shows the same code; the protocol has no Host-side confirmation step, so there is no `pair_confirm` command. |
+| `pair_start` | optional `port` | Starts pairing with the attached display. Refused with `already_paired` if a display is paired (unpair first). The daemon opens the port, negotiates, and reports `pairing_required` with a six-digit `pairing_code`. **The confirmation is the touch on the display**, which shows the same code; the protocol has no Host-side confirmation step, so there is no `pair_confirm` command. A display that already remembers five computers also asks which one to remove. |
 | `pair_cancel` | | Abandons a pairing attempt in progress. |
 | `unpair` | | Sends the Unpair command to the connected paired display and, when it applies it, forgets the stored display on this Mac. `not_connected` when no paired display is connected. Histories and the Host identity are untouched. The daemon does not reconnect until `pair_start`. |
 | `reset_calibration` | | Sends the calibration-reset command to the connected display (guided calibration on restart). |
-| `forget` | | Forgets the stored display on this Mac only, without contacting it (the display keeps its pairing). Refused while connected (`paired_connected`): use `unpair`. |
-| `stop` | | Clean stop: the daemon exits with status 0, which the LaunchAgent does not restart. |
+| `forget` | | Forgets the stored display on this Mac only, without contacting it (the display still remembers this computer). Refused while connected (`paired_connected`): use `unpair`. |
+| `stop` | | Clean stop: the daemon exits with status 0, which the LaunchAgent (on Windows the supervisor) does not restart. |
 
 Commands that talk to the display (`unpair`, `reset_calibration`) wait up to 20 s
 for its reply and may return `rejected`, `link_error` or `timeout`.
 
 An unpaired display that is merely plugged in is never touched: the daemon
-reports `pairing_required` and waits for `pair_start`. A refusal (another Mac
-owns the display, protocol mismatch, declined or timed-out pairing) parks the
+reports `pairing_required` and waits for `pair_start`. A refusal (the display
+does not remember this computer, protocol mismatch, declined or timed-out pairing) parks the
 port: it is not retried, because opening a port may reset the ESP32, until the
 display is replugged or the Operator acts. A display that is already paired
 and merely does not answer within the 75 s handshake (it is in guided touch
@@ -96,6 +140,15 @@ calibration, or slow to boot) is not refusing anything: the state is `stale`
 with the detail "the display did not answer; retrying", and the daemon tries
 again after its normal wait, never parking the port. A first pairing nobody
 confirms still times out and parks.
+
+The `Pair` command carries this computer's name for the display to show: the
+first DNS label of its host name as at most 24 printable ASCII bytes, left out
+when nothing usable remains. The name is not logged and not part of `status`.
+
+When the computer is removed on the display during a session, the display says
+so and the daemon stops at once: it parks the port, reports `pairing_required`
+("the display does not remember this computer; ...") and sends nothing more.
+It never asks to be paired again by itself; `pair_start` does.
 
 ## Status object
 
@@ -171,7 +224,7 @@ holder refuses with the first's pid:
 While the daemon runs, `cyd-host unpair`, `reset-calibration` and `forget` are
 forwarded to it over this socket and never open the port; `cyd-host run`
 refuses. The daemon exits with a non-zero status for a refused start; launchd's
-throttle interval limits any respawn.
+throttle interval, or the Windows supervisor's, limits any respawn.
 
 ## Restart, sleep and wake
 

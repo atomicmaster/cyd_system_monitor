@@ -75,6 +75,23 @@ pub struct StorageSnapshot {
     pub write_bytes_per_s: u64,
     pub io_age_ms: u32,
 }
+/// Optional CPU package and GPU power draw inside the Battery group (keys
+/// 10-14), sent when a host has no battery. All five keys or none; a value is
+/// 0 whenever its availability is not `Available`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatteryPowerSnapshot {
+    pub cpu_availability: Availability,
+    pub cpu_mw: u32,
+    pub gpu_availability: Availability,
+    pub gpu_mw: u32,
+    pub source_age_ms: u32,
+}
+impl BatteryPowerSnapshot {
+    pub fn is_valid(&self) -> bool {
+        (self.cpu_availability == Availability::Available || self.cpu_mw == 0)
+            && (self.gpu_availability == Availability::Available || self.gpu_mw == 0)
+    }
+}
 /// Battery group (TB06): charge/state and condition, independent availability
 /// and source ages, no freshness field (the device derives it from the ages).
 /// A half that is not available carries 0 (or the unknown sentinel) values.
@@ -94,6 +111,9 @@ pub struct BatterySnapshot {
     /// Charge cycles; `BATTERY_UNKNOWN_U16` when not reported.
     pub cycle_count: u16,
     pub condition_age_ms: u32,
+    /// Optional power-draw fields (keys 10-14), sent when a host has no
+    /// battery. `None` omits keys 10-14 on the wire.
+    pub power: Option<BatteryPowerSnapshot>,
 }
 pub const BATTERY_UNKNOWN_U16: u16 = 0xFFFF;
 /// Agent slots on the wire: codex, claude, grok, gemini, opencode.
@@ -205,6 +225,46 @@ impl NetworkSnapshot {
             || self.context_availability == AssociationContext::Available
     }
 }
+/// At most this many logical processors in the CPU cores group: 32 cores with
+/// two threads each.
+pub const MAX_PROCESSORS: usize = 64;
+/// What a core is built for (CPU cores group; Core Kind in CONTEXT.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoreKind {
+    /// An ordinary or fast core; every core of a uniform CPU.
+    Performance = 0,
+    /// Slower and smaller.
+    Efficient = 1,
+    /// The slowest, for background work.
+    LowPower = 2,
+    /// Apple's fastest, above its Performance cores.
+    Super = 3,
+    /// A Performance core with stacked cache (AMD 3D V-Cache).
+    VCache = 4,
+}
+/// One logical processor (thread): its load in percent and its core's kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Processor {
+    pub load_percent: u8,
+    pub kind: CoreKind,
+}
+/// CPU cores group (W12): every logical processor in the operating system's
+/// own order. `processors` is empty exactly when the availability is not
+/// `Available`; no freshness field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoresSnapshot {
+    pub availability: Availability,
+    pub source_age_ms: u32,
+    pub processors: Vec<Processor>,
+}
+impl CoresSnapshot {
+    /// The rules shared with the C++ `ValidCores`.
+    pub fn is_valid(&self) -> bool {
+        self.processors.len() <= MAX_PROCESSORS
+            && self.processors.is_empty() == (self.availability != Availability::Available)
+            && self.processors.iter().all(|p| p.load_percent <= 100)
+    }
+}
 /// A complete snapshot: CPU plus each optional metric group. A new group is
 /// one field here.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,6 +275,7 @@ pub struct Snapshot {
     pub battery: Option<BatterySnapshot>,
     pub agents: Option<AgentsSnapshot>,
     pub network: Option<NetworkSnapshot>,
+    pub cores: Option<CoresSnapshot>,
 }
 impl Snapshot {
     /// CPU alone, no optional group; add groups with struct update syntax.
@@ -226,6 +287,7 @@ impl Snapshot {
             battery: None,
             agents: None,
             network: None,
+            cores: None,
         }
     }
 }
@@ -334,6 +396,16 @@ pub struct PairBody {
     pub pairing_identity: [u8; 16],
     pub intended_peer_identity: [u8; 16],
     pub matching_code: u32,
+    /// The Host's name for people to read: up to [`MAX_HOST_NAME_BYTES`] of
+    /// printable ASCII, never identity. Empty when the sender gives none, which
+    /// leaves key 3 out.
+    pub name: String,
+}
+/// The longest name `Pair` key 3 carries.
+pub const MAX_HOST_NAME_BYTES: usize = 24;
+fn valid_host_name(name: &[u8]) -> bool {
+    (1..=MAX_HOST_NAME_BYTES).contains(&name.len())
+        && name.iter().all(|c| (0x20..=0x7e).contains(c))
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandOperation {
@@ -444,7 +516,8 @@ pub fn encode_snapshot(
     )
 }
 /// Encodes a complete snapshot with each optional group it carries (RAM at
-/// key 5, Storage at key 6, Battery at key 7, Agents at key 8, Network at key 9).
+/// key 5, Storage at key 6, Battery at key 7, Agents at key 8, Network at key
+/// 9, CPU cores at key 10).
 pub fn encode_groups(envelope: &Envelope, snapshot: &Snapshot) -> Result<Vec<u8>, Error> {
     let cpu = &snapshot.cpu;
     let ram = snapshot.ram.as_ref();
@@ -452,6 +525,7 @@ pub fn encode_groups(envelope: &Envelope, snapshot: &Snapshot) -> Result<Vec<u8>
     let battery = snapshot.battery.as_ref();
     let agents = snapshot.agents.as_ref();
     let network = snapshot.network.as_ref();
+    let cores = snapshot.cores.as_ref();
     if ram.is_some_and(|r| r.used_bytes > r.total_bytes)
         || storage.is_some_and(|s| s.available_bytes > s.total_bytes)
         || battery.is_some_and(|b| {
@@ -459,9 +533,11 @@ pub fn encode_groups(envelope: &Envelope, snapshot: &Snapshot) -> Result<Vec<u8>
                 || b.max_capacity_per_mille > 1000
                 || b.state > 4
                 || b.condition > 3
+                || b.power.as_ref().is_some_and(|p| !p.is_valid())
         })
         || agents.is_some_and(|a| a.state.iter().any(|&s| s > 3))
         || network.is_some_and(|n| !n.is_valid())
+        || cores.is_some_and(|g| !g.is_valid())
     {
         return Err(Error::Malformed);
     }
@@ -489,7 +565,8 @@ pub fn encode_groups(envelope: &Envelope, snapshot: &Snapshot) -> Result<Vec<u8>
             + storage.is_some() as u8
             + battery.is_some() as u8
             + agents.is_some() as u8
-            + network.is_some() as u8,
+            + network.is_some() as u8
+            + cores.is_some() as u8,
     );
     for (k, v) in [
         (0, cpu.availability as u64),
@@ -534,7 +611,7 @@ pub fn encode_groups(envelope: &Envelope, snapshot: &Snapshot) -> Result<Vec<u8>
     }
     if let Some(battery) = battery {
         uint(&mut c, 0, 7);
-        c.push(0xaa);
+        c.push(if battery.power.is_some() { 0xaf } else { 0xaa });
         for (k, v) in [
             (0, battery.charge_availability as u64),
             (1, battery.charge_per_mille as u64),
@@ -549,6 +626,18 @@ pub fn encode_groups(envelope: &Envelope, snapshot: &Snapshot) -> Result<Vec<u8>
         ] {
             uint(&mut c, 0, k);
             uint(&mut c, 0, v)
+        }
+        if let Some(power) = &battery.power {
+            for (k, v) in [
+                (10, power.cpu_availability as u64),
+                (11, power.cpu_mw as u64),
+                (12, power.gpu_availability as u64),
+                (13, power.gpu_mw as u64),
+                (14, power.source_age_ms as u64),
+            ] {
+                uint(&mut c, 0, k);
+                uint(&mut c, 0, v)
+            }
         }
     }
     if let Some(agents) = agents {
@@ -594,6 +683,20 @@ pub fn encode_groups(envelope: &Envelope, snapshot: &Snapshot) -> Result<Vec<u8>
             uint(&mut c, 2, links.len() as u64);
             c.extend(links.iter().map(|k| *k as u8));
         }
+    }
+    if let Some(cores) = cores {
+        uint(&mut c, 0, 10);
+        c.push(0xa4);
+        uint(&mut c, 0, 0);
+        uint(&mut c, 0, cores.availability as u64);
+        uint(&mut c, 0, 1);
+        uint(&mut c, 0, cores.source_age_ms as u64);
+        uint(&mut c, 0, 2);
+        uint(&mut c, 2, cores.processors.len() as u64);
+        c.extend(cores.processors.iter().map(|p| p.load_percent));
+        uint(&mut c, 0, 3);
+        uint(&mut c, 2, cores.processors.len() as u64);
+        c.extend(cores.processors.iter().map(|p| p.kind as u8));
     }
     if let Some(utc_ms) = envelope.utc_ms {
         uint(&mut c, 0, 6);
@@ -714,7 +817,7 @@ fn parse_envelope(frame: &[u8]) -> Result<(Envelope, &[u8]), Error> {
 fn decode_cpu_body(body: &[u8]) -> Result<Snapshot, Error> {
     let mut p = 0;
     let count = read_uint(body, &mut p, 5).ok_or(Error::Malformed)?;
-    if count > 10 {
+    if count > 16 {
         return Err(Error::Malformed);
     }
     let mut cpu = [None; 5];
@@ -723,6 +826,7 @@ fn decode_cpu_body(body: &[u8]) -> Result<Snapshot, Error> {
     let mut battery = None;
     let mut agents = None;
     let mut network = None;
+    let mut cores = None;
     for _ in 0..count {
         let q = read_uint(body, &mut p, 0).ok_or(Error::Malformed)? as usize;
         if q == 5 {
@@ -758,6 +862,13 @@ fn decode_cpu_body(body: &[u8]) -> Result<Snapshot, Error> {
                 return Err(Error::Malformed);
             }
             network = Some(decode_network_group(body, &mut p)?);
+            continue;
+        }
+        if q == 10 {
+            if cores.is_some() {
+                return Err(Error::Malformed);
+            }
+            cores = Some(decode_cores_group(body, &mut p)?);
             continue;
         }
         // Unknown optional fields are skipped like any other bounded value.
@@ -806,6 +917,7 @@ fn decode_cpu_body(body: &[u8]) -> Result<Snapshot, Error> {
         battery,
         agents,
         network,
+        cores,
     })
 }
 
@@ -900,17 +1012,18 @@ fn decode_storage_group(input: &[u8], p: &mut usize) -> Result<StorageSnapshot, 
     })
 }
 
-/// The Battery group: ten required fields, unknown extra keys skipped
-/// (mirrors the C++ `ReadBatteryGroup`).
+/// The Battery group: ten required fields and five optional power-draw fields
+/// (keys 10-14, all five or none), unknown extra keys skipped (mirrors the C++
+/// `ReadBatteryGroup`).
 fn decode_battery_group(input: &[u8], p: &mut usize) -> Result<BatterySnapshot, Error> {
     let count = read_uint(input, p, 5).ok_or(Error::Malformed)?;
     if count > 16 {
         return Err(Error::Malformed);
     }
-    let mut value = [None; 10];
+    let mut value = [None; 15];
     for _ in 0..count {
         let key = read_uint(input, p, 0).ok_or(Error::Malformed)? as usize;
-        if key > 9 {
+        if key > 14 {
             skip_value(input, p, 0)?;
             continue;
         }
@@ -922,6 +1035,10 @@ fn decode_battery_group(input: &[u8], p: &mut usize) -> Result<BatterySnapshot, 
     let all: Vec<u64> = (0..10)
         .map(|k| value[k].ok_or(Error::Malformed))
         .collect::<Result<_, _>>()?;
+    let power_seen = (10..15).filter(|&k| value[k].is_some()).count();
+    if power_seen != 0 && power_seen != 5 {
+        return Err(Error::Malformed);
+    }
     let max32 = u64::from(u32::MAX);
     let max16 = u64::from(u16::MAX);
     if all[1] > 1000
@@ -935,6 +1052,27 @@ fn decode_battery_group(input: &[u8], p: &mut usize) -> Result<BatterySnapshot, 
     {
         return Err(Error::Malformed);
     }
+    let power = if power_seen == 5 {
+        let pw: Vec<u64> = (10..15)
+            .map(|k| value[k].ok_or(Error::Malformed))
+            .collect::<Result<_, _>>()?;
+        if pw[1] > max32 || pw[3] > max32 || pw[4] > max32 {
+            return Err(Error::Malformed);
+        }
+        let snapshot = BatteryPowerSnapshot {
+            cpu_availability: availability_from(pw[0])?,
+            cpu_mw: pw[1] as u32,
+            gpu_availability: availability_from(pw[2])?,
+            gpu_mw: pw[3] as u32,
+            source_age_ms: pw[4] as u32,
+        };
+        if !snapshot.is_valid() {
+            return Err(Error::Malformed);
+        }
+        Some(snapshot)
+    } else {
+        None
+    };
     Ok(BatterySnapshot {
         charge_availability: availability_from(all[0])?,
         charge_per_mille: all[1] as u16,
@@ -946,6 +1084,7 @@ fn decode_battery_group(input: &[u8], p: &mut usize) -> Result<BatterySnapshot, 
         condition: all[7] as u8,
         cycle_count: all[8] as u16,
         condition_age_ms: all[9] as u32,
+        power,
     })
 }
 
@@ -991,6 +1130,66 @@ fn read_byte_string(input: &[u8], p: &mut usize) -> Option<Vec<u8>> {
     let bytes = input[*p..*p + len].to_vec();
     *p += len;
     Some(bytes)
+}
+
+/// The CPU cores group: four required fields (loads and kinds are byte strings
+/// of the same length), unknown extra keys skipped (mirrors the C++
+/// `ReadCoresGroup`).
+fn decode_cores_group(input: &[u8], p: &mut usize) -> Result<CoresSnapshot, Error> {
+    let count = read_uint(input, p, 5).ok_or(Error::Malformed)?;
+    if count > 16 {
+        return Err(Error::Malformed);
+    }
+    let mut value = [None; 2];
+    let mut bytes: [Option<Vec<u8>>; 2] = [None, None];
+    for _ in 0..count {
+        let key = read_uint(input, p, 0).ok_or(Error::Malformed)? as usize;
+        match key {
+            0 | 1 if value[key].is_none() => {
+                value[key] = Some(read_uint(input, p, 0).ok_or(Error::Malformed)?);
+            }
+            2 | 3 if bytes[key - 2].is_none() => {
+                bytes[key - 2] = Some(read_byte_string(input, p).ok_or(Error::Malformed)?);
+            }
+            0..=3 => return Err(Error::Malformed),
+            _ => skip_value(input, p, 0)?,
+        }
+    }
+    let [Some(state), Some(age)] = value else {
+        return Err(Error::Malformed);
+    };
+    let [Some(loads), Some(kinds)] = bytes else {
+        return Err(Error::Malformed);
+    };
+    if loads.len() != kinds.len() {
+        return Err(Error::Malformed);
+    }
+    let processors = loads
+        .iter()
+        .zip(&kinds)
+        .map(|(&load_percent, kind)| {
+            Ok(Processor {
+                load_percent,
+                kind: match kind {
+                    0 => CoreKind::Performance,
+                    1 => CoreKind::Efficient,
+                    2 => CoreKind::LowPower,
+                    3 => CoreKind::Super,
+                    4 => CoreKind::VCache,
+                    _ => return Err(Error::Malformed),
+                },
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    let cores = CoresSnapshot {
+        availability: availability_from(state)?,
+        source_age_ms: u32::try_from(age).map_err(|_| Error::Malformed)?,
+        processors,
+    };
+    if !cores.is_valid() {
+        return Err(Error::Malformed);
+    }
+    Ok(cores)
 }
 
 /// The Network group: thirteen required fields (keys 10-12 are byte strings)
@@ -1298,10 +1497,11 @@ pub fn encode_control(envelope: &Envelope, body: &ControlBody) -> Result<Vec<u8>
         ControlBody::Pair(value) => {
             if envelope.kind != MessageType::Pair
                 || !(100_000..=999_999).contains(&value.matching_code)
+                || !(value.name.is_empty() || valid_host_name(value.name.as_bytes()))
             {
                 return Err(Error::Malformed);
             }
-            c.push(0xa3);
+            c.push(if value.name.is_empty() { 0xa3 } else { 0xa4 });
             uint(&mut c, 0, 0);
             uint(&mut c, 2, 16);
             c.extend(value.pairing_identity);
@@ -1310,6 +1510,11 @@ pub fn encode_control(envelope: &Envelope, body: &ControlBody) -> Result<Vec<u8>
             c.extend(value.intended_peer_identity);
             uint(&mut c, 0, 2);
             uint(&mut c, 0, value.matching_code as u64);
+            if !value.name.is_empty() {
+                uint(&mut c, 0, 3);
+                uint(&mut c, 2, value.name.len() as u64);
+                c.extend(value.name.as_bytes());
+            }
         }
         ControlBody::Command(value) => {
             if envelope.kind != MessageType::Command {
@@ -1401,7 +1606,8 @@ fn decode_control_body(kind: MessageType, c: &[u8]) -> Result<ControlBody, Error
     // Keys above a type's last known key are unknown optional fields.
     let known_max = match kind {
         MessageType::Hello | MessageType::HelloReply => 5,
-        MessageType::Pair | MessageType::CommandReply => 2,
+        MessageType::Pair => 3,
+        MessageType::CommandReply => 2,
         MessageType::Command => 1,
         _ => return Err(Error::Malformed),
     };
@@ -1411,6 +1617,7 @@ fn decode_control_body(kind: MessageType, c: &[u8]) -> Result<ControlBody, Error
     }
     let mut fields: [Option<u64>; 6] = [None; 6];
     let mut identities: [Option<[u8; 16]>; 2] = [None, None];
+    let mut name = String::new();
     let mut prior = None;
     for _ in 0..count {
         let key = read_uint(c, &mut p, 0).ok_or(Error::Malformed)?;
@@ -1425,6 +1632,15 @@ fn decode_control_body(kind: MessageType, c: &[u8]) -> Result<ControlBody, Error
         let key = key as usize;
         if kind == MessageType::Pair && key < 2 {
             identities[key] = Some(bytes(c, &mut p, 16)?.try_into().unwrap());
+        } else if kind == MessageType::Pair && key == 3 {
+            let len = read_uint(c, &mut p, 2).ok_or(Error::Malformed)?;
+            let end = usize::try_from(len).ok().and_then(|len| p.checked_add(len));
+            let value = end.and_then(|end| c.get(p..end)).ok_or(Error::Malformed)?;
+            if !valid_host_name(value) {
+                return Err(Error::Malformed);
+            }
+            name = String::from_utf8(value.to_vec()).map_err(|_| Error::Malformed)?;
+            p += value.len();
         } else {
             fields[key] = Some(read_uint(c, &mut p, 0).ok_or(Error::Malformed)?);
         }
@@ -1474,6 +1690,7 @@ fn decode_control_body(kind: MessageType, c: &[u8]) -> Result<ControlBody, Error
                 pairing_identity: identities[0].ok_or(Error::Malformed)?,
                 intended_peer_identity: identities[1].ok_or(Error::Malformed)?,
                 matching_code,
+                name,
             }))
         }
         MessageType::Command => Ok(ControlBody::Command(CommandBody {
@@ -1640,6 +1857,7 @@ mod tests {
             pairing_identity: [1; 16],
             intended_peer_identity: [0; 16],
             matching_code: 123_456,
+            name: "DESKTOP-7F3K2".into(),
         };
         let command = CommandBody {
             command_identity: 99,
@@ -1684,6 +1902,7 @@ mod tests {
             pairing_identity: [1; 16],
             intended_peer_identity: [0; 16],
             matching_code: 99_999,
+            name: String::new(),
         };
         assert_eq!(
             encode_control(
@@ -2003,12 +2222,31 @@ mod tests {
             .unwrap(),
             fixture("battery-snapshot-v1-with-groups.hex")
         );
-        // Batteryless host: explicitly absent, never a zero charge.
+        // Batteryless host without power keys (old 10-key shape): explicitly absent, never a zero charge.
         let (_, none) = decode_snapshot(&fixture("battery-snapshot-v1-absent.hex")).unwrap();
         let absent = none.battery.unwrap();
         assert_eq!(absent.charge_availability, Availability::Absent);
         assert_eq!(absent.condition_availability, Availability::Absent);
-        // The largest group: every value at its maximum, under the 64-byte budget.
+        assert_eq!(absent.power, None);
+        // Batteryless host with optional power keys (keys 10-14): round-trips byte for byte.
+        let (power_env, power_snap) =
+            decode_snapshot(&fixture("battery-snapshot-v1-power.hex")).unwrap();
+        let pw_group = power_snap.battery.clone().expect("battery power group");
+        assert_eq!(
+            pw_group.power,
+            Some(BatteryPowerSnapshot {
+                cpu_availability: Availability::Available,
+                cpu_mw: 25_313,
+                gpu_availability: Availability::Available,
+                gpu_mw: 34_560,
+                source_age_ms: 250,
+            })
+        );
+        assert_eq!(
+            encode_groups(&power_env, &power_snap).unwrap(),
+            fixture("battery-snapshot-v1-power.hex")
+        );
+        // The largest group without power (38 bytes) and with power (60 bytes, under the 64-byte budget).
         let max = fixture("battery-snapshot-v1-max.hex");
         assert!(max.len() < 2048);
         let (envelope, snap) = decode_snapshot(&max).unwrap();
@@ -2016,6 +2254,13 @@ mod tests {
         // key + map header + ten keys + 4 availability/state/condition bytes
         // + 4 x 3-byte (per-mille, sentinels) + 2 x 5-byte ages = 38 bytes
         assert_eq!(max.len() - without.len(), 38);
+        let max_power = fixture("battery-snapshot-v1-power-max.hex");
+        assert!(max_power.len() < 2048);
+        let (pw_max_env, pw_max_snap) = decode_snapshot(&max_power).unwrap();
+        let pw_without =
+            encode_groups(&pw_max_env, &Snapshot::new(pw_max_snap.cpu.clone())).unwrap();
+        // 38 bytes + 5 keys + 2 availabilities + 3 x 5-byte u32s = 60 bytes (<= 64-byte budget)
+        assert_eq!(max_power.len() - pw_without.len(), 60);
         let bad = BatterySnapshot {
             charge_per_mille: 1001,
             ..snap.battery.clone().unwrap()
@@ -2025,6 +2270,27 @@ mod tests {
                 &envelope,
                 &Snapshot {
                     battery: Some(bad.clone()),
+                    ..Snapshot::new(snap.cpu.clone())
+                }
+            ),
+            Err(Error::Malformed)
+        );
+        // Encoder rejects non-zero power mW when its availability is not Available.
+        let bad_power = BatterySnapshot {
+            power: Some(BatteryPowerSnapshot {
+                cpu_availability: Availability::TemporarilyUnavailable,
+                cpu_mw: 500,
+                gpu_availability: Availability::Absent,
+                gpu_mw: 0,
+                source_age_ms: 0,
+            }),
+            ..absent
+        };
+        assert_eq!(
+            encode_groups(
+                &envelope,
+                &Snapshot {
+                    battery: Some(bad_power),
                     ..Snapshot::new(snap.cpu.clone())
                 }
             ),
@@ -2100,6 +2366,73 @@ mod tests {
             ),
             Err(Error::Malformed)
         );
+    }
+
+    #[test]
+    fn cores_group_round_trips_and_stays_within_its_bound() {
+        let bytes = fixture("cores-snapshot-v1.hex");
+        let (envelope, golden) = decode_snapshot(&bytes).unwrap();
+        let g = golden.cores.clone().expect("cores group");
+        assert_eq!(g.processors.len(), 14);
+        assert_eq!(g.processors[0].kind, CoreKind::Performance);
+        assert_eq!(g.processors[2].kind, CoreKind::Efficient);
+        assert_eq!(g.processors[13].kind, CoreKind::LowPower);
+        assert_eq!(encode_groups(&envelope, &golden).unwrap(), bytes);
+        let kinds = fixture("cores-snapshot-v1-every-kind.hex");
+        let (envelope, snapshot) = decode_snapshot(&kinds).unwrap();
+        assert_eq!(encode_groups(&envelope, &snapshot).unwrap(), kinds);
+        assert_eq!(
+            snapshot
+                .cores
+                .unwrap()
+                .processors
+                .iter()
+                .map(|p| p.kind)
+                .collect::<Vec<_>>(),
+            [
+                CoreKind::Performance,
+                CoreKind::Efficient,
+                CoreKind::LowPower,
+                CoreKind::Super,
+                CoreKind::VCache
+            ]
+        );
+        let all = fixture("cores-snapshot-v1-with-groups.hex");
+        let (envelope, snapshot) = decode_snapshot(&all).unwrap();
+        assert!(snapshot.network.is_some() && snapshot.cores.is_some());
+        assert_eq!(encode_groups(&envelope, &snapshot).unwrap(), all);
+        // The largest group: 64 processors and a 32-bit age.
+        let max = fixture("cores-snapshot-v1-max.hex");
+        let (envelope, snapshot) = decode_snapshot(&max).unwrap();
+        assert_eq!(encode_groups(&envelope, &snapshot).unwrap(), max);
+        let without = encode_groups(&envelope, &Snapshot::new(snapshot.cpu.clone())).unwrap();
+        assert_eq!(max.len() - without.len(), 144);
+        let busy = Processor {
+            load_percent: 50,
+            kind: CoreKind::Performance,
+        };
+        for (availability, processors) in [
+            (Availability::Available, vec![]),
+            (Availability::Available, vec![busy; MAX_PROCESSORS + 1]),
+            (Availability::Unsupported, vec![busy]),
+            (
+                Availability::Available,
+                vec![Processor {
+                    load_percent: 101,
+                    ..busy
+                }],
+            ),
+        ] {
+            let bad = Snapshot {
+                cores: Some(CoresSnapshot {
+                    availability,
+                    source_age_ms: 0,
+                    processors,
+                }),
+                ..Snapshot::new(snapshot.cpu.clone())
+            };
+            assert_eq!(encode_groups(&envelope, &bad), Err(Error::Malformed));
+        }
     }
 
     #[test]

@@ -85,8 +85,18 @@ fn summary(result: &Result<Decoded, String>) -> String {
                 );
             }
             if let Some(g) = &snapshot.battery {
+                let power = g.power.as_ref().map_or("-".to_string(), |p| {
+                    format!(
+                        "{},{},{},{},{}",
+                        p.cpu_availability as u8,
+                        p.cpu_mw,
+                        p.gpu_availability as u8,
+                        p.gpu_mw,
+                        p.source_age_ms
+                    )
+                });
                 text += &format!(
-                    ";battery={},{},{},{},{},{},{},{},{},{}",
+                    ";battery={},{},{},{},{},{},{},{},{},{},{power}",
                     g.charge_availability as u8,
                     g.charge_per_mille,
                     g.state,
@@ -109,6 +119,22 @@ fn summary(result: &Result<Decoded, String>) -> String {
                     g.state[2],
                     g.state[3],
                     g.state[4]
+                );
+            }
+            if let Some(g) = &snapshot.cores {
+                let hex = |b: Vec<u8>| {
+                    if b.is_empty() {
+                        "-".to_string()
+                    } else {
+                        b.iter().map(|x| format!("{x:02x}")).collect()
+                    }
+                };
+                text += &format!(
+                    ";cores={},{},{},{}",
+                    g.availability as u8,
+                    g.source_age_ms,
+                    hex(g.processors.iter().map(|p| p.load_percent).collect()),
+                    hex(g.processors.iter().map(|p| p.kind as u8).collect())
                 );
             }
             if let Some(g) = &snapshot.network {
@@ -154,10 +180,11 @@ fn summary(result: &Result<Decoded, String>) -> String {
                     opt(h.utc_uncertainty_ms)
                 ),
                 ControlBody::Pair(p) => format!(
-                    "{},{},{}",
+                    "{},{},{},{}",
                     hex(&p.pairing_identity),
                     hex(&p.intended_peer_identity),
-                    p.matching_code
+                    p.matching_code,
+                    hex(p.name.as_bytes())
                 ),
                 ControlBody::Command(c) => {
                     format!("{},{},-", c.command_identity, c.operation as u8)

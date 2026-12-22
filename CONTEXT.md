@@ -22,6 +22,10 @@ _Avoid_: Local system, System, Machine
 A random persistent identifier assigned by a Monitor Device or Monitored Host and confirmed over physical USB; it identifies the intended peer but is not a cryptographic secret.
 _Avoid_: Hostname, USB path, Pairing key
 
+**Host Name**:
+The hostname a Monitored Host sends when it connects, shown on the Monitor Device so the Operator can tell its paired computers apart. It is descriptive and may repeat; the Pairing Identity decides which computer it is.
+_Avoid_: Host label, Computer ID
+
 **Radio Environment**:
 The WiFi and Bluetooth transmissions observable near the Monitor Device.
 _Avoid_: Local airwaves, Network
@@ -33,8 +37,20 @@ A measured aspect of the Monitored Host's current or historical operating state.
 _Avoid_: System metric, Telemetry
 
 **Physical RAM Occupied**:
-Total physical memory minus free pages, including reclaimable caches; it is a host-local headline rather than a cross-platform pressure comparison.
+Total physical memory minus what the Host's own system calls free. macOS leaves reclaimable caches in the figure, Windows leaves them out, so it is a host-local headline rather than a cross-platform pressure comparison.
 _Avoid_: App memory, Memory pressure
+
+**Core Load**:
+The share of one second that one logical processor (thread) of the Monitored Host was busy, listed in the operating system's own processor order.
+_Avoid_: Cores in use, Active cores
+
+**Core Kind**:
+What a CPU core is built for: super (Apple's fastest), performance, performance with 3D V-Cache (AMD's stacked cache), efficient or low power. A kind means the same on every computer. A CPU whose cores are all alike and has no stacked cache has only performance cores.
+_Avoid_: P-core, E-core (in code and UI)
+
+**Component Power Draw**:
+The sum of the Monitored Host's measured CPU package power and discrete GPU power, reported in watts on a batteryless host when at least one of those sources exists. It covers only the named sources (CPU package, GPU, or CPU + GPU) and is never whole-system or wall power.
+_Avoid_: System power, Total power, Wall power, PSU draw
 
 **Apple Activity Diagnostic**:
 A V2 source-specific estimate of GPU or Apple Neural Engine power, frequency, and duty or residency data reported by macOS; it is not a portable utilization percentage.

@@ -3,13 +3,17 @@
 
 #include <lvgl.h>
 
+#include <optional>
+
 #include "firmware/domain/card_registry.hpp"
+#include "firmware/ui/system/card/core_bars.hpp"
 
 namespace firmware::ui::system {
 
 // One registered metric card, in the layout its view names (CardLayout):
 //   kDial     an arc with the value in its centre and, under it, one note line
-//             or two fixed rate slots (a coloured letter and a value each);
+//             or two fixed rate slots (a coloured letter and a value each) or
+//             the CPU cores' bars (CoreBars);
 //   kPanel    title, value, note, and a bar along the bottom;
 //   kBattery  a battery cell filled to the charge (a bolt while on power), the
 //             value and detail beside it, and a meter line underneath;
@@ -44,11 +48,20 @@ class MetricCard {
   // The bar (panel), the cell fill (battery), or the arc (dial); else null.
   lv_obj_t* bar() const { return bar_; }
   lv_obj_t* arc() const { return arc_; }
-  // Battery: the meter line's caption, bar and value, and the bolt.
+  // The CPU dial's core bars; null until a view brings some.
+  lv_obj_t* core_bars() const { return core_bars_ ? core_bars_->root() : nullptr; }
+  // Battery: the meter line's caption, bar and value, the bolt, the cell, and
+  // the power glyph (shown instead of the cell on a batteryless host).
   lv_obj_t* meter_caption() const { return meter_caption_; }
   lv_obj_t* meter() const { return meter_; }
   lv_obj_t* meter_value() const { return meter_value_; }
   lv_obj_t* bolt() const { return bolt_; }
+  lv_obj_t* cell() const { return cell_; }
+  lv_obj_t* power_icon() const { return power_icon_; }
+  // Power: the second reading's name and watts; the first uses the meter
+  // line's caption and value.
+  lv_obj_t* gpu_name() const { return gpu_name_; }
+  lv_obj_t* gpu_value() const { return gpu_value_; }
   // Dial rate slots and rates rows: index 0 is the first rate, 1 the second.
   lv_obj_t* rate_value(int index) const { return rate_value_[index]; }
   lv_obj_t* rate_meter(int index) const { return rate_meter_[index]; }
@@ -74,11 +87,16 @@ class MetricCard {
   lv_obj_t* note_label_ = nullptr;
   lv_obj_t* bar_ = nullptr;
   lv_obj_t* arc_ = nullptr;
+  std::optional<CoreBars> core_bars_;
   lv_obj_t* meter_caption_ = nullptr;
   lv_obj_t* meter_ = nullptr;
   lv_obj_t* meter_value_ = nullptr;
   lv_obj_t* bolt_ = nullptr;
   lv_obj_t* cell_ = nullptr;
+  lv_obj_t* nub_ = nullptr;
+  lv_obj_t* power_icon_ = nullptr;
+  lv_obj_t* gpu_name_ = nullptr;
+  lv_obj_t* gpu_value_ = nullptr;
   lv_obj_t* rate_slots_ = nullptr;  // dial: the container of the two slots
   lv_obj_t* rate_value_[2] = {};
   lv_obj_t* rate_meter_[2] = {};

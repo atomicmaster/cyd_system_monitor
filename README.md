@@ -2,20 +2,20 @@
 
 # CYD System Monitor
 
-CYD System Monitor is a local desk appliance for a verified LCDWiki E32R28T touch display. It presents live metrics from one paired computer (the Host) and independently observes nearby 2.4 GHz WiFi and Bluetooth Low Energy activity using the display's ESP32 radio. The Host side is built to be cross-platform: the MVP supports macOS on Apple Silicon, and Linux and then Windows Hosts follow in V2 ([roadmap](docs/roadmap.md)), on the same platform-neutral metric contract ([ADR 0005](docs/adr/0005-use-a-portable-host-metric-contract.md)).
+CYD System Monitor is a local desk appliance for a verified LCDWiki E32R28T touch display. It presents live metrics from one paired computer (the Host) and independently observes nearby 2.4 GHz WiFi and Bluetooth Low Energy activity using the display's ESP32 radio. The Host side is built to be cross-platform: the MVP supports macOS on Apple Silicon, Windows is in progress ([W01](docs/tickets/W01.md)) and Linux follows in V2 ([roadmap](docs/roadmap.md)), on the same platform-neutral metric contract ([ADR 0005](docs/adr/0005-use-a-portable-host-metric-contract.md)).
 
 Feasibility validation is done and a paired Mac drives the live display; [docs/tickets/README.md](docs/tickets/README.md) says what is finished and what remains. The accepted product brief is in [BRAINSTORM.md](BRAINSTORM.md), the implementation sequence is in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md), and the domain glossary is in [CONTEXT.md](CONTEXT.md).
 
 ## MVP boundary
 
 - LCDWiki E32R28T touch display in 320×240 landscape orientation
-- Apple Silicon Host running macOS 26 or newer (the first Host platform; Linux and Windows come later)
+- Apple Silicon Host running macOS 26 or newer (the first Host platform; Windows is in progress, Linux comes later)
 - Rust Host daemon and CLI plus SwiftUI setup/status application
 - ESP-IDF C++ firmware with LVGL
 - complete one-second Host Metric snapshots over versioned CBOR on physical USB
 - passive scheduled 2.4 GHz WiFi and BLE observation with visible coverage
 - deterministic evidence-backed Low/Medium/High Alerts and device-owned Radio History
-- first-start touch calibration and one-to-one Host pairing, with a configurable WiFi Channel Plan available anytime in Settings
+- first-start touch calibration and Host pairing (the display remembers up to five computers), with a configurable WiFi Channel Plan available anytime in Settings
 - no background network traffic; explicit release checks and downloads use GitHub Releases
 
 The primary goal is a system dashboard with ambient radio awareness. The board cannot observe 5/6 GHz WiFi; Host-targeted radio correlation requires relevant captured evidence. Standalone radio monitoring continues without Host software or a data connection only while power remains available. GPU/ANE diagnostics and the privileged helper move to V2; Extreme Severity awaits the relevant detections and sufficient validation data, with no version assigned.

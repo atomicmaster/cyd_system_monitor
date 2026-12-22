@@ -77,16 +77,32 @@ std::string Body(const p::Decoded &d) {
           << g.time_remaining_min << ',' << g.charge_age_ms << ','
           << static_cast<int>(g.condition_availability) << ','
           << g.max_capacity_per_mille << ',' << static_cast<int>(g.condition)
-          << ',' << g.cycle_count << ',' << g.condition_age_ms;
+          << ',' << g.cycle_count << ',' << g.condition_age_ms << ',';
+      if (g.power) {
+        const auto &pw = *g.power;
+        out << static_cast<int>(pw.cpu_availability) << ',' << pw.cpu_mw << ','
+            << static_cast<int>(pw.gpu_availability) << ',' << pw.gpu_mw << ','
+            << pw.source_age_ms;
+      } else {
+        out << '-';
+      }
     }
     if (d.groups.agents) {
       const auto &g = *d.groups.agents;
       out << ";agents=" << static_cast<int>(g.availability) << ','
           << g.source_age_ms << ',' << static_cast<int>(g.state[0]) << ','
-          << static_cast<int>(g.state[1]) << ','
-          << static_cast<int>(g.state[2]) << ','
-          << static_cast<int>(g.state[3]) << ','
+          << static_cast<int>(g.state[1]) << ',' << static_cast<int>(g.state[2])
+          << ',' << static_cast<int>(g.state[3]) << ','
           << static_cast<int>(g.state[4]);
+    }
+    if (d.groups.cores) {
+      const auto &g = *d.groups.cores;
+      std::vector<uint8_t> kinds;
+      for (std::size_t i = 0; i < g.count; ++i)
+        kinds.push_back(static_cast<uint8_t>(g.kind[i]));
+      out << ";cores=" << static_cast<int>(g.availability) << ','
+          << g.source_age_ms << ',' << Hex(g.load.data(), g.count) << ','
+          << Hex(kinds.data(), kinds.size());
     }
     if (d.groups.network) {
       const auto &g = *d.groups.network;
@@ -118,7 +134,9 @@ std::string Body(const p::Decoded &d) {
   } else if (e.pair) {
     out << Hex(e.pair->sender_identity.data(), 16) << ','
         << Hex(e.pair->intended_peer_identity.data(), 16) << ','
-        << e.pair->matching_code;
+        << e.pair->matching_code << ','
+        << Hex(reinterpret_cast<const uint8_t *>(e.pair->name.data()),
+               e.pair->name.size());
   } else if (e.command) {
     out << e.command->command_identity << ','
         << static_cast<int>(e.command->operation) << ','

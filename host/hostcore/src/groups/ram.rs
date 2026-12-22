@@ -3,7 +3,7 @@
 //! Physical RAM Occupied (group key 5).
 
 use metrics::Collector;
-use platform_macos::ram::RamCollector;
+use platform::ram::RamCollector;
 use protocol::{Freshness, RamSnapshot, Snapshot};
 
 use super::{availability, Group, Report};

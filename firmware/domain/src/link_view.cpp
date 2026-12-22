@@ -15,9 +15,11 @@ const char* FaultText(LinkFault fault) {
     case LinkFault::kIncompatibleMajor:
       return "Incompatible protocol: Host data rejected";
     case LinkFault::kNotPairedWithHost:
-      return "Another Host is paired: unpair it first";
+      return "Not paired: start pairing on the computer";
     case LinkFault::kDeclined:
       return "Pairing declined or timed out";
+    case LinkFault::kNotSaved:
+      return "The pairing could not be saved";
     case LinkFault::kNone:
       break;
   }
@@ -26,20 +28,24 @@ const char* FaultText(LinkFault fault) {
 
 }  // namespace
 
-LinkView MakeLinkView(const HostLink& link, bool paired) {
+LinkView MakeLinkView(const HostLink& link) {
   const auto& d = link.diagnostics();
   LinkView view;
-  if (const auto code = link.pending_code()) {
-    char text[8];
-    std::snprintf(text, sizeof(text), "%06u", static_cast<unsigned>(*code));
-    view.prompt_visible = true;
-    view.code = text;
+  if (const auto* pending = link.pending()) {
+    char code[8];
+    std::snprintf(code, sizeof(code), "%06u", static_cast<unsigned>(pending->code));
+    view.prompt =
+        PairingPrompt{pending->id, HostLabel(pending->host, link.hosts()), code, link.full()};
+  }
+  const auto* connected = link.connected_host();
+  for (const auto& host : link.hosts()) {
+    view.computers.push_back({host.identity, HostLabel(host, link.hosts()),
+                              connected != nullptr && *connected == host.identity});
   }
   view.details = {
       {"Supported", Version(d.supported_major, d.supported_minor)},
       {"Host", d.host_major ? Version(*d.host_major, d.host_minor.value_or(0)) : "none"},
       {"Negotiated", d.negotiated_minor ? Version(d.supported_major, *d.negotiated_minor) : "none"},
-      {"Pairing", paired ? "Paired" : "Not paired"},
   };
   view.fault = FaultText(d.fault);
   return view;

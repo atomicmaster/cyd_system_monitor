@@ -7,16 +7,19 @@
 //! Only state changes are logged, never per-second metrics, radio payloads,
 //! prompts or personal data.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
+
+use platform::files;
 
 pub const MAX_BYTES: u64 = 50 * 1024 * 1024;
 pub const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const FILE: &str = "hostd.log";
+/// How long after a rotation that failed the next is tried.
+const ROTATE_AGAIN: Duration = Duration::from_secs(60);
 
 pub struct RotatingLog {
     dir: PathBuf,
@@ -25,6 +28,11 @@ pub struct RotatingLog {
     started: SystemTime,
     max_bytes: u64,
     max_age: Duration,
+    not_before: Option<Instant>,
+}
+
+fn open_file(dir: &Path) -> io::Result<File> {
+    files::open_private(&dir.join(FILE), files::Open::Append)
 }
 
 impl RotatingLog {
@@ -34,12 +42,7 @@ impl RotatingLog {
 
     pub fn open_with(dir: &Path, max_bytes: u64, max_age: Duration) -> io::Result<Self> {
         fs::create_dir_all(dir)?;
-        let path = dir.join(FILE);
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(&path)?;
+        let file = open_file(dir)?;
         let meta = file.metadata()?;
         let started = meta.created().or_else(|_| meta.modified())?;
         let mut log = Self {
@@ -49,6 +52,7 @@ impl RotatingLog {
             started,
             max_bytes,
             max_age,
+            not_before: None,
         };
         log.rotate_if_due()?;
         Ok(log)
@@ -58,15 +62,19 @@ impl RotatingLog {
         let old = SystemTime::now()
             .duration_since(self.started)
             .is_ok_and(|age| age >= self.max_age);
-        if self.size < self.max_bytes && !old {
+        let waiting = self.not_before.is_some_and(|at| Instant::now() < at);
+        if self.size < self.max_bytes && !old || waiting {
             return Ok(());
         }
-        fs::rename(self.dir.join(FILE), self.dir.join(format!("{FILE}.1")))?;
-        self.file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(self.dir.join(FILE))?;
+        // On Windows a program reading the log can hold it in place. Then this
+        // file goes on, rather than a line waiting or being lost.
+        let previous = self.dir.join(format!("{FILE}.1"));
+        if fs::rename(self.dir.join(FILE), previous).is_err() {
+            self.not_before = Some(Instant::now() + ROTATE_AGAIN);
+            return Ok(());
+        }
+        self.not_before = None;
+        self.file = open_file(&self.dir)?;
         self.size = 0;
         self.started = SystemTime::now();
         Ok(())
@@ -141,6 +149,50 @@ mod tests {
         assert!(fs::read_to_string(dir.join("hostd.log.1"))
             .unwrap()
             .contains("first"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rotated_log_starts_a_new_age() {
+        let dir = temp("new-age");
+        let limit = Duration::from_millis(1500);
+        drop(RotatingLog::open_with(&dir, MAX_BYTES, limit).unwrap());
+        std::thread::sleep(limit);
+        let mut log = RotatingLog::open_with(&dir, MAX_BYTES, limit).unwrap();
+        log.write_line("second").unwrap();
+        drop(log);
+        // The next start finds it young, and keeps it.
+        RotatingLog::open_with(&dir, MAX_BYTES, limit).unwrap();
+        let kept = fs::read_to_string(dir.join("hostd.log")).unwrap();
+        assert!(kept.contains("second"), "rotated again: {kept:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A program that shares reading and writing but not renaming, as many do.
+    #[cfg(windows)]
+    #[test]
+    fn a_reader_that_holds_the_log_in_place_costs_no_line_and_no_wait() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp("held");
+        let mut log = RotatingLog::open_with(&dir, 64, MAX_AGE).unwrap();
+        log.write_line("first").unwrap();
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(dir.join("hostd.log"))
+            .unwrap();
+        let started = Instant::now();
+        for i in 0..20 {
+            log.write_line(&format!("line number {i}")).unwrap();
+        }
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let text = fs::read_to_string(dir.join("hostd.log")).unwrap();
+        assert_eq!(text.lines().count(), 21);
+        // Let go, it rotates once the pause is over.
+        drop(reader);
+        log.not_before = Some(Instant::now());
+        log.write_line("last").unwrap();
+        assert_eq!(fs::read_to_string(dir.join("hostd.log")).unwrap(), "last\n");
         let _ = fs::remove_dir_all(&dir);
     }
 }

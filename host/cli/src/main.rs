@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Host CLI: pairing, live snapshots in the foreground, recovery commands, the
-//! LaunchAgent lifecycle and the client of the daemon's control socket. The
-//! daemon (`cyd-hostd`) owns the serial port; while it runs, commands that
-//! need the display go through it and never open the port themselves.
+//! background program's lifecycle and the client of the daemon's control
+//! socket. The daemon (`cyd-hostd`) owns the serial port; while it runs,
+//! commands that need the display go through it and never open the port themselves.
 
+#[cfg(target_os = "macos")]
 mod service;
+#[cfg(windows)]
+mod service_windows;
 
 use cli::hooks;
 
 use std::io;
 use std::process::ExitCode;
-use std::rc::Rc;
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -24,29 +26,14 @@ use hostcore::link::{
 use hostcore::lock::{InstanceLock, LockError};
 use hostcore::paths;
 use metrics::wifi_context::{FixtureProvider, WifiContextProvider};
-use platform_macos::ipc::current_uid;
-use platform_macos::wifi_context_server::{ServerConfig, WifiContextServer};
+use platform::user::UserId;
+use platform::wifi_context_server::{ServerConfig, WifiContextServer};
 use protocol::{CommandOperation, CommandResult};
-use service::{Action, DryRunLaunchctl, Launchctl, ServiceConfig, SystemLaunchctl};
 
-const USAGE: &str = "\
-usage: cyd-host <command> [--port <serial device>]
-
-commands:
-  run                Pair if needed, then send live snapshots once per second in
-                     the foreground. Reconnects (with a new session) if the link
-                     is lost. Refuses while the daemon owns the serial port.
-  unpair             Ask the paired display to forget this Mac.
-  reset-calibration  Ask the paired display to clear touch calibration
-                     and restart into guided calibration.
-  forget             Forget the stored display on this Mac only.
-  status             Print the running daemon's status (one JSON line).
-  monitors           List attached candidate displays (daemon required).
-  pair [--port P]    Ask the daemon to start pairing; confirm the shown code on
-                     the display.
-  pair-cancel        Ask the daemon to abandon a pairing attempt.
-  stop               Ask the daemon to stop cleanly (exit 0; not restarted).
-  service <action>   Manage the per-user LaunchAgent. Actions: install,
+#[cfg(not(windows))]
+macro_rules! service_usage {
+    () => {
+        "  service <action>   Manage the per-user LaunchAgent. Actions: install,
                      uninstall, start, stop, restart, status. Options:
                        --dry-run               print the plist and commands only
                        --no-load               (install) write the plist only
@@ -55,7 +42,49 @@ commands:
                        --launch-agents-dir <d> (default ~/Library/LaunchAgents)
                        --log-dir <d>           (default ~/Library/Logs/CYD System
                                                Monitor)
-  agent-event codex|claude|grok|gemini|opencode busy|idle
+"
+    };
+}
+
+#[cfg(windows)]
+macro_rules! service_usage {
+    () => {
+        "  service <action>   Run the Host in the background for this user, from
+                     sign-in (no administrator, no window). Actions: install,
+                     uninstall, start, stop, restart, status. Options:
+                       --dry-run               print what would be done only
+                       --no-load               (install) do not start now
+                       --daemon-path <path>    installed cyd-hostd.exe, with
+                                               cyd-supervisor.exe beside it
+                                               (default: next to this program)
+                       --log-dir <d>           (default %LOCALAPPDATA%\\CYD
+                                               System Monitor\\logs)
+"
+    };
+}
+
+const USAGE: &str = concat!(
+    "\
+usage: cyd-host <command> [--port <serial device>]
+
+commands:
+  run                Pair if needed, then send live snapshots once per second in
+                     the foreground. Reconnects (with a new session) if the link
+                     is lost. Refuses while the daemon owns the serial port.
+  unpair             Ask the paired display to forget this computer.
+  reset-calibration  Ask the paired display to clear touch calibration
+                     and restart into guided calibration.
+  forget             Forget the stored display on this computer only.
+  status             Print the running daemon's status (one JSON line).
+  monitors           List attached candidate displays (daemon required).
+  pair [--port P]    Ask the daemon to start pairing; confirm the shown code on
+                     the display. A display that already remembers five
+                     computers asks which one to remove.
+  pair-cancel        Ask the daemon to abandon a pairing attempt.
+  stop               Ask the daemon to stop cleanly (exit 0; not restarted).
+",
+    service_usage!(),
+    "  agent-event codex|claude|grok|gemini|opencode busy|idle
                      For an agent's hooks: record that the agent process
                      running the hook is busy or idle (shown on the Agents bar).
                      Reads nothing from the hook's input; always exits 0.
@@ -77,7 +106,8 @@ commands:
 
 When the daemon runs, unpair, reset-calibration and forget are sent to it.
 `service status` exits 0 when the daemon is running and 3 otherwise.
-";
+"
+);
 
 fn port_arg(args: &[String]) -> Option<String> {
     option(args, "--port")
@@ -147,7 +177,7 @@ fn run(port: &str) -> ExitCode {
     let (server, provider): (Option<WifiContextServer>, Box<dyn WifiContextProvider>) =
         match WifiContextServer::start(ServerConfig {
             dir: paths::run_dir(),
-            expected_uid: current_uid(),
+            user: UserId::current(),
             now_ms: clock.now_fn(),
         }) {
             Ok(server) => {
@@ -231,6 +261,13 @@ fn show_reply(reply: io::Result<String>) -> ExitCode {
         Ok(text) => {
             println!("{text}");
             if text.contains("\"ok\":true") {
+                if text.contains("\"cmd\":\"pair_start\"") {
+                    // Beside the reply on stdout, which stays one JSON line.
+                    eprintln!(
+                        "Confirm the code (`cyd-host status`) on the display. A display that \
+                         already remembers five computers asks which one to remove."
+                    );
+                }
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
@@ -323,7 +360,75 @@ fn forget() -> ExitCode {
     }
 }
 
+#[cfg(windows)]
 fn service_command(args: &[String]) -> ExitCode {
+    use service_windows::{Action, RealSystem, ServiceConfig};
+
+    let action = match args.get(1).map(String::as_str) {
+        Some("install") => Action::Install {
+            load: !has(args, "--no-load"),
+        },
+        Some("uninstall") => Action::Uninstall,
+        Some("start") => Action::Start,
+        Some("stop") => Action::Stop,
+        Some("restart") => Action::Restart,
+        Some("status") => Action::Status,
+        _ => {
+            eprintln!(
+                "error: service needs one of install, uninstall, start, stop, restart, status"
+            );
+            eprint!("{USAGE}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let dry_run = has(args, "--dry-run");
+    let config = ServiceConfig {
+        daemon_path: option(args, "--daemon-path")
+            .map(Into::into)
+            .unwrap_or_else(service_windows::default_daemon_path),
+        log_dir: option(args, "--log-dir")
+            .map(Into::into)
+            .unwrap_or_else(paths::log_dir),
+    };
+    if !config.daemon_path.is_absolute() || !config.log_dir.is_absolute() {
+        eprintln!("error: --daemon-path and --log-dir must be absolute paths");
+        return ExitCode::FAILURE;
+    }
+    let run_dir = paths::run_dir();
+    if let Err(error) = paths::check_usable(&run_dir) {
+        eprintln!("error: {error}");
+        return ExitCode::FAILURE;
+    }
+    match service_windows::perform(&config, &RealSystem { run_dir }, action, dry_run) {
+        Ok(report) => {
+            for line in &report.lines {
+                println!("{line}");
+            }
+            if dry_run {
+                println!("dry run: nothing was written, started or stopped");
+            }
+            let Some(status) = report.status else {
+                return ExitCode::SUCCESS;
+            };
+            println!("{}", status.describe());
+            if action == Action::Status && !status.running() {
+                ExitCode::from(3)
+            } else {
+                ExitCode::SUCCESS
+            }
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn service_command(args: &[String]) -> ExitCode {
+    use service::{Action, DryRunLaunchctl, Launchctl, ServiceConfig, SystemLaunchctl};
+    use std::rc::Rc;
+
     let action = match args.get(1).map(String::as_str) {
         Some("install") => Action::Install {
             load: !has(args, "--no-load"),
@@ -349,11 +454,11 @@ fn service_command(args: &[String]) -> ExitCode {
             .unwrap_or_else(service::default_daemon_path),
         launch_agents_dir: option(args, "--launch-agents-dir")
             .map(Into::into)
-            .unwrap_or_else(paths::launch_agents_dir),
+            .unwrap_or_else(service::default_launch_agents_dir),
         log_dir: option(args, "--log-dir")
             .map(Into::into)
             .unwrap_or_else(paths::log_dir),
-        uid: current_uid(),
+        uid: UserId::current().uid().unwrap_or_default(),
     };
     if !config.daemon_path.is_absolute() {
         eprintln!("error: --daemon-path must be an absolute path");
@@ -402,35 +507,45 @@ fn service_command(args: &[String]) -> ExitCode {
 /// problem is ignored and the exit status is always 0 (a non-zero status from a
 /// pre-tool hook would block the tool).
 fn agent_event(args: &[String]) -> ExitCode {
-    use io::{IsTerminal, Read};
-    use metrics::agents::HookActivity;
-    // Agents write JSON (which can include the prompt) to a hook's stdin; drain
-    // it unread so the writer never sees a broken pipe.
-    let stdin = io::stdin();
-    if !stdin.is_terminal() {
-        let _ = io::copy(&mut stdin.lock().take(1 << 20), &mut io::sink());
+    record_agent_event(args);
+    drain_stdin(Duration::from_secs(2));
+    ExitCode::SUCCESS
+}
+
+/// Agents write JSON (which can include the prompt) to a hook's stdin; drain it
+/// unread so the writer never sees a broken pipe. One that never closes it is
+/// not waited for longer than `limit`.
+fn drain_stdin(limit: Duration) {
+    use io::IsTerminal;
+    if io::stdin().is_terminal() {
+        return;
     }
+    let (done, drained) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+        let _ = done.send(());
+    });
+    let _ = drained.recv_timeout(limit);
+}
+
+fn record_agent_event(args: &[String]) {
+    use metrics::agents::HookActivity;
     let activity = match (
         args.get(1).map(String::as_str),
         args.get(2).map(String::as_str),
     ) {
         (Some(agent), Some("busy")) => (agent, HookActivity::Busy),
         (Some(agent), Some("idle")) => (agent, HookActivity::Idle),
-        _ => return ExitCode::SUCCESS,
+        _ => return,
     };
     let (agent, activity) = activity;
     let Some(agent) = metrics::agents::Agent::from_slug(agent) else {
-        return ExitCode::SUCCESS;
+        return;
     };
-    if let Some(pid) = platform_macos::agents::hook_caller_pid(agent) {
-        let _ = platform_macos::agents::record_hook_event(
-            &paths::agent_events_dir(),
-            agent,
-            pid,
-            activity,
-        );
+    if let Some(pid) = platform::agents::hook_caller_pid(agent) {
+        let _ =
+            platform::agents::record_hook_event(&paths::agent_events_dir(), agent, pid, activity);
     }
-    ExitCode::SUCCESS
 }
 
 fn main() -> ExitCode {

@@ -3,7 +3,7 @@
 //! Root storage (group key 6).
 
 use metrics::Collector;
-use platform_macos::storage::{StorageCollector, StorageReading};
+use platform::storage::{StorageCollector, StorageReading};
 use protocol::{Availability, Snapshot, StorageSnapshot};
 
 use super::{availability, without_value, worst, Group, Report};

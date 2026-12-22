@@ -9,6 +9,8 @@
 //! depth and node limits, and every extracted field is type- and range-checked
 //! so a wrong or missing field makes only that field unavailable.
 
+use crate::{MetricAvailability, MetricSample};
+
 /// Largest `system_profiler` output that is parsed; anything bigger is refused.
 pub const MAX_PROFILER_BYTES: usize = 256 * 1024;
 const MAX_JSON_DEPTH: usize = 24;
@@ -69,6 +71,145 @@ pub enum ProfileError {
     NoPowerSection,
     /// A battery entry with none of maximum capacity, condition, or cycles.
     NoUsableFields,
+}
+
+/// Why a run of the slow condition source gave no profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileFailure {
+    Profile(ProfileError),
+    Spawn,
+    Timeout,
+    ExitStatus,
+}
+
+/// What the power-source API said about an internal battery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChargeProbe {
+    NoBattery,
+    Battery(BatteryChargeReading),
+    Failed,
+}
+
+/// CPU package and GPU power draw in milliwatts (W11), collected only on a
+/// batteryless host. Missing sources carry an explicit availability and never
+/// collapse to 0 W.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PowerReading {
+    pub cpu: MetricSample<u32>,
+    pub gpu: MetricSample<u32>,
+}
+
+/// Classification of one formatted PDH Energy Meter item's status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PdhItemError {
+    /// First sample, negative counter delta, or no data yet: retry next second.
+    Transient,
+    /// Unexpected PDH status or impossible reading.
+    Error,
+}
+
+/// Classification of one GPU power query failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuPowerError {
+    Unsupported,
+    TemporarilyUnavailable,
+    Error,
+}
+
+/// True only for `RAPL_Package<digits>_PKG` instances (case-insensitive),
+/// excluding `_Total` (which reads 0 on AMD desktop systems) and per-core
+/// (`..._CORE*`) or sub-domain (`..._PP0`, `..._DRAM`) counters that overlap
+/// the package total.
+pub fn is_rapl_package_instance(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let Some(middle) = lower
+        .strip_prefix("rapl_package")
+        .and_then(|rest| rest.strip_suffix("_pkg"))
+    else {
+        return false;
+    };
+    !middle.is_empty() && middle.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Converts a formatted PDH milliwatt reading to `u32`, rejecting NaN,
+/// infinity, negative values, and values above `u32::MAX`.
+pub fn pdh_milliwatts(value: f64) -> Option<u32> {
+    if !value.is_finite() || !(0.0..=f64::from(u32::MAX)).contains(&value) {
+        return None;
+    }
+    Some(value.round() as u32)
+}
+
+/// Sums the `RAPL_Package*_PKG` instances of Windows' `Energy Meter` counter
+/// set. Returns `Unsupported` when no package instance exists,
+/// `TemporarilyUnavailable` if any package item is waiting on a baseline or
+/// had a transient delta fault, and `Error` on an invalid reading.
+pub fn sum_package_power(items: &[(&str, Result<f64, PdhItemError>)]) -> MetricSample<u32> {
+    let mut matched = false;
+    let mut sum = 0u32;
+    let mut any_transient = false;
+    let mut any_error = false;
+    for (name, reading) in items {
+        if !is_rapl_package_instance(name) {
+            continue;
+        }
+        matched = true;
+        match reading {
+            Ok(value) => match pdh_milliwatts(*value) {
+                Some(mw) => sum = sum.saturating_add(mw),
+                None => any_error = true,
+            },
+            Err(PdhItemError::Transient) => any_transient = true,
+            Err(PdhItemError::Error) => any_error = true,
+        }
+    }
+    if !matched {
+        return MetricSample::unavailable(MetricAvailability::Unsupported);
+    }
+    if any_error {
+        return MetricSample::unavailable(MetricAvailability::Error);
+    }
+    if any_transient {
+        return MetricSample::unavailable(MetricAvailability::TemporarilyUnavailable);
+    }
+    MetricSample::available(sum)
+}
+
+/// Sums per-GPU milliwatt readings across all detected NVIDIA GPUs. An empty
+/// slice is `Absent` (no GPU), never 0 W.
+pub fn sum_gpu_power(readings: &[Result<u32, GpuPowerError>]) -> MetricSample<u32> {
+    if readings.is_empty() {
+        return MetricSample::unavailable(MetricAvailability::Absent);
+    }
+    let mut sum = 0u32;
+    let mut any_ok = false;
+    let mut any_unsupported = false;
+    let mut any_transient = false;
+    let mut any_error = false;
+    for reading in readings {
+        match reading {
+            Ok(mw) => {
+                sum = sum.saturating_add(*mw);
+                any_ok = true;
+            }
+            Err(GpuPowerError::Unsupported) => any_unsupported = true,
+            Err(GpuPowerError::TemporarilyUnavailable) => any_transient = true,
+            Err(GpuPowerError::Error) => any_error = true,
+        }
+    }
+    if any_error {
+        return MetricSample::unavailable(MetricAvailability::Error);
+    }
+    if any_transient {
+        return MetricSample::unavailable(MetricAvailability::TemporarilyUnavailable);
+    }
+    if any_ok {
+        return MetricSample::available(sum);
+    }
+    if any_unsupported {
+        return MetricSample::unavailable(MetricAvailability::Unsupported);
+    }
+    MetricSample::unavailable(MetricAvailability::Absent)
 }
 
 /// Charge and state from the raw values of an internal-battery power source.
@@ -666,6 +807,86 @@ mod tests {
                 .unwrap()
                 .per_mille,
             500
+        );
+    }
+
+    #[test]
+    fn rapl_package_filter_keeps_only_package_instances() {
+        for good in [
+            "RAPL_Package0_PKG",
+            "RAPL_Package1_PKG",
+            "rapl_package12_pkg",
+        ] {
+            assert!(is_rapl_package_instance(good), "{good}");
+        }
+        for bad in [
+            "_Total",
+            "RAPL_Package0_CORE0",
+            "RAPL_Package0_CORE",
+            "RAPL_Package0_PP0",
+            "RAPL_Package0_DRAM",
+            "RAPL_Package_PKG",
+            "RAPL_Package0_PKG_EXTRA",
+            "",
+        ] {
+            assert!(!is_rapl_package_instance(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn package_power_sums_packages_and_classifies_missing_or_bad_items() {
+        assert_eq!(
+            sum_package_power(&[
+                ("_Total", Ok(0.0)),
+                ("RAPL_Package0_CORE0", Ok(99_999.0)),
+                ("RAPL_Package0_PKG", Ok(25_313.4)),
+                ("RAPL_Package1_PKG", Ok(14_686.6)),
+            ]),
+            MetricSample::available(40_000)
+        );
+        assert_eq!(
+            sum_package_power(&[("_Total", Ok(0.0)), ("RAPL_Package0_CORE0", Ok(5_000.0))]),
+            MetricSample::unavailable(MetricAvailability::Unsupported)
+        );
+        assert_eq!(
+            sum_package_power(&[("RAPL_Package0_PKG", Err(PdhItemError::Transient))]),
+            MetricSample::unavailable(MetricAvailability::TemporarilyUnavailable)
+        );
+        assert_eq!(
+            sum_package_power(&[("RAPL_Package0_PKG", Ok(-1.0))]),
+            MetricSample::unavailable(MetricAvailability::Error)
+        );
+        assert_eq!(
+            sum_package_power(&[("RAPL_Package0_PKG", Ok(f64::NAN))]),
+            MetricSample::unavailable(MetricAvailability::Error)
+        );
+        assert_eq!(
+            sum_package_power(&[("RAPL_Package0_PKG", Err(PdhItemError::Error))]),
+            MetricSample::unavailable(MetricAvailability::Error)
+        );
+    }
+
+    #[test]
+    fn gpu_power_sums_gpus_and_never_reports_missing_as_zero() {
+        assert_eq!(
+            sum_gpu_power(&[]),
+            MetricSample::unavailable(MetricAvailability::Absent)
+        );
+        assert_eq!(
+            sum_gpu_power(&[Ok(34_560), Ok(15_440)]),
+            MetricSample::available(50_000)
+        );
+        assert_eq!(
+            sum_gpu_power(&[Err(GpuPowerError::Unsupported)]),
+            MetricSample::unavailable(MetricAvailability::Unsupported)
+        );
+        assert_eq!(
+            sum_gpu_power(&[Ok(34_560), Err(GpuPowerError::TemporarilyUnavailable)]),
+            MetricSample::unavailable(MetricAvailability::TemporarilyUnavailable)
+        );
+        assert_eq!(
+            sum_gpu_power(&[Ok(34_560), Err(GpuPowerError::Error)]),
+            MetricSample::unavailable(MetricAvailability::Error)
         );
     }
 }

@@ -4,10 +4,11 @@
 //! with. Confirmation data, not secrets: a plain file in the user's home.
 
 use std::fs;
-use std::io::{self, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use platform::{files, paths, random};
 
 const FILE: &str = "identity";
 
@@ -19,15 +20,15 @@ pub struct Identity {
 
 pub fn random_bytes<const N: usize>() -> io::Result<[u8; N]> {
     let mut bytes = [0u8; N];
-    fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    random::fill(&mut bytes)?;
     Ok(bytes)
 }
 
-/// The Host's state directory: `$CYD_HOME`, else `~/.cyd-host`.
+/// The Host's state directory: `$CYD_HOME`, else the platform's.
 pub fn state_dir() -> PathBuf {
     std::env::var_os("CYD_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cyd-host")))
+        .or_else(|| paths::state_dir().ok())
         .unwrap_or_else(|| PathBuf::from(".cyd-host"))
 }
 
@@ -134,11 +135,7 @@ fn write_temporary(dir: &Path, identity: &Identity) -> io::Result<PathBuf> {
         .map_or(0, |d| d.as_nanos());
     let temporary = dir.join(format!(".{FILE}.{}.{nanos}.tmp", std::process::id()));
     let result = (|| {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temporary)?;
+        let mut file = files::open_private(&temporary, files::Open::New)?;
         file.write_all(contents(identity).as_bytes())?;
         file.sync_all()
     })();
@@ -178,7 +175,7 @@ fn create_in(dir: &Path, identity: &Identity) -> io::Result<()> {
 /// torn file.
 pub fn save_in(dir: &Path, identity: &Identity) -> io::Result<()> {
     let temporary = write_temporary(dir, identity)?;
-    if let Err(e) = fs::rename(&temporary, dir.join(FILE)) {
+    if let Err(e) = files::replace(&temporary, &dir.join(FILE)) {
         let _ = fs::remove_file(&temporary);
         return Err(e);
     }
@@ -195,7 +192,6 @@ pub fn short_form(identity: &[u8; 16]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("cyd-id-{name}-{}", std::process::id()));
@@ -204,7 +200,7 @@ mod tests {
         dir
     }
 
-    fn files(dir: &Path) -> Vec<String> {
+    fn names(dir: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -219,15 +215,8 @@ mod tests {
         let created = load_or_create_in(&dir).unwrap();
         assert_eq!(created.device, None);
         assert_eq!(load_or_create_in(&dir).unwrap(), created, "it is kept");
-        assert_eq!(
-            fs::metadata(dir.join("identity"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
-        assert_eq!(files(&dir), ["identity"], "no temp file is left behind");
+        assert!(files::is_private(&dir.join("identity")).unwrap());
+        assert_eq!(names(&dir), ["identity"], "no temp file is left behind");
         let _ = fs::remove_dir_all(dir.parent().unwrap());
     }
 
@@ -246,7 +235,7 @@ mod tests {
         let error = create_in(&dir, &ours).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(load_or_create_in(&dir).unwrap(), theirs);
-        assert_eq!(files(&dir), ["identity"]);
+        assert_eq!(names(&dir), ["identity"]);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -314,15 +303,8 @@ mod tests {
         identity.device = Some([8; 16]);
         save_in(&dir, &identity).unwrap();
         assert_eq!(load_or_create_in(&dir).unwrap(), identity);
-        assert_eq!(files(&dir), ["identity"]);
-        assert_eq!(
-            fs::metadata(dir.join("identity"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
+        assert_eq!(names(&dir), ["identity"]);
+        assert!(files::is_private(&dir.join("identity")).unwrap());
         // A failed save changes nothing: here the directory cannot be made.
         let blocked = dir.join("identity").join("sub");
         assert!(save_in(&blocked, &identity).is_err());

@@ -1,0 +1,140 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe",
+            "args": [
+              "agent-event",
+              "grok",
+              "busy"
+            ]
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe",
+            "args": [
+              "agent-event",
+              "grok",
+              "busy"
+            ]
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe",
+            "args": [
+              "agent-event",
+              "grok",
+              "busy"
+            ]
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe",
+            "args": [
+              "agent-event",
+              "grok",
+              "busy"
+            ]
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "permission_prompt|idle_prompt",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe",
+            "args": [
+              "agent-event",
+              "grok",
+              "idle"
+            ]
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe",
+            "args": [
+              "agent-event",
+              "grok",
+              "idle"
+            ]
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe",
+            "args": [
+              "agent-event",
+              "grok",
+              "idle"
+            ]
+          }
+        ]
+      }
+    ],
+    "StopCancelled": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe",
+            "args": [
+              "agent-event",
+              "grok",
+              "idle"
+            ]
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe",
+            "args": [
+              "agent-event",
+              "grok",
+              "idle"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

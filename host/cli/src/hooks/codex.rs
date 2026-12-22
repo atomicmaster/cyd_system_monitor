@@ -15,6 +15,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use super::adapters::is_ours;
 use super::json::{self, Json};
 
 /// The whole exchange with `codex app-server` is bounded to this long.
@@ -27,8 +28,13 @@ pub struct CodexHook {
     /// `trusted`, `untrusted`, `modified` or `managed`.
     pub trust_status: String,
     pub current_hash: String,
-    /// Its command is one of ours (`agent-event codex `).
-    pub ours: bool,
+    pub command: String,
+}
+
+impl CodexHook {
+    fn is_ours(&self) -> bool {
+        is_ours(&self.command, "codex")
+    }
 }
 
 pub trait CodexRpc {
@@ -38,11 +44,16 @@ pub trait CodexRpc {
     fn grant(&self, home: &Path, grants: &[(String, String)]) -> Result<(), String>;
 }
 
-/// Hooks of ours that Codex would not run, as `(key, current hash)`.
-pub fn needs_grant(hooks: &[CodexHook]) -> Vec<(String, String)> {
+/// Hooks that Codex would not run, as `(key, current hash)`, of those whose
+/// whole command is one `installed` just wrote. Trust lets a command run, so
+/// one that only resembles ours gets none.
+pub fn needs_grant(hooks: &[CodexHook], installed: &[String]) -> Vec<(String, String)> {
     hooks
         .iter()
-        .filter(|h| h.ours && matches!(h.trust_status.as_str(), "untrusted" | "modified"))
+        .filter(|h| {
+            installed.contains(&h.command)
+                && matches!(h.trust_status.as_str(), "untrusted" | "modified")
+        })
         .filter(|h| !h.current_hash.is_empty())
         .map(|h| (h.key.clone(), h.current_hash.clone()))
         .collect()
@@ -50,7 +61,7 @@ pub fn needs_grant(hooks: &[CodexHook]) -> Vec<(String, String)> {
 
 /// One line of status text for the trust of our hooks.
 pub fn describe(hooks: &[CodexHook]) -> String {
-    let ours: Vec<&CodexHook> = hooks.iter().filter(|h| h.ours).collect();
+    let ours: Vec<&CodexHook> = hooks.iter().filter(|h| h.is_ours()).collect();
     if ours.is_empty() {
         return "no cyd-host hooks loaded by Codex".to_string();
     }
@@ -85,10 +96,25 @@ pub struct AppServer {
 impl Default for AppServer {
     fn default() -> Self {
         AppServer {
-            program: "codex".into(),
+            program: codex_program(),
             timeout: TIMEOUT,
         }
     }
+}
+
+#[cfg(not(windows))]
+fn codex_program() -> OsString {
+    "codex".into()
+}
+
+/// On Windows only a `codex.exe` on the agent allowlist: a name searched on
+/// `PATH`, or in the current directory, could be anyone's. Empty when there is
+/// none.
+#[cfg(windows)]
+fn codex_program() -> OsString {
+    platform::agents::installed_codex()
+        .map(Into::into)
+        .unwrap_or_default()
 }
 
 /// One line from the app server, or the news that one was too long to read.
@@ -147,6 +173,9 @@ fn object(fields: Vec<(&str, Json)>) -> Json {
 
 impl Session {
     fn start(server: &AppServer) -> Result<Session, String> {
+        if server.program.is_empty() {
+            return Err("cannot run codex: no codex.exe on the agent allowlist".to_string());
+        }
         let mut child = Command::new(&server.program)
             .arg("app-server")
             .stdin(Stdio::piped())
@@ -255,7 +284,11 @@ fn parse_hooks(result: &Json) -> Result<Vec<CodexHook>, String> {
                     .and_then(Json::as_str)
                     .unwrap_or_default()
                     .to_string(),
-                ours: json::compact(hook).contains("agent-event codex "),
+                command: hook
+                    .get("command")
+                    .and_then(Json::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
             })
         })
         .collect())
@@ -296,16 +329,18 @@ impl CodexRpc for AppServer {
 #[cfg(test)]
 pub mod tests {
     use std::cell::RefCell;
-    use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    /// What the macOS form writes for `/opt/cyd/cyd-host`.
+    pub const OURS: &str = "'/opt/cyd/cyd-host' agent-event codex busy 2>/dev/null || true";
 
     pub fn hook(key: &str, status: &str, ours: bool) -> CodexHook {
         CodexHook {
             key: key.to_string(),
             trust_status: status.to_string(),
             current_hash: format!("sha256:{key}"),
-            ours,
+            command: if ours { OURS } else { "herdr notify" }.to_string(),
         }
     }
 
@@ -336,7 +371,7 @@ pub mod tests {
             hook("e", "managed", true),
         ];
         assert_eq!(
-            needs_grant(&hooks),
+            needs_grant(&hooks, &[OURS.into()]),
             [
                 ("b".to_string(), "sha256:b".to_string()),
                 ("c".to_string(), "sha256:c".to_string())
@@ -344,7 +379,11 @@ pub mod tests {
         );
         let mut empty_hash = hook("f", "untrusted", true);
         empty_hash.current_hash.clear();
-        assert!(needs_grant(&[empty_hash]).is_empty());
+        assert!(needs_grant(&[empty_hash], &[OURS.into()]).is_empty());
+        // Our words in someone else's command earn it nothing.
+        let mut alike = hook("g", "untrusted", true);
+        alike.command = "echo agent-event codex busy".into();
+        assert!(needs_grant(&[alike], &[OURS.into()]).is_empty());
     }
 
     #[test]
@@ -385,12 +424,13 @@ pub mod tests {
         .unwrap();
         let hooks = parse_hooks(&reply).unwrap();
         assert_eq!(hooks.len(), 2);
-        assert!(hooks[0].ours && !hooks[1].ours);
+        assert!(hooks[0].is_ours() && !hooks[1].is_ours());
         assert_eq!(hooks[0].current_hash, "sha256:1");
         assert!(parse_hooks(&json::parse("{}").unwrap()).is_err());
         assert!(parse_hooks(&json::parse(r#"{"data":[]}"#).unwrap()).is_err());
     }
 
+    #[cfg(unix)]
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("cyd-codex-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -398,13 +438,16 @@ pub mod tests {
         dir
     }
 
+    #[cfg(unix)]
     fn script(dir: &Path, body: &str) -> OsString {
+        use std::os::unix::fs::PermissionsExt;
         let path = dir.join("codex");
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path.into()
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_app_server_exchange_lists_and_grants() {
         let dir = scratch("exchange");
@@ -432,7 +475,7 @@ esac"#,
                 key: "k1".into(),
                 trust_status: "untrusted".into(),
                 current_hash: "h1".into(),
-                ours: true,
+                command: "x agent-event codex busy".into(),
             }]
         );
         server
@@ -481,6 +524,7 @@ esac"#,
         assert!(matches!(next_line(&mut over, 16), Some(Line::TooLong)));
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_oversized_reply_from_codex_is_an_error_not_a_wait() {
         let dir = scratch("oversized");
@@ -500,6 +544,7 @@ esac"#,
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_silent_codex_times_out_and_is_killed() {
         let dir = scratch("silent");
@@ -528,6 +573,7 @@ esac"#,
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn errors_exits_and_a_missing_program_are_reported_not_raised() {
         let dir = scratch("errors");

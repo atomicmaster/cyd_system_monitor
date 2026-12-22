@@ -3,7 +3,7 @@
 //! CPU (always sent, snapshot keys 0-4).
 
 use metrics::Collector;
-use platform_macos::cpu::CpuCollector;
+use platform::cpu::CpuCollector;
 use protocol::{CpuSnapshot, Freshness, Snapshot};
 
 use super::{availability, Group, Report};

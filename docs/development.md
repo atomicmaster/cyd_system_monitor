@@ -86,6 +86,40 @@ not to building them.
 
 If an OS Python upgrade leaves ESP-IDF looking for a missing Python environment, set `IDF_PYTHON_ENV_PATH` to an existing `~/.espressif/python_env/idf5.3_py3.*_env` before sourcing `export.sh`, or run ESP-IDF's `install.sh esp32` to create a new environment.
 
+## Windows
+
+The protocol, simulator, host and firmware lanes run on Windows.
+
+Prerequisites:
+
+- [Git for Windows](https://gitforwindows.org), for Git Bash.
+- Visual Studio Build Tools with "Desktop development with C++". It supplies
+  `cl`, CMake and Ninja. `tools/dev/common.sh` imports them into Git Bash, so no
+  Developer Prompt is needed. A `cmake` or `ninja` already on `PATH` keeps
+  priority.
+- Rust: `winget install Rustlang.Rustup`.
+- Python 3.11 or newer that answers to `python3`. The Microsoft Store build
+  does; the python.org installer provides only `python` and `py`.
+
+Run `./dev` from Git Bash, or `.\dev.ps1` from PowerShell with the same
+arguments. A bare `bash` in PowerShell can start WSL, which `dev.ps1` avoids. If
+PowerShell refuses to run scripts, use
+`powershell -ExecutionPolicy Bypass -File dev.ps1 <arguments>`.
+
+`./dev check firmware` runs the native domain tests only. The ESP32 image needs
+ESP-IDF, which does not run in Git Bash: build it from an ESP-IDF PowerShell
+with `idf.py build` in `firmware/`. `./dev build all` therefore fails in its
+firmware lane under Git Bash.
+
+The `macos` lane needs Swift and macOS frameworks, so `./dev build all` and
+`./dev check all` skip it and say so. To compile-check the Host's macOS code
+from Windows, without a linker:
+
+```sh
+rustup target add aarch64-apple-darwin
+cd host && cargo clippy --workspace --all-targets --target aarch64-apple-darwin -- -D warnings
+```
+
 ## Target-script exit codes
 
 Every `tools/dev/*.sh` function (`doctor`, `build`, `check`, `run`) returns a
@@ -166,6 +200,8 @@ cyd-host unpair|reset-calibration --port ...                       # recovery co
 ```
 
 First pairing needs a touch on the display within 60 s; see `docs/tickets/TB02.md` for the operator steps.
+The display remembers up to five computers and connects to any of them without a
+touch; with five stored, pairing another also asks which one to remove.
 
 ## Board sessions
 

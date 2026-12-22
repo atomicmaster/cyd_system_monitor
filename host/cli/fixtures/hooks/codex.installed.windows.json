@@ -1,0 +1,97 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "herdr agent report --agent codex --state working"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Windows\\System32\\cmd.exe /d /c call \"C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe\" agent-event codex busy",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "herdr agent report --agent codex --state idle"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Windows\\System32\\cmd.exe /d /c call \"C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe\" agent-event codex idle",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Windows\\System32\\cmd.exe /d /c call \"C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe\" agent-event codex busy",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Windows\\System32\\cmd.exe /d /c call \"C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe\" agent-event codex busy",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Windows\\System32\\cmd.exe /d /c call \"C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe\" agent-event codex idle",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Windows\\System32\\cmd.exe /d /c call \"C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe\" agent-event codex idle",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Windows\\System32\\cmd.exe /d /c call \"C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe\" agent-event codex idle",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}

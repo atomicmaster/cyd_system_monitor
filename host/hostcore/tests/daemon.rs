@@ -7,7 +7,6 @@
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -18,10 +17,12 @@ use hostcore::control::{request, simple_request};
 use hostcore::daemon::{Clock, Daemon, DaemonConfig, PortDiscovery, PortOpener, StartError};
 use hostcore::hooks::{HookReport, HooksProbe};
 use hostcore::identity::Identity;
-use hostcore::link::{Channel, ConnectOptions, Link, Progress};
+use hostcore::link::{Channel, ConnectOptions, Link, LinkError, Progress};
 use hostcore::logging::Logger;
+use platform::ipc::Stream;
 use protocol::{decode, Message, MessageType};
 use protocol::{CommandOperation, CommandResult};
+use transport::client::Refusal;
 
 const PORT: &str = "/dev/cu.usbserial-FAKE";
 
@@ -29,7 +30,9 @@ fn link_cli() -> PathBuf {
     if let Ok(path) = std::env::var("CYD_LINK_CLI") {
         return path.into();
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../firmware/domain/tests/build/link_cli")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../firmware/domain/tests/build/link_cli")
+        .with_extension(std::env::consts::EXE_EXTENSION)
 }
 
 struct DeviceProcess {
@@ -40,6 +43,8 @@ struct DeviceProcess {
     paired: bool,
     seen: bool,
     phase: u32,
+    /// The `hosts=` field: the remembered computers' labels, in hex.
+    hosts: String,
     pushes: u64,
     /// The board's UART: `false` is the ASCII dev console (frames are text
     /// to it), `true` once it has seen a `CYD:LINK` line, until a reset.
@@ -88,6 +93,7 @@ impl DeviceProcess {
                 self.paired = field("paired") == "1";
                 self.seen = field("seen") == "1";
                 self.phase = field("phase").parse().unwrap();
+                self.hosts = field("hosts").into();
                 return;
             }
         }
@@ -189,6 +195,7 @@ impl FakeDevice {
                 paired: false,
                 seen: false,
                 phase: 0,
+                hosts: String::new(),
                 pushes: 0,
                 link_mode: false,
                 line: Vec::new(),
@@ -252,6 +259,15 @@ impl FakeDevice {
             .lock()
             .unwrap()
             .command(&format!("CONFIRM {}", u8::from(accept)));
+    }
+
+    /// The Operator removes the last connected computer by touch.
+    fn forget_latest(&self) {
+        self.process.lock().unwrap().command("FORGET 0");
+    }
+
+    fn hosts(&self) -> String {
+        self.process.lock().unwrap().hosts.clone()
     }
 
     fn state(&self) -> (bool, bool, u64) {
@@ -346,7 +362,12 @@ struct Rig {
 
 fn temp_dir(name: &str) -> PathBuf {
     // `sun_path` is short on macOS: keep the run directory path small.
-    let dir = std::path::Path::new("/tmp").join(format!("cyd-it-{name}-{}", std::process::id()));
+    let base = if cfg!(unix) {
+        "/tmp".into()
+    } else {
+        std::env::temp_dir()
+    };
+    let dir = base.join(format!("cyd-it-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -557,7 +578,7 @@ fn a_second_daemon_is_refused_while_the_first_runs_and_allowed_after() {
         .is_ok());
 }
 
-fn send_provider(stream: &mut UnixStream, lines: &[&str]) {
+fn send_provider(stream: &mut Stream, lines: &[&str]) {
     for line in lines {
         stream.write_all(line.as_bytes()).unwrap();
         stream.write_all(b"\n").unwrap();
@@ -571,10 +592,10 @@ const CONTEXT: &str = r#"{"v":1,"type":"context","seq":2,"t_ms":1000,"age_ms":0,
 #[test]
 fn provider_context_degrades_to_error_after_15_s_of_silence_or_disconnect() {
     let rig = Rig::new("provider");
-    let provider_socket = rig.run_dir().join("wifi-context.sock");
+    let connect = |rig: &Rig| Stream::connect(&rig.run_dir(), "wifi-context.sock").unwrap();
 
     // Silent but connected provider.
-    let mut stream = UnixStream::connect(&provider_socket).unwrap();
+    let mut stream = connect(&rig);
     send_provider(&mut stream, &[HELLO, PERMISSION, CONTEXT]);
     let status = rig.wait_status("available context", |s| {
         field(s, "availability") == "available"
@@ -613,7 +634,7 @@ fn provider_context_degrades_to_error_after_15_s_of_silence_or_disconnect() {
     // A provider that goes away: the value ages out the same way, and the
     // daemon carries on.
     let rig2 = Rig::new("provider2");
-    let mut stream = UnixStream::connect(rig2.run_dir().join("wifi-context.sock")).unwrap();
+    let mut stream = connect(&rig2);
     send_provider(&mut stream, &[HELLO, PERMISSION, CONTEXT]);
     rig2.wait_status("available context", |s| {
         field(s, "availability") == "available"
@@ -626,7 +647,7 @@ fn provider_context_degrades_to_error_after_15_s_of_silence_or_disconnect() {
     assert!(rig2.ask(&simple_request("status")).contains("\"ok\":true"));
 
     // A provider that never spoke a valid line is counted, not fatal.
-    let mut junk = UnixStream::connect(&provider_socket).unwrap();
+    let mut junk = connect(&rig);
     send_provider(&mut junk, &["garbage"]);
     rig.wait_status("malformed counted", |s| field(s, "malformed") != "0");
 }
@@ -639,7 +660,7 @@ fn closing_and_reopening_status_clients_does_not_disturb_the_snapshot_loop() {
     let (sessions, snapshots) = (number(&first, "sessions"), number(&first, "snapshots"));
     assert_eq!(sessions, 1);
     for round in 0..30 {
-        let mut stream = UnixStream::connect(rig.run_dir().join("control.sock")).unwrap();
+        let mut stream = Stream::connect(&rig.run_dir(), "control.sock").unwrap();
         match round % 3 {
             0 => {}                                                    // connect and hang up at once
             1 => stream.write_all(b"{\"v\":1,\"cmd\":\"sta").unwrap(), // half a request
@@ -752,8 +773,10 @@ fn the_stop_command_ends_the_daemon_cleanly_and_releases_everything() {
         std::thread::sleep(Duration::from_millis(20));
     }
     rig.daemon.take().unwrap().shutdown();
-    assert!(!rig.run_dir().join("control.sock").exists());
-    assert!(!rig.run_dir().join("wifi-context.sock").exists());
+    for socket in ["control.sock", "wifi-context.sock"] {
+        let gone = Stream::connect(&rig.run_dir(), socket).err().unwrap();
+        assert_eq!(gone.kind(), io::ErrorKind::NotFound, "{socket}");
+    }
     assert!(!hostcore::lock::InstanceLock::is_held(&rig.run_dir()));
 }
 
@@ -981,6 +1004,84 @@ fn a_declined_pairing_is_an_explicit_refusal_and_parks_the_port() {
     assert_eq!(number(&rig.status(), "sessions"), 1, "not retried");
 }
 
+/// One display moves from computer A to B by a touch, and back to A without one.
+#[test]
+fn a_display_moves_back_to_a_computer_it_remembers_without_a_touch() {
+    let mut a = Rig::new("switch-a");
+    a.pair();
+    a.daemon.take().unwrap().shutdown();
+
+    let start = |name: &str, dir: &Path| Rig {
+        dir: dir.to_owned(),
+        device: a.device.clone(),
+        clock: Clock::new(),
+        daemon: Some(Daemon::start(config(dir, &a.device, &Clock::new())).expect(name)),
+    };
+
+    let b_dir = temp_dir("switch-b");
+    let mut b = start("daemon b", &b_dir);
+    b.pair();
+    b.daemon.take().unwrap().shutdown();
+    assert_eq!(a.device.hosts().split(',').count(), 2);
+
+    let back = start("daemon a again", &a.dir);
+    let status = back.wait_status("A without a touch", |s| {
+        field(s, "state") == "paired_connected" && field(s, "snapshots") != "0"
+    });
+    assert_eq!(field(&status, "pairing_code"), "null");
+}
+
+#[test]
+fn the_daemon_tells_the_display_this_computers_name() {
+    let rig = Rig::new("name");
+    rig.pair();
+    let name = transport::client::wire_name(&platform::computer::hostname());
+    assert!(
+        !name.is_empty(),
+        "this computer has no usable name to test with"
+    );
+    // Never printed: a host name often holds a person's name.
+    assert!(rig.device.hosts() == to_hex(name.as_bytes()));
+}
+
+#[test]
+fn a_computer_removed_while_connected_stops_until_the_operator_pairs_again() {
+    let rig = Rig::new("removed");
+    rig.pair();
+    rig.wait_status("snapshots", |s| field(s, "snapshots") != "0");
+
+    rig.device.forget_latest();
+    let status = rig.wait_status("the removal", |s| field(s, "state") == "pairing_required");
+    assert!(detail(&status).contains("does not remember"), "{status}");
+    assert!(detail(&status).contains("cyd-host pair"), "{status}");
+    assert!(status.contains("\"metrics\":{}"), "no stale summary");
+    // Parked: nothing more is sent and the port is not opened again.
+    let (_, _, pushes) = rig.device.state();
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert_eq!(rig.device.state().2, pushes, "nothing more was sent");
+    let status = rig.status();
+    assert_eq!(field(&status, "state"), "pairing_required");
+    assert_eq!(number(&status, "sessions"), 1);
+
+    // A replug tries the stored display once; it says the same, and no prompt.
+    rig.device.unplug();
+    rig.wait_status("the loss", |s| field(s, "state") == "no_device");
+    rig.device.plug();
+    rig.wait_status("the refusal again", |s| {
+        number(s, "sessions") == 2
+            && field(s, "state") == "pairing_required"
+            && detail(s).contains("does not remember")
+    });
+    assert_eq!(rig.device.phase(), 1, "no prompt on the display");
+
+    assert!(rig
+        .ask(&simple_request("pair_start"))
+        .contains("\"ok\":true"));
+    rig.wait_status("a matching code", |s| field(s, "pairing_code") != "null");
+    rig.device.confirm(true);
+    rig.wait_status("paired again", |s| field(s, "state") == "paired_connected");
+}
+
 #[test]
 fn a_first_pairing_nobody_confirms_gives_up_and_parks() {
     let rig = Rig::with_config("unconfirmed", |config| {
@@ -1029,24 +1130,21 @@ fn a_damaged_identity_file_is_reported_and_never_overwritten() {
 
 #[test]
 fn the_daemon_will_not_start_without_a_usable_home_for_its_directories() {
-    // The stand-in `paths::run_dir()` gives without HOME (see paths.rs).
-    let unusable = std::path::Path::new("/var/empty/cyd-HOME-is-not-set/run");
+    // The stand-in `paths::run_dir()` gives without a home (see paths.rs).
+    let unusable = Path::new(platform::paths::UNUSABLE).join("run");
     let device = FakeDevice::new();
     let mut config = config(&temp_dir("no-home"), &device, &Clock::new());
-    config.run_dir = unusable.into();
+    config.run_dir = unusable;
+    let why = platform::paths::no_home().to_string();
     match Daemon::start(config) {
-        Err(StartError::Io(error)) => assert!(error.to_string().contains("HOME"), "{error}"),
+        Err(StartError::Io(error)) => assert_eq!(error.to_string(), why),
         Err(other) => panic!("unexpected error {other}"),
         Ok(_) => panic!("must not start"),
     }
 }
 
-#[test]
-fn a_command_sent_right_after_connecting_is_not_mistaken_for_a_restart() {
-    // `cyd-host unpair` and `reset-calibration` connect and send one command
-    // without a serve loop. The boot text the handshake already swallowed
-    // (the port opening resets the board) is not "text in a live session".
-    let device = FakeDevice::new();
+/// Pairs a `Link` with a fresh scripted display, without a daemon.
+fn linked(device: &Arc<FakeDevice>) -> Link {
     device.plug();
     let channel = Handle(device.clone()).open(PORT).unwrap();
     let mut identity = Identity {
@@ -1054,7 +1152,7 @@ fn a_command_sent_right_after_connecting_is_not_mistaken_for_a_restart() {
         device: None,
     };
     let confirmer = device.clone();
-    let mut link = Link::connect_with(
+    let link = Link::connect_with(
         channel,
         &mut identity,
         ConnectOptions {
@@ -1073,6 +1171,30 @@ fn a_command_sent_right_after_connecting_is_not_mistaken_for_a_restart() {
     )
     .expect("pairs");
     assert!(identity.device.is_some());
+    link
+}
+
+/// `cyd-host unpair` or `reset-calibration` on a computer removed meanwhile.
+#[test]
+fn a_command_to_a_display_that_removed_this_computer_reports_the_refusal() {
+    let device = FakeDevice::new();
+    let mut link = linked(&device);
+    device.forget_latest();
+    for _ in 0..2 {
+        assert!(matches!(
+            link.command(CommandOperation::Unpair),
+            Err(LinkError::Refused(Refusal::NotPairedWithYou))
+        ));
+    }
+}
+
+#[test]
+fn a_command_sent_right_after_connecting_is_not_mistaken_for_a_restart() {
+    // `cyd-host unpair` and `reset-calibration` connect and send one command
+    // without a serve loop. The boot text the handshake already swallowed
+    // (the port opening resets the board) is not "text in a live session".
+    let device = FakeDevice::new();
+    let mut link = linked(&device);
     // The reply takes a moment: the first read after the command is empty.
     device.quiet_reads.store(1, Ordering::SeqCst);
     assert_eq!(

@@ -3,8 +3,8 @@
 //! Battery (group key 7).
 
 use metrics::Collector;
-use platform_macos::battery::{BatteryCollector, BatteryReading};
-use protocol::{Availability, BatterySnapshot, Snapshot};
+use platform::battery::{BatteryCollector, BatteryReading};
+use protocol::{Availability, BatteryPowerSnapshot, BatterySnapshot, Snapshot};
 
 use super::{without_value, worst, Group, Report};
 
@@ -12,10 +12,20 @@ impl Group for BatteryCollector {
     fn collect_into(&mut self, now_ms: u64, snapshot: &mut Snapshot, report: &mut Report) {
         snapshot.battery = battery_snapshot(self.collect(now_ms).value);
         if let Some(g) = &snapshot.battery {
-            report.status(
-                "battery",
-                worst(g.charge_availability, g.condition_availability),
-            );
+            report.status("battery", group_status(g));
+            if g.charge_availability == Availability::Absent {
+                if let Some(p) = &g.power {
+                    report.line(format!(
+                        "battery absent  power cpu {:?} {:.1}W  gpu {:?} {:.1}W (age {} ms)",
+                        p.cpu_availability,
+                        f64::from(p.cpu_mw) / 1000.0,
+                        p.gpu_availability,
+                        f64::from(p.gpu_mw) / 1000.0,
+                        p.source_age_ms
+                    ));
+                    return;
+                }
+            }
             report.line(format!(
                 "battery charge {:?} {:.1}% state {} ({} min)  health {:?} {:.1}% condition {} cycles {}",
                 g.charge_availability,
@@ -35,21 +45,73 @@ impl Group for BatteryCollector {
     }
 }
 
+fn group_status(g: &BatterySnapshot) -> Availability {
+    if g.charge_availability == Availability::Absent {
+        if let Some(p) = &g.power {
+            if p.cpu_availability == Availability::Available
+                || p.gpu_availability == Availability::Available
+            {
+                return Availability::Available;
+            }
+            let exists = |a| !matches!(a, Availability::Unsupported | Availability::Absent);
+            if exists(p.cpu_availability) || exists(p.gpu_availability) {
+                return if p.cpu_availability == Availability::Error
+                    || p.gpu_availability == Availability::Error
+                {
+                    Availability::Error
+                } else {
+                    Availability::TemporarilyUnavailable
+                };
+            }
+        }
+    }
+    worst(g.charge_availability, g.condition_availability)
+}
+
 /// The wire group for one second of battery collection. A half that is not
 /// available carries zero values (times and cycle counts the unknown sentinel)
 /// and its availability, so a batteryless host is `Absent`, never a 0% charge.
 /// A condition source that lacks one field reports that field as 0 (capacity)
 /// or the sentinel (cycles): a working battery has no 0% health capacity.
+/// Power draw (keys 10-14) is sent only when charge is `Absent`.
 fn battery_snapshot(reading: Option<BatteryReading>) -> Option<BatterySnapshot> {
     let reading = reading?;
     let charge = reading.charge.value;
     let condition = reading.condition.value;
+    let charge_availability = if charge.is_some() {
+        Availability::Available
+    } else {
+        without_value(reading.charge.availability)
+    };
+    let power = if charge_availability == Availability::Absent {
+        reading.power.map(|p| {
+            let cpu_availability = if p.cpu.value.is_some() {
+                Availability::Available
+            } else {
+                without_value(p.cpu.availability)
+            };
+            let gpu_availability = if p.gpu.value.is_some() {
+                Availability::Available
+            } else {
+                without_value(p.gpu.availability)
+            };
+            BatteryPowerSnapshot {
+                cpu_availability,
+                cpu_mw: p.cpu.value.unwrap_or(0),
+                gpu_availability,
+                gpu_mw: p.gpu.value.unwrap_or(0),
+                source_age_ms: if p.cpu.value.is_some() || p.gpu.value.is_some() {
+                    p.age_ms
+                } else {
+                    0
+                },
+            }
+        })
+    } else {
+        None
+    };
     Some(BatterySnapshot {
-        charge_availability: if charge.is_some() {
-            Availability::Available
-        } else {
-            without_value(reading.charge.availability)
-        },
+        charge_availability,
         charge_per_mille: charge.map_or(0, |c| c.per_mille.min(1000)),
         state: charge.map_or(0, |c| c.state as u8),
         time_remaining_min: charge
@@ -77,6 +139,7 @@ fn battery_snapshot(reading: Option<BatteryReading>) -> Option<BatterySnapshot> 
         } else {
             0
         },
+        power,
     })
 }
 
@@ -88,6 +151,8 @@ mod tests {
     };
     use metrics::{MetricAvailability, MetricSample};
 
+    use platform::battery::PowerSample;
+
     fn reading(
         charge: MetricSample<BatteryChargeReading>,
         condition: MetricSample<BatteryConditionReading>,
@@ -97,6 +162,7 @@ mod tests {
             charge_age_ms: 12_000,
             condition,
             condition_age_ms: 600_000,
+            power: None,
         }
     }
 
@@ -164,5 +230,47 @@ mod tests {
             Availability::TemporarilyUnavailable
         );
         assert_eq!((g.charge_age_ms, g.condition_age_ms, g.state), (0, 0, 0));
+    }
+
+    #[test]
+    fn power_keys_are_sent_only_when_charge_is_absent_and_missing_values_stay_zero() {
+        let mut r = reading(
+            MetricSample::unavailable(MetricAvailability::Absent),
+            MetricSample::unavailable(MetricAvailability::Absent),
+        );
+        r.power = Some(PowerSample {
+            cpu: MetricSample::available(25_313),
+            gpu: MetricSample::unavailable(MetricAvailability::Absent),
+            age_ms: 250,
+        });
+        let g = battery_snapshot(Some(r)).unwrap();
+        assert_eq!(
+            g.power,
+            Some(BatteryPowerSnapshot {
+                cpu_availability: Availability::Available,
+                cpu_mw: 25_313,
+                gpu_availability: Availability::Absent,
+                gpu_mw: 0,
+                source_age_ms: 250,
+            })
+        );
+        assert_eq!(group_status(&g), Availability::Available);
+
+        // Even if a power sample is attached to a battery host, it is omitted.
+        let mut with_battery = reading(
+            MetricSample::available(BatteryChargeReading {
+                per_mille: 800,
+                state: BatteryState::Discharging,
+                time_remaining_min: Some(120),
+            }),
+            MetricSample::unavailable(MetricAvailability::Unsupported),
+        );
+        with_battery.power = Some(PowerSample {
+            cpu: MetricSample::available(15_000),
+            gpu: MetricSample::available(10_000),
+            age_ms: 100,
+        });
+        let g = battery_snapshot(Some(with_battery)).unwrap();
+        assert_eq!(g.power, None);
     }
 }
