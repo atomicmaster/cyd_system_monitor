@@ -533,3 +533,5 @@ pub fn command(args: &[String]) -> ExitCode {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod windows_tests;
