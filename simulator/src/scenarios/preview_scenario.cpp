@@ -312,6 +312,21 @@ int RunPreview(const std::string& dir) {
                 static_cast<unsigned>(memory.total_size - memory.free_size),
                 static_cast<unsigned>(memory.total_size), static_cast<unsigned>(memory.max_used));
   }
+  {
+    // Batteryless desktop showing live CPU package + GPU power draw (W11).
+    Preview preview(screen);
+    auto groups = LiveGroups({});
+    proto::BatterySnapshot power;
+    power.charge_availability = proto::Availability::kAbsent;
+    power.condition_availability = proto::Availability::kAbsent;
+    power.power = proto::BatteryPowerSnapshot{proto::Availability::kAvailable, 25'313,
+                                              proto::Availability::kAvailable, 34'560, 100};
+    groups.battery = power;
+    preview.PushGroups(2000, 1, groups);
+    preview.Render(2000, Coverage(RadioState::kObserving, RadioState::kObserving, Radio::kWifi, 6),
+                   "10:42 PM");
+    save("13-power-draw");
+  }
   return failures == 0 ? 0 : 1;
 }
 

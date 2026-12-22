@@ -97,6 +97,7 @@ class CardScenario {
     }
     if (!view.detail.empty()) transcript_ << " | detail=" << view.detail;
     if (view.charging) transcript_ << " | charging";
+    if (view.power_mode) transcript_ << " | power";
     if (!view.meter_caption.empty() || !view.meter_value.empty()) {
       transcript_ << " | meter=" << view.meter_caption;
       if (!view.meter_value.empty()) transcript_ << " " << view.meter_value;

@@ -47,8 +47,7 @@ Rules every group follows:
 
 - A CPU snapshot with UTC is 61 bytes worst case; the RAM group adds at most 33
   (map key, five fields with 64-bit counts); the Storage group adds at most 58
-  (eight fields, four 64-bit and two 32-bit values); the Battery group adds at most 38
-  (ten fields, four 16-bit values, four one-byte enums, two 32-bit ages); the Agents group adds at most 20
+  (eight fields, four 64-bit and two 32-bit values); the Battery group adds at most 38 without power keys or 60 with the five optional power keys (fifteen fields total: four 16-bit values, six one-byte enums/availabilities, five 32-bit values/ages, within the 64-byte budget and covered by `battery-snapshot-v1-power-max.hex`); the Agents group adds at most 20
   (seven fields: availability, one 32-bit age, five one-byte agent states); the Network group adds at most 108 (fourteen fields: two 64-bit rates, two 32-bit ages, a 32-byte SSID, two MAC addresses, a list of up to eight link kinds), over the 64-byte budget and covered by a maximum-size fixture. The snapshot body accepts up to 10 keys. Frame limit is 2,048; the link
   carries about 11 KB/s at 115,200 baud, so one complete snapshot per second
   uses well under 1%.

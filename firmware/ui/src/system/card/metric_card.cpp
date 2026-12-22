@@ -43,11 +43,31 @@ constexpr const char* kOtherLinkArt[] = {
     "#.#......#.#",
     "###......###",
 };
+// Power draw glyph for a batteryless host: a lightning bolt (20x28 at 2x2),
+// recolored in the card's cool teal accent, never an Alert colour.
+constexpr const char* kPowerArt[] = {
+    ".....####.",
+    "....####..",
+    "...####...",
+    "..####....",
+    ".#####....",
+    "#########.",
+    ".#########",
+    "....#####.",
+    "....####..",
+    "...####...",
+    "..####....",
+    "..###.....",
+    ".##.......",
+    ".#........",
+};
 // clang-format on
 constexpr auto kEthernetPixels = pixel_art::Pixels<12, 8, 1, 1>(kEthernetArt);
 constexpr auto kOtherLinkPixels = pixel_art::Pixels<12, 5, 1, 2>(kOtherLinkArt);
+constexpr auto kPowerPixels = pixel_art::Pixels<10, 14, 2, 2>(kPowerArt);
 const lv_image_dsc_t kEthernetImage = pixel_art::Image(kEthernetPixels.data(), 12, 8);
 const lv_image_dsc_t kOtherLinkImage = pixel_art::Image(kOtherLinkPixels.data(), 12, 10);
+const lv_image_dsc_t kPowerImage = pixel_art::Image(kPowerPixels.data(), 20, 28);
 
 void SetOpacity(void* object, int32_t value) {
   lv_obj_set_style_opa(static_cast<lv_obj_t*>(object), static_cast<lv_opa_t>(value), 0);
@@ -235,17 +255,28 @@ void MetricCard::BuildBattery(lv_color_t accent) {
   lv_obj_set_style_radius(cell_, 5, 0);
   lv_obj_set_style_border_color(cell_, theme::Color(theme::kMuted), 0);
   lv_obj_set_style_border_width(cell_, 2, 0);
-  lv_obj_t* nub = Box(root_);
-  lv_obj_set_pos(nub, 44, 14);
-  lv_obj_set_size(nub, 4, 10);
-  lv_obj_set_style_radius(nub, 1, 0);
-  lv_obj_set_style_bg_color(nub, theme::Color(theme::kMuted), 0);
-  lv_obj_set_style_bg_opa(nub, LV_OPA_COVER, 0);
+  nub_ = Box(root_);
+  lv_obj_set_pos(nub_, 44, 14);
+  lv_obj_set_size(nub_, 4, 10);
+  lv_obj_set_style_radius(nub_, 1, 0);
+  lv_obj_set_style_bg_color(nub_, theme::Color(theme::kMuted), 0);
+  lv_obj_set_style_bg_opa(nub_, LV_OPA_COVER, 0);
   bar_ = Meter(cell_, 2, 2, 36, 18, accent);
   lv_obj_set_style_bg_opa(bar_, LV_OPA_TRANSP, LV_PART_MAIN);
   bolt_ = Placed(cell_, &lv_font_montserrat_14, theme::kText, 0, 0);
   lv_label_set_text(bolt_, LV_SYMBOL_CHARGE);
   lv_obj_center(bolt_);
+
+  // Shown instead of the battery cell when a batteryless host reports power
+  // draw; reuses value_label_, note_label_, and meter_caption_ so switching
+  // modes allocates nothing and leaves no old widgets visible.
+  power_icon_ = lv_image_create(root_);
+  lv_obj_remove_flag(power_icon_, LV_OBJ_FLAG_CLICKABLE);
+  lv_image_set_src(power_icon_, &kPowerImage);
+  lv_obj_set_pos(power_icon_, 14, 5);
+  lv_obj_set_style_image_recolor(power_icon_, accent, 0);
+  lv_obj_set_style_image_recolor_opa(power_icon_, LV_OPA_COVER, 0);
+  SetHidden(power_icon_, true);
 
   value_label_ = Placed(root_, &lv_font_montserrat_18, theme::kText, kTextLeft, 0, 146 - kTextLeft);
   note_label_ =
@@ -351,6 +382,41 @@ void MetricCard::UpdateBattery(const firmware::domain::MetricCardView& view, boo
   lv_label_set_text(value_label_, view.value.c_str());
   // The detail under the value, or the cause when there is no value.
   lv_label_set_text(note_label_, view.has_value ? view.detail.c_str() : view.note.c_str());
+  if (view.power_mode) {
+    // Power mode: power glyph replaces the battery cell, no bar, and the
+    // breakdown or missing-source cause uses the full bottom line.
+    SetHidden(cell_, true);
+    SetHidden(nub_, true);
+    SetHidden(bar_, true);
+    SetHidden(bolt_, true);
+    SetHidden(power_icon_, false);
+    lv_obj_set_style_image_recolor(power_icon_,
+                                   (!view.has_value || dimmed_) ? theme::Color(theme::kMuted)
+                                                                : accent_,
+                                   0);
+    lv_obj_set_style_opa(power_icon_, view.has_value ? LV_OPA_COVER : LV_OPA_40, 0);
+    // "Last 650W" or "Last 9999W" drops to 14 pt to fit the 90 px column.
+    const bool small = view.value.size() > 5;
+    lv_obj_set_style_text_font(value_label_,
+                               small ? &lv_font_montserrat_14 : &lv_font_montserrat_18, 0);
+    lv_obj_set_y(value_label_, small ? 3 : 0);
+
+    const bool line = !view.meter_caption.empty();
+    SetHidden(meter_caption_, !line);
+    SetHidden(meter_, true);
+    SetHidden(meter_value_, true);
+    lv_label_set_text(meter_caption_, view.meter_caption.c_str());
+    lv_obj_set_width(meter_caption_, 146);
+    return;
+  }
+
+  // Battery mode: restore the cell and 18 pt headline in case the panel
+  // previously showed power draw.
+  SetHidden(cell_, false);
+  SetHidden(nub_, false);
+  SetHidden(power_icon_, true);
+  lv_obj_set_style_text_font(value_label_, &lv_font_montserrat_18, 0);
+  lv_obj_set_y(value_label_, 0);
   // No value: an empty, faded outline and no fill, never a flat battery.
   SetHidden(bar_, !view.has_value);
   lv_obj_set_style_opa(cell_, view.has_value ? LV_OPA_COVER : LV_OPA_40, 0);

@@ -54,9 +54,13 @@ struct MetricCardView {
   // Rates in fixed slots, replacing the note (kDial) or the value (kRates).
   std::optional<RatePair> rates;
   // kBattery: the line under the value ("5h12m left", "On AC"), a bolt in the
-  // cell while on power, and the meter line (caption, value, bar).
+  // cell while on power, and the meter line (caption, value, bar). When
+  // `power_mode` is true (a batteryless host with a power source), the same
+  // panel shows a power glyph, total watts, what it covers in `detail`, and
+  // an optional breakdown/cause in `meter_caption` with no bar.
   std::string detail;
   bool charging = false;
+  bool power_mode = false;
   std::string meter_caption;  // "Health", "Service", "Replace", or "Last" when retained
   std::string meter_value;    // "91%" or "--"
   bool show_meter = false;

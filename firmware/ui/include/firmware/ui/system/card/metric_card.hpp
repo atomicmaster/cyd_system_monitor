@@ -44,11 +44,14 @@ class MetricCard {
   // The bar (panel), the cell fill (battery), or the arc (dial); else null.
   lv_obj_t* bar() const { return bar_; }
   lv_obj_t* arc() const { return arc_; }
-  // Battery: the meter line's caption, bar and value, and the bolt.
+  // Battery: the meter line's caption, bar and value, the bolt, the cell, and
+  // the power glyph (shown instead of the cell on a batteryless host).
   lv_obj_t* meter_caption() const { return meter_caption_; }
   lv_obj_t* meter() const { return meter_; }
   lv_obj_t* meter_value() const { return meter_value_; }
   lv_obj_t* bolt() const { return bolt_; }
+  lv_obj_t* cell() const { return cell_; }
+  lv_obj_t* power_icon() const { return power_icon_; }
   // Dial rate slots and rates rows: index 0 is the first rate, 1 the second.
   lv_obj_t* rate_value(int index) const { return rate_value_[index]; }
   lv_obj_t* rate_meter(int index) const { return rate_meter_[index]; }
@@ -79,6 +82,8 @@ class MetricCard {
   lv_obj_t* meter_value_ = nullptr;
   lv_obj_t* bolt_ = nullptr;
   lv_obj_t* cell_ = nullptr;
+  lv_obj_t* nub_ = nullptr;
+  lv_obj_t* power_icon_ = nullptr;
   lv_obj_t* rate_slots_ = nullptr;  // dial: the container of the two slots
   lv_obj_t* rate_value_[2] = {};
   lv_obj_t* rate_meter_[2] = {};

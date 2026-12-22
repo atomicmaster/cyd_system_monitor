@@ -114,6 +114,7 @@ The dependency column repeats each ticket's prerequisite links for navigation. E
 | [W08](W08.md) | Install agent activity hooks on Windows | Executable | [W06](W06.md) |
 | [W09](W09.md) | Name the paired computer neutrally on the display | Executable | None |
 | [W10](W10.md) | Qualify the Windows Host with a display | Outline | [W02](W02.md), [W03](W03.md), [W04](W04.md), [W05](W05.md), [W06](W06.md), [W07](W07.md), [W08](W08.md), [W09](W09.md) |
+| [W11](W11.md) | Show CPU package and GPU power draw on a batteryless host | Executable | [TB06](TB06.md), [W02](W02.md) |
 
 ## Milestone coverage
 

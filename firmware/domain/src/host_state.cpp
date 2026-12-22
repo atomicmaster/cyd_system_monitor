@@ -27,6 +27,8 @@ void DeriveBatteryFreshness(BatteryMetricState* battery, uint64_t now_ms) {
       FreshnessAt(now_ms, battery->charge_source_time_ms, kBatteryChargeStaleMs);
   battery->condition_freshness =
       FreshnessAt(now_ms, battery->condition_source_time_ms, kBatteryConditionStaleMs);
+  battery->power_freshness =
+      FreshnessAt(now_ms, battery->power_source_time_ms, kBatteryPowerStaleMs);
 }
 void DeriveAgentsFreshness(AgentsMetricState* agents, uint64_t now_ms) {
   agents->freshness = FreshnessAt(now_ms, agents->source_time_ms, kAgentsStaleMs);
@@ -88,6 +90,14 @@ void HostStateReducer::ApplySnapshot(const protocol::Decoded& decoded, uint64_t 
                       .condition = g.condition,
                       .cycle_count = g.cycle_count,
                       .condition_source_time_ms = SourceTime(now_ms, g.condition_age_ms)};
+    if (g.power) {
+      state_.battery.has_power = true;
+      state_.battery.cpu_power_availability = g.power->cpu_availability;
+      state_.battery.cpu_power_mw = g.power->cpu_mw;
+      state_.battery.gpu_power_availability = g.power->gpu_availability;
+      state_.battery.gpu_power_mw = g.power->gpu_mw;
+      state_.battery.power_source_time_ms = SourceTime(now_ms, g.power->source_age_ms);
+    }
     DeriveBatteryFreshness(&state_.battery, now_ms);
   }
   if (groups.agents) {
