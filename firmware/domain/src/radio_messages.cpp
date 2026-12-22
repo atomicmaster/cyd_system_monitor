@@ -38,38 +38,23 @@ std::string FaultText(FaultOp op, int32_t code) {
 }
 
 RadioMessage RadioMessage::WindowStarted(const WindowStartedMessage& started) {
-  RadioMessage message;
-  message.kind = RadioMessageKind::kWindowStarted;
-  message.started = started;
-  return message;
+  return {RadioMessageKind::kWindowStarted, Payload(started)};
 }
 
 RadioMessage RadioMessage::WindowReported(const WindowReport& report) {
-  RadioMessage message;
-  message.kind = RadioMessageKind::kWindowReport;
-  message.report = report;
-  return message;
+  return {RadioMessageKind::kWindowReport, Payload(report)};
 }
 
 RadioMessage RadioMessage::Fault(Radio radio, FaultOp op, int32_t code, bool receiver_on) {
-  RadioMessage message;
-  message.kind = RadioMessageKind::kFault;
-  message.fault = {radio, op, code, receiver_on};
-  return message;
+  return {RadioMessageKind::kFault, Payload(FaultMessage{radio, op, code, receiver_on})};
 }
 
 RadioMessage RadioMessage::FaultCleared(Radio radio) {
-  RadioMessage message;
-  message.kind = RadioMessageKind::kFaultCleared;
-  message.cleared_radio = radio;
-  return message;
+  return {RadioMessageKind::kFaultCleared, Payload(radio)};
 }
 
 RadioMessage RadioMessage::ConfigApplied(const ConfigAppliedMessage& config) {
-  RadioMessage message;
-  message.kind = RadioMessageKind::kConfigApplied;
-  message.config = config;
-  return message;
+  return {RadioMessageKind::kConfigApplied, Payload(config)};
 }
 
 ConfigAppliedMessage ToConfigApplied(uint32_t config_generation, const ObservationConfig& config) {

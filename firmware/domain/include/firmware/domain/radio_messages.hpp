@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -71,24 +72,70 @@ struct ConfigAppliedMessage {
   uint32_t ble_window_ms = kDefaultBleWindowMs;
 };
 
-// Tagged by `kind`; only the member for that kind is meaningful. A plain
-// struct rather than a union so it stays trivially copyable and zero-initialised.
-struct RadioMessage {
-  RadioMessageKind kind = RadioMessageKind::kFaultCleared;
-  Radio cleared_radio = Radio::kWifi;  // kFaultCleared
-  WindowStartedMessage started;        // kWindowStarted
-  WindowReport report;                 // kWindowReport
-  FaultMessage fault;                  // kFault
-  ConfigAppliedMessage config;         // kConfigApplied
+// A tagged union: a message holds the payload of one kind only, built by a
+// factory and read through the accessor that matches kind(). Reading any other
+// payload is a programming error and asserts. The app loop's queue holds 32 of
+// these, so the size is bounded below.
+class RadioMessage {
+ public:
+  // kFaultCleared for WiFi, so a receive buffer holds a harmless message.
+  RadioMessage() = default;
 
   static RadioMessage WindowStarted(const WindowStartedMessage& started);
   static RadioMessage WindowReported(const WindowReport& report);
   static RadioMessage Fault(Radio radio, FaultOp op, int32_t code, bool receiver_on = false);
   static RadioMessage FaultCleared(Radio radio);
   static RadioMessage ConfigApplied(const ConfigAppliedMessage& config);
+
+  RadioMessageKind kind() const { return kind_; }
+
+  const WindowStartedMessage& started() const {
+    assert(kind_ == RadioMessageKind::kWindowStarted);
+    return payload_.started;
+  }
+  const WindowReport& report() const {
+    assert(kind_ == RadioMessageKind::kWindowReport);
+    return payload_.report;
+  }
+  const FaultMessage& fault() const {
+    assert(kind_ == RadioMessageKind::kFault);
+    return payload_.fault;
+  }
+  Radio cleared_radio() const {
+    assert(kind_ == RadioMessageKind::kFaultCleared);
+    return payload_.cleared_radio;
+  }
+  const ConfigAppliedMessage& config() const {
+    assert(kind_ == RadioMessageKind::kConfigApplied);
+    return payload_.config;
+  }
+
+ private:
+  // One constructor per member, so the member that is written is the one whose
+  // lifetime has started.
+  union Payload {
+    Payload() : cleared_radio(Radio::kWifi) {}
+    explicit Payload(Radio radio) : cleared_radio(radio) {}
+    explicit Payload(const WindowStartedMessage& value) : started(value) {}
+    explicit Payload(const WindowReport& value) : report(value) {}
+    explicit Payload(const FaultMessage& value) : fault(value) {}
+    explicit Payload(const ConfigAppliedMessage& value) : config(value) {}
+
+    Radio cleared_radio;           // kFaultCleared
+    WindowStartedMessage started;  // kWindowStarted
+    WindowReport report;           // kWindowReport
+    FaultMessage fault;            // kFault
+    ConfigAppliedMessage config;   // kConfigApplied
+  };
+
+  RadioMessage(RadioMessageKind kind, const Payload& payload) : kind_(kind), payload_(payload) {}
+
+  RadioMessageKind kind_ = RadioMessageKind::kFaultCleared;
+  Payload payload_;
 };
 
 static_assert(std::is_trivially_copyable_v<RadioMessage>, "messages cross a task queue by value");
+static_assert(sizeof(RadioMessage) <= 64, "the message queue's memory is budgeted");
 
 // kConfigApplied <-> ObservationConfig. ToConfigApplied normalises first, so
 // the message always carries an effective plan of at most 14 channels.

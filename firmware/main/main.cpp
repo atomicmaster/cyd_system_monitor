@@ -405,30 +405,30 @@ void PumpRadio() {
   domain::RadioMessage message;
   for (int i = 0; i < kMaxMessagesPerPump && radio::ReceiveMessage(message); ++i) {
     changed = true;
-    switch (message.kind) {
+    switch (message.kind()) {
       case domain::RadioMessageKind::kConfigApplied:
-        g_radio.config = domain::ToObservationConfig(message.config);
-        g_radio.generation = message.config.config_generation;
+        g_radio.config = domain::ToObservationConfig(message.config());
+        g_radio.generation = message.config().config_generation;
         break;
       case domain::RadioMessageKind::kWindowStarted:
         g_radio.active = domain::ActiveWindow{
-            message.started.radio, message.started.channel, message.started.window_id,
-            message.started.rx_start_ms, message.started.planned_ms};
+            message.started().radio, message.started().channel, message.started().window_id,
+            message.started().rx_start_ms, message.started().planned_ms};
         break;
       case domain::RadioMessageKind::kWindowReport:
-        g_radio.ledger.Record(message.report);
-        g_radio.last = message.report;
-        if (g_radio.active && g_radio.active->window_id == message.report.window_id) {
+        g_radio.ledger.Record(message.report());
+        g_radio.last = message.report();
+        if (g_radio.active && g_radio.active->window_id == message.report().window_id) {
           g_radio.active.reset();
         }
         break;
       case domain::RadioMessageKind::kFault:
-        g_radio.ledger.SetFault(message.fault.radio,
-                                domain::FaultText(message.fault.op, message.fault.code),
-                                message.fault.receiver_on);
+        g_radio.ledger.SetFault(message.fault().radio,
+                                domain::FaultText(message.fault().op, message.fault().code),
+                                message.fault().receiver_on);
         break;
       case domain::RadioMessageKind::kFaultCleared:
-        g_radio.ledger.ClearFault(message.cleared_radio);
+        g_radio.ledger.ClearFault(message.cleared_radio());
         break;
     }
   }
