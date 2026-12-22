@@ -2,38 +2,50 @@
 
 # Radio memory: options for TB10 and TB11
 
-**Status:** open. This page is the question for the council; the owner decides. Until then [TB10](../tickets/TB10.md) and [TB11](../tickets/TB11.md) stand as written. The options are listed in no order of preference.
+**Status:** open. This page is the question for the council; the owner decides. The first round of answers and a board run on 2026-12-22 corrected several figures and added options E to G. Until then [TB10](../tickets/TB10.md) and [TB11](../tickets/TB11.md) stand as written. The options are listed in no order of preference.
 
 ## The problem
 
-TB10's worksheet plans 54,272 B of radio and view memory. The board has about 19,560 B for it while keeping TB10's required 20 KiB of free heap. The plan is about 34.7 KB too large, before the Alert rules add their own state.
+TB10's worksheet plans 54,272 B of radio and view memory. The board has about 14,960 B for it while keeping TB10's required 20 KiB of free heap with a Host connected. The plan is about 39.3 KB too large, before the Alert rules add their own state.
 
 The event budget also contradicts the load it must carry. At TB10's acceptance load of 500 reports/s, a 205 ms window holds about 103 events. Staging holds 64 and the BLE ring 96.
 
-- Every window at that load is lossy, so quiet can never be observed under it.
-- Accepted evidence tops out near 320 events/s of Observed Time. The `ble-flood/1` Medium tier needs 500/s ([alert rules](../alert-rules.md), §3), so it cannot be reached. Its fixture `bleflood-medium-boundary` sends 100 reports per window.
+- At a steady 500/s every full window is lossy, so quiet cannot be observed under it.
+- With 200 ms observed per window, accepted evidence tops out at 320 events/s. The `ble-flood/1` Medium tier needs 500/s ([alert rules](../alert-rules.md), §3), so it is out of reach unless windows are cut short. Its fixture `bleflood-medium-boundary` sends 100 reports per window.
 
 ## What was measured
 
-E32R28T board, firmware of 2026-12-22, quiet room, no Host connected, 6 to 10 s after boot:
+E32R28T board, 2026-12-22, one room with little traffic. The load figures come from a throwaway build (branch `probe/radio-load`, `fc6a6db`, not for merging) that used the filter TB10 asks for: management, control and data frames.
 
 | Resource | Size | Free or peak |
 | --- | ---: | ---: |
-| Internal heap | | 31,456 B free, 27,496 B minimum |
-| LVGL pool (`FIRMWARE_LV_MEM_SIZE_KIB` 64) | 60,948 B usable | 29,620 B peak use |
-| Main task stack | 16,384 B | 11,716 B never used |
-| Radio task stack | 8,192 B | 5,624 B never used |
-| HCI worker stack | 3,584 B | 2,588 B never used (2,436 B after 12 min) |
+| Internal heap, no Host | | 27,508 B minimum |
+| Internal heap, Host connected | | about 22,900 B minimum (connecting costs 4,608 B) |
+| LVGL pool (`FIRMWARE_LV_MEM_SIZE_KIB` 64) | 60,948 B usable | 36,872 B peak, Settings and Host link sheets opened (29,620 B without) |
+| Main task stack | 16,384 B | 11,508 B never used, sheets opened |
+| Radio task stack | 8,192 B | 5,616 B never used |
+| HCI worker stack | 3,584 B | 2,436 B never used |
+
+The connected figure is the normal build's 27,508 B less the drop seen in the probe build (22,312 to 17,704 B).
+
+| Load, WiFi pinned to channel 11 | 302 windows, Host connected |
+| --- | ---: |
+| Frames per window, average and maximum | 21.5 and 125 |
+| Windows over 48, 64 and 96 frames | 16, 3 and 1 |
+| Distinct sender and frame-class pairs in a window, maximum | 16 (17 in a run over all channels) |
+| Most frames in 10 ms and in 50 ms | 36 and 52 (64 in 50 ms over all channels) |
+| WiFi callback, average and longest | 20 µs and 158 µs |
+| WiFi callback, most in one window | 1,989 µs |
+| Radio-priority task woken every 16 events: longest wait, most events waiting | 387 µs, 18 |
+| BLE reports per window, maximum | 11 (10 on this run) |
+
+The callback time includes interrupts, the present 56 B event copy and the probe's own keyed insert, but none of TB10's parsing. If it scales, 5 ms per window is reached at roughly 250 to 310 frames, or 1,200 to 1,500 frames/s.
 
 Both event rings already exist: 224 slots of the shared 56 B `ObservationEvent`, 12,544 B. The radio task drains them only when a window closes (`RadioRunner::FinishWindow`) and discards the events after counting them.
 
-Available: 27,496 − 20,480 + 12,544 = **19,560 B**.
+Available: 22,900 − 20,480 + 12,544 = **14,964 B**.
 
-**Not measured.** Each of these could lower the figures:
-
-- heap under dense traffic (the WiFi driver allocates up to 8 receive buffers on demand) and with a Host connected;
-- LVGL peak with the Settings or link sheets open. The simulator peaks at 54,064 of 56,600 B, but its 64-bit pointers overstate the device;
-- main and radio stack use once TB10's code runs on them.
+**Still not measured:** a busy room, a BLE flood, large WiFi frames in bursts (the driver allocates up to 8 receive buffers on demand), and any stack once TB10's code runs on it.
 
 ## What any design must keep
 
@@ -49,11 +61,11 @@ Available: 27,496 − 20,480 + 12,544 = **19,560 B**.
 
 ## Options
 
-All options keep the worksheet's rows that are not event storage: tables 10,240 B, snapshots 4,096 B, bookkeeping 1,024 B and view 4,096 B, together 19,456 B. The sizes of B, C and D are estimates to check, not measurements.
+All options keep the worksheet's rows that are not event storage: tables 10,240 B, snapshots 4,096 B, bookkeeping 1,024 B and view 4,096 B, together 19,456 B. The sizes of B to G are estimates to check, not measurements. The BLE row, 32 B per transmitter, is too small for the UUIDs and iBeacon fields TB11 keeps.
 
 ### A. Keep the design and reclaim memory elsewhere
 
-Rings, staging and event types stay as TB10 describes. The 34.7 KB comes from stacks, the LVGL pool and driver settings.
+Rings, staging and event types stay as TB10 describes. The 39.3 KB would have to come from stacks, the LVGL pool and driver settings.
 
 - Keeps every contract and fixture as written.
 - Does not resolve the 64-event contradiction. Staging for 128 events adds 8,192 B.
@@ -83,22 +95,42 @@ As C, with a 48-slot ring of 32 B (1,536 B) for events a rule or view needs indi
 - Selected events keep per-event order and sequence; everything else is counted.
 - Two paths carry evidence, and both must commit or clear together. A deauthentication flood can fill the ring, so the rate still has to come from the counters.
 
+### Raised in the first round
+
+- **E. Live drain into per-window counts.** One 48-slot ring for both radios, woken every 16 events. The radio task folds events into a scratch summary during the window and commits or clears it at close. `OnAccepted` becomes a per-window summary. Event storage about 6,144 B.
+- **F. Counted records, replayed at close.** The callback keeps up to 128 records of 32 B, one per distinct transmitter and frame class, each with a count, plus exact totals. `OnAccepted` gains a count and a sequence range. Order inside a window is lost. Event storage about 5,376 B.
+- **G. E's transport with F's records.** The small ring drained live, folded into counted records on the radio task instead of in the callback, and replayed at close. Not proposed by a member; it came from comparing E and F. Event storage about 7,296 B.
+
+B1 was also proposed with 68 B slots that carry their attributes, 8,704 B with no side buffer.
+
 ## Sizes compared
 
-"Spare" is what remains above the 20 KiB floor. The rule state is 8,653 B: TB12 2,048, TB14 256, TB15 4,301 and an estimated 2,048 for a TB13 baseline index. TB20 is not included.
+"Spare" is what remains above the 20 KiB floor. The rule state is 8,653 B: TB12 2,048, TB14 256, TB15 4,301 and an estimated 2,048 for a TB13 baseline index. It is a low figure: up to 32 active Alerts (4,096 B if all are held in RAM), episode state and TB20 are not included.
 
 | Option | Total | Spare, nothing reclaimed | Spare, stacks trimmed | Spare, stacks and LVGL trimmed | The last, with rule state |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| A | 54,272 B | −34,712 B | −23,448 B | −7,064 B | −15,717 B |
-| B1 | 24,576 B | −5,016 B | 6,248 B | 22,632 B | 13,979 B |
-| B2 | 28,672 B | −9,112 B | 2,152 B | 18,536 B | 9,883 B |
-| C | 22,016 B | −2,456 B | 8,808 B | 25,192 B | 16,539 B |
-| D | 23,552 B | −3,992 B | 7,272 B | 23,656 B | 15,003 B |
+| A | 54,272 B | −39,308 B | −28,044 B | −11,660 B | −20,313 B |
+| B1 | 24,576 B | −9,612 B | 1,652 B | 18,036 B | 9,383 B |
+| B1, 68 B slots | 28,160 B | −13,196 B | −1,932 B | 14,452 B | 5,799 B |
+| B2 | 28,672 B | −13,708 B | −2,444 B | 13,940 B | 5,287 B |
+| C | 22,016 B | −7,052 B | 4,212 B | 20,596 B | 11,943 B |
+| D | 23,552 B | −8,588 B | 2,676 B | 19,060 B | 10,407 B |
+| E | 25,600 B | −10,636 B | 628 B | 17,012 B | 8,359 B |
+| F | 24,832 B | −9,868 B | 1,396 B | 17,780 B | 9,127 B |
+| G | 26,752 B | −11,788 B | −524 B | 15,860 B | 7,207 B |
 
-- **Stacks trimmed:** main 16 to 8 KiB and radio 8 to 5 KiB, 11,264 B. That leaves about 3.5 KB and 2.5 KB never used at today's load.
-- **LVGL trimmed:** pool 64 to 48 KiB, 16,384 B. Depends on the unmeasured peak with sheets open.
+- **Stacks trimmed:** main 16 to 8 KiB and radio 8 to 5 KiB, 11,264 B. That leaves about 3.3 KB and 2.5 KB never used at today's load.
+- **LVGL trimmed:** pool 64 to 48 KiB, 16,384 B. That leaves about 7.7 KB above the measured peak, before TB10 and TB11 add their views.
 - **Other candidates, not in the table:** `CONFIG_BTDM_CTRL_BLE_MAX_CONN` from 3 to its minimum of 1 (the SDK states 1 KB each, and the device never connects), the 25,600 B draw buffer (a smaller one redraws in more passes), the lwIP task's 3,072 B stack, and the tables and snapshots themselves.
-- The 4,096 B view row may come out of the LVGL pool rather than the heap.
+- **Found in the first round, sizes read from the build:** `RadioMessage` is 144 B in a 32-slot queue, and as a 64 B union would free 2,560 B; the serial test buffer in the dev console holds 4,096 B; `esp_netif_init` may be unnecessary (3 to 5 KB, not tested).
+- The 4,096 B view row is mostly LVGL objects, which come out of the LVGL pool and not the heap.
+
+## Rule faults found on the way
+
+These stand whichever option is chosen, and need their own decisions.
+
+- `ble-churn/1` cannot reach Medium. Replaying `blechurn-medium-boundary` against §4.2, the known-set fills at bucket 78 and counts as ambient-dominated from bucket 109, so new addresses stop counting. By bucket 179, where the fixture expects Medium, the count is 0.
+- `deauth-rate/1` keeps 12 windows per channel. Windows of 103 ms are eligible, and 2,000 ms of them takes 20.
 
 ## Questions
 
