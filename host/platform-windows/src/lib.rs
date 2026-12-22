@@ -8,6 +8,7 @@
 #![cfg(windows)]
 
 pub mod agents;
+pub mod background;
 pub mod battery;
 pub mod cpu;
 pub mod files;
