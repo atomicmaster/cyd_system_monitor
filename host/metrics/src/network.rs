@@ -107,6 +107,8 @@ pub struct PrimaryRoute {
     /// (`Other` when that cannot be told).
     pub kind: RouteKind,
     pub via_tunnel: bool,
+    /// For a tunnel, the interface of the link under it, when there is one.
+    pub underlying: Option<String>,
     /// The routed interface's Host Station Identity when it is WiFi.
     pub station: Option<[u8; 6]>,
 }
@@ -151,6 +153,7 @@ pub fn select_primary_route(view: &SystemView) -> Option<PrimaryRoute> {
             index: primary.index,
             kind: route_kind(primary.kind),
             via_tunnel: false,
+            underlying: None,
             station: primary.station,
         });
     }
@@ -165,6 +168,7 @@ pub fn select_primary_route(view: &SystemView) -> Option<PrimaryRoute> {
         index: primary.index,
         kind: underlying.map_or(RouteKind::Other, |i| route_kind(i.kind)),
         via_tunnel: true,
+        underlying: underlying.map(|i| i.name.clone()),
         station: None,
     })
 }
@@ -248,8 +252,9 @@ pub fn coverage_for(band: Option<WifiBand>, channel: Option<u16>) -> (Coverage, 
 /// The physical links whose traffic the totals count, WiFi first, then
 /// Ethernet, then others, each in interface order: every WiFi or Ethernet port
 /// with an active link, plus the primary route's own interface when it is
-/// some other link that is not a tunnel (a Thunderbolt bridge), so the route
-/// is never left uncounted. At most [`MAX_LINKS`].
+/// some other link that is not a tunnel (a Thunderbolt bridge), or, for a
+/// tunnel, the other link under it, so the route is never left uncounted. At
+/// most [`MAX_LINKS`].
 pub fn active_links<'a>(
     view: &'a SystemView,
     primary: Option<&PrimaryRoute>,
@@ -260,7 +265,12 @@ pub fn active_links<'a>(
         .filter(|i| {
             (i.link_active && matches!(i.kind, LinkKind::Wifi | LinkKind::Ethernet))
                 || primary.is_some_and(|p| {
-                    !p.via_tunnel && p.interface == i.name && i.kind == LinkKind::Other
+                    let routed = if p.via_tunnel {
+                        p.underlying.as_deref()
+                    } else {
+                        Some(p.interface.as_str())
+                    };
+                    routed == Some(i.name.as_str()) && i.kind == LinkKind::Other
                 })
         })
         .collect();
@@ -434,7 +444,13 @@ impl NetworkCollector {
         // A provider cannot describe an association the Host does not have.
         if !wifi_active {
             return WifiHalf {
-                availability: context.availability,
+                // What the provider said about the permission stays true, but
+                // data it claims to have cannot exist: a granted permission
+                // that yields nothing.
+                availability: match context.availability {
+                    ContextAvailability::Available => ContextAvailability::AuthorizedUnavailable,
+                    said => said,
+                },
                 age_ms: 0,
                 coverage: Coverage::Unknown,
                 channel: 0,
@@ -1020,5 +1036,67 @@ mod tests {
             (Coverage::Unknown, 0, None)
         );
         assert!(w.ssid.is_empty() && w.bssid.is_none());
+        // The provider's "available" cannot stand: there is no association to
+        // describe, so the truthful state is a granted permission yielding no
+        // data. What it says about the permission itself is passed on.
+        assert_eq!(w.availability, ContextAvailability::AuthorizedUnavailable);
+        for said in [
+            ContextAvailability::Denied,
+            ContextAvailability::PermissionNotRequested,
+            ContextAvailability::Error,
+        ] {
+            let mut c = collector(
+                vec![Some(SystemView {
+                    interfaces: vec![iface("en5", 7, LinkKind::Ethernet, 0, 0)],
+                    default_routes: vec![route("en5", false)],
+                })],
+                FixtureProvider::new(vec![ContextReading {
+                    context: AssociationContext {
+                        availability: said,
+                        band: None,
+                        channel: None,
+                        ssid: None,
+                        bssid: None,
+                    },
+                    age_ms: 0,
+                }]),
+            );
+            assert_eq!(c.collect(0).value.unwrap().wifi.availability, said);
+        }
+    }
+
+    #[test]
+    fn a_tunnel_over_an_other_link_counts_that_link_instead_of_failing_forever() {
+        // A VPN over a Thunderbolt bridge: the bridge is the physical link under
+        // the tunnel; with no WiFi or Ethernet up it is the only traffic there is.
+        let view = |n: u64| SystemView {
+            interfaces: vec![
+                iface("bridge0", 15, LinkKind::Other, n * 3, n * 2),
+                iface("utun4", 20, LinkKind::Tunnel, n * 9, n * 9),
+            ],
+            default_routes: vec![route("utun4", false), route("bridge0", true)],
+        };
+        let mut c = collector(
+            vec![Some(view(0)), Some(view(1_000)), Some(view(2_000))],
+            FixtureProvider::absent(),
+        );
+        let first = c.collect(0).value.unwrap().traffic;
+        assert_eq!(
+            first.availability,
+            MetricAvailability::TemporarilyUnavailable
+        );
+        let t = c.collect(1000).value.unwrap().traffic;
+        assert_eq!(t.availability, MetricAvailability::Available);
+        assert!(t.via_tunnel);
+        assert_eq!(t.route_kind, RouteKind::Other);
+        assert_eq!(t.links, vec![RouteKind::Other]);
+        // The bridge's own bytes, never the tunnel's, which cross it already.
+        assert_eq!(
+            t.rate,
+            Some(NetworkRate {
+                rx_bytes_per_s: 3_000,
+                tx_bytes_per_s: 2_000
+            })
+        );
     }
 }
