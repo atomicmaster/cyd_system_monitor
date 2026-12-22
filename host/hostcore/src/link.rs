@@ -765,7 +765,7 @@ mod tests {
 
         static CPU_READS: AtomicU32 = AtomicU32::new(0);
         fn ticks() -> Option<CpuTicks> {
-            let n = CPU_READS.fetch_add(1, Ordering::SeqCst);
+            let n = u64::from(CPU_READS.fetch_add(1, Ordering::SeqCst));
             Some(CpuTicks {
                 user: 10 * n,
                 system: 0,

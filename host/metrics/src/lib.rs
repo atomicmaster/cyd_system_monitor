@@ -110,14 +110,16 @@ impl<T: Clone> Collector for ScriptedCollector<T> {
     }
 }
 
-/// Cumulative CPU tick counters as reported by the OS (Mach
-/// `HOST_CPU_LOAD_INFO`: 32-bit counters, so a decrease means a reset).
+/// Cumulative CPU tick counters in the platform's own unit; only ratios of
+/// their deltas are used. A decrease means a reset or, for Mach's 32-bit
+/// `HOST_CPU_LOAD_INFO` counters, a wrap. They are 64-bit here because Windows
+/// counts 100 ns units summed over every processor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CpuTicks {
-    pub user: u32,
-    pub system: u32,
-    pub idle: u32,
-    pub nice: u32,
+    pub user: u64,
+    pub system: u64,
+    pub idle: u64,
+    pub nice: u64,
 }
 
 /// Longest gap between two samples that still yields a rate, for every
@@ -199,10 +201,10 @@ impl CpuSampler {
         if !gap_ok || !monotonic {
             return MetricSample::unavailable(MetricAvailability::TemporarilyUnavailable);
         }
-        let busy = u64::from(ticks.user - before.user)
-            + u64::from(ticks.nice - before.nice)
-            + u64::from(ticks.system - before.system);
-        let total = busy + u64::from(ticks.idle - before.idle);
+        let busy = (ticks.user - before.user)
+            + (ticks.nice - before.nice)
+            + (ticks.system - before.system);
+        let total = busy + (ticks.idle - before.idle);
         if total == 0 {
             return MetricSample::unavailable(MetricAvailability::TemporarilyUnavailable);
         }
@@ -218,6 +220,16 @@ impl CpuSampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_counters_beyond_32_bits_still_yield_a_rate() {
+        // 100 ns units on 16 processors pass u32::MAX in under half a minute.
+        let start = u64::from(u32::MAX) - 1_000;
+        let mut sampler = CpuSampler::default();
+        sampler.sample(ticks(start, 0, start, 0), 0);
+        let sample = sampler.sample(ticks(start + 40_000_000, 0, start + 120_000_000, 0), 1_000);
+        assert_eq!(sample.value, Some(250));
+    }
 
     #[test]
     fn available_sample_carries_its_value() {
@@ -237,7 +249,7 @@ mod tests {
         assert_eq!(sample.value, None);
     }
 
-    fn ticks(user: u32, system: u32, idle: u32, nice: u32) -> CpuTicks {
+    fn ticks(user: u64, system: u64, idle: u64, nice: u64) -> CpuTicks {
         CpuTicks {
             user,
             system,

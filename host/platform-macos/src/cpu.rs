@@ -71,7 +71,7 @@ mod collector_tests {
         use std::sync::atomic::{AtomicU32, Ordering};
         static CALLS: AtomicU32 = AtomicU32::new(0);
         fn ticks() -> Option<CpuTicks> {
-            let n = CALLS.fetch_add(1, Ordering::SeqCst);
+            let n = u64::from(CALLS.fetch_add(1, Ordering::SeqCst));
             Some(CpuTicks {
                 user: 30 * n,
                 system: 0,
@@ -126,10 +126,10 @@ mod imp {
             return None;
         }
         Some(CpuTicks {
-            user: info[CPU_STATE_USER] as u32,
-            system: info[CPU_STATE_SYSTEM] as u32,
-            idle: info[CPU_STATE_IDLE] as u32,
-            nice: info[CPU_STATE_NICE] as u32,
+            user: u64::from(info[CPU_STATE_USER] as u32),
+            system: u64::from(info[CPU_STATE_SYSTEM] as u32),
+            idle: u64::from(info[CPU_STATE_IDLE] as u32),
+            nice: u64::from(info[CPU_STATE_NICE] as u32),
         })
     }
 }
@@ -148,6 +148,6 @@ mod tests {
     #[test]
     fn mach_reports_ticks() {
         let a = super::read_ticks().expect("host_statistics");
-        assert!(a.user as u64 + a.system as u64 + a.idle as u64 > 0);
+        assert!(a.user + a.system + a.idle > 0);
     }
 }
