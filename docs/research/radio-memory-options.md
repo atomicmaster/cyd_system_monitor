@@ -2,7 +2,7 @@
 
 # Radio memory: options for TB10 and TB11
 
-**Status:** the council has answered ([outcome](#council-outcome)); the owner has not decided. The first round of answers and a board run on 2026-12-22 corrected several figures and added options E to G. Until then [TB10](../tickets/TB10.md) and [TB11](../tickets/TB11.md) stand as written. The options are listed in no order of preference.
+**Status:** decided by the owner on 2026-12-22, subject to a board test: option G, 64 BLE entries, the serial test buffer freed, and the two [rule faults](#rule-faults-found-on-the-way) taken to the council separately. See the [outcome](#council-outcome). The first round of answers and a board run on 2026-12-22 corrected several figures and added options E to G. [TB10](../tickets/TB10.md) and [TB11](../tickets/TB11.md) are rewritten once the prototype passes on the board; until then they stand as written. The options are listed in no order of preference.
 
 ## The problem
 
