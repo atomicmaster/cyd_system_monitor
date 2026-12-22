@@ -8,9 +8,11 @@ Rust workspace for the macOS per-user LaunchAgent and CLI.
 host/
 ├── daemon/          cyd-hostd: per-user daemon (owns the serial port; TB08)
 ├── hostcore/        shared: session runner, identity, lock, control IPC, supervisor, log
-├── cli/             cyd-host: run, unpair, reset-calibration, forget, status, pair, stop, service
-├── metrics/         portable Host Metric seam (MetricAvailability, MetricSample)
-├── platform-macos/  macOS collector/permission/service-management adapter home
+├── cli/             cyd-host: run, unpair, reset-calibration, forget, status, monitors, pair,
+│                    pair-cancel, stop, service, agent-event, hooks
+├── metrics/         portable Host Metric seam and pure collector logic (MetricSample, parsers, rates)
+├── platform-macos/  macOS collectors, WiFi context provider socket, IPC peer checks, clock
+├── integrations/    agent plugins installed by `cyd-host hooks` (OpenCode)
 ├── transport/       HostClient handshake/pairing state machine and serial port (TB02)
 └── protocol/        Host-side codec home, wrapping protocol/generated/rust
 ```
@@ -21,12 +23,12 @@ install|uninstall|start|stop|restart|status [--dry-run]` manages the
 LaunchAgent (never touched by tests: they use a fake `launchctl` and temp
 directories).
 
-Concrete collectors, USB transport, and protocol codecs are added by tracer
-tickets (TB02 onward); this workspace only fixes the crate boundaries they
-land in.
+`hostcore`, `cli` and `daemon` are not platform-neutral: they use
+`platform-macos` and Unix APIs directly, and LaunchAgent management is in
+`cli/src/service.rs`.
 
 ```sh
 ./dev build host
-./dev check host   # fmt --check, clippy -D warnings, test
+./dev check host   # builds link_cli; fmt --check, clippy -D warnings, test, parity gate
 ./dev run host -- --help
 ```

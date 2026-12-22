@@ -7,7 +7,7 @@ The MVP supports Apple Silicon Macs running macOS 26 or newer. The initial verif
 The MVP contains two narrowly separated components:
 
 1. A per-user Rust LaunchAgent collects ordinary Host Metrics and Agent Activity, owns the USB link, and continues without elevated privileges or WiFi identity permission.
-2. A minimal signed SwiftUI setup application uses Apple's CoreLocation, CoreWLAN, and ServiceManagement APIs to explain and optionally request macOS Location Services for SSID/BSSID context. It displays daemon and permission status but is not a monitoring dashboard. In V2 it becomes a small local Device Manager for setup, versions, firmware updates, diagnostics, and Survey Artifact download and deletion while live monitoring and graphs remain on the Monitor Device.
+2. A minimal signed SwiftUI setup application uses Apple's CoreLocation and CoreWLAN APIs to explain and optionally request macOS Location Services for SSID/BSSID context. It displays LaunchAgent (read with `launchctl`), daemon and permission status but is not a monitoring dashboard. In V2 it becomes a small local Device Manager for setup, versions, firmware updates, diagnostics, and Survey Artifact download and deletion while live monitoring and graphs remain on the Monitor Device.
 
 Release installation and removal use a signed, notarized package. Optional Association Context permission or data absence never blocks the per-user daemon.
 

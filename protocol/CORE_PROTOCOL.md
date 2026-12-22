@@ -188,7 +188,7 @@ have been analyzed against each other:
    It ends with `protocol/tools/parity_diff.py`, which feeds one deterministic
    corpus (every fixture, byte-level and structure-aware mutations, extension
    entries with every CBOR value kind, and fragmented/damaged byte streams;
-   about 180,000 inputs) to both codecs and compares the outcome, every decoded
+   722,057 inputs with seed 1) to both codecs and compares the outcome, every decoded
    field, re-encoded bytes, and stream-resynchronization results.
 2. Any `MISMATCH` is a misalignment. **Test first:** add the input as a
    fixture (`protocol/tools/gen_vectors.py`) with a row in `parity-matrix.txt`,

@@ -8,11 +8,11 @@ Each adapter declares the source, fields read, availability states, sampling rat
 
 ## Process presence: what counts as a supported agent (TB07)
 
-Presence is one question per agent: does a process owned by the current user have a **resolved executable path** that is exactly on the allowlist below? The allowlist is the single table `ALLOWLIST` in `host/metrics/src/agents.rs` (pure, fixture-tested); the macOS collector `host/platform-macos/src/agents.rs` only lists processes with `libproc` (`proc_listallpids`, `proc_pidinfo(PROC_PIDTBSDINFO)` for the owner uid, `proc_pidpath`) and resolves each same-user path with `realpath`.
+Presence is one question per agent: does a process owned by the current user have a **resolved executable path** that is exactly on the allowlist below? The allowlist is the single table `ALLOWLIST` in `host/metrics/src/agents.rs` (pure, fixture-tested); the macOS collector `host/platform-macos/src/agents.rs` only lists processes with `libproc` (`proc_listallpids`, `proc_pidinfo(PROC_PIDTBSDINFO)` for the owner uid, `proc_pidpath`) and resolves with `realpath` each same-user path that already matches the allowlist.
 
 Privacy rules, each covered by a test or by construction:
 
-- Only the owner uid and the resolved executable path are kept. Command-line arguments, environment, working directory, open files, prompts, conversations, credentials, and process names are never read (the `proc_bsdinfo` name fields are part of the kernel struct and are not looked at). `classify` accepts only `ProcessRecord { uid, path }`.
+- Only the owner uid, the pid and the resolved executable path are kept. Command-line arguments, environment, working directory, open files, prompts, conversations, credentials, and process names are never read (the `proc_bsdinfo` name fields are part of the kernel struct and are not looked at). `classify` accepts only `ProcessRecord { uid, pid, path }`.
 - Only the current uid counts; another user's process on an allowlisted path is ignored (`another_users_process_on_an_allowlisted_path_does_not_count`).
 - Identity is never a bare name (`a_same_named_unrelated_binary_never_counts`).
 - A path must be absolute, at most 1024 bytes, without NUL, empty, `.`, `..` or empty segments, or it is rejected, not truncated.

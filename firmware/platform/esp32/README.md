@@ -2,6 +2,6 @@
 
 # firmware/platform/esp32
 
-Reserved for board drivers (display, XPT2046 touch, RGB LED, audio enable,
-MicroSD probe, battery ADC, UART, reset-reason). Owned by F05/F06/F07; empty
-until physical bring-up starts.
+Board drivers and ESP-IDF components: display, XPT2046 touch, NVS, the UART
+link (`usb/`), radio observation, RGB LED, audio enable, MicroSD probe, battery
+ADC, button, reset reason, the developer console and capacity diagnostics.

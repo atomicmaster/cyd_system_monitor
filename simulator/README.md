@@ -6,11 +6,10 @@ Desktop LVGL target: links the same `firmware/domain` source as the ESP32
 image so scenario replay exercises real domain behavior, not a second copy
 of it.
 
-At M0 there are no screens yet (`firmware/ui/` is still empty), so this
-builds a headless `smoke` scenario proving the shared link, profile
-validation, and a controllable clock. LVGL rendering and the desktop window
-are wired in starting with F05/TB01 once `firmware/ui/` has something to
-show.
+The scenarios are headless: they render the `firmware/ui` screens with LVGL,
+or drive the domain code alone (`smoke`: shared link, profile validation and a
+controllable clock), and there is no desktop window. Run `simulator` without a
+scenario to list them; expected transcripts are in `scenarios/`.
 
 ```sh
 ./dev build simulator

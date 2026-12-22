@@ -117,7 +117,7 @@ plus one heartbeat per second is far below that.
 Drops are counted, never silent: `malformed`, `oversized`, `out_of_order`
 (a `seq` or `t_ms` that went backwards), `rate_limited`, `wrong_uid`,
 `bad_version`, `replaced`, `closed_for_bad_lines`. The foreground `cyd-host run`
-prints them when any is non-zero, and `status` reports them
+prints the first five when any of them is non-zero, and `status` reports all of them
 ([host-control-ipc.md](host-control-ipc.md)) for the setup UI.
 
 ## What the daemon reports
