@@ -182,6 +182,75 @@ pub(crate) fn holds_group(sid: &str) -> bool {
         .any(|group| sid_string(group.Sid).as_deref() == Some(sid))
 }
 
+/// Runs `act` on this thread as the same user at low integrity, as a
+/// sandboxed process of theirs would.
+#[cfg(test)]
+pub(crate) fn at_low_integrity<T>(act: impl FnOnce() -> T) -> T {
+    use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+    use windows_sys::Win32::Security::{
+        DuplicateTokenEx, ImpersonateLoggedOnUser, RevertToSelf, SecurityImpersonation,
+        SetTokenInformation, TokenImpersonation, TokenIntegrityLevel, TOKEN_ADJUST_DEFAULT,
+        TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_MANDATORY_LABEL,
+    };
+    use windows_sys::Win32::System::SystemServices::SE_GROUP_INTEGRITY;
+
+    struct Revert;
+    impl Drop for Revert {
+        fn drop(&mut self) {
+            // SAFETY: no arguments.
+            assert_ne!(unsafe { RevertToSelf() }, 0);
+        }
+    }
+
+    let low: Vec<u16> = "S-1-16-4096".encode_utf16().chain([0]).collect();
+    let mut sid: PSID = std::ptr::null_mut();
+    let (mut own, mut token) = (std::ptr::null_mut(), std::ptr::null_mut());
+    // SAFETY: valid out pointers, a NUL-terminated string, and a label whose
+    // SID lives until the end of the block's calls.
+    let (_own, token, _sid) = unsafe {
+        assert_ne!(
+            OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE, &mut own),
+            0
+        );
+        let access = TOKEN_QUERY | TOKEN_IMPERSONATE | TOKEN_ADJUST_DEFAULT;
+        let own = owned(own).unwrap();
+        assert_ne!(
+            DuplicateTokenEx(
+                raw(&own),
+                access,
+                std::ptr::null(),
+                SecurityImpersonation,
+                TokenImpersonation,
+                &mut token,
+            ),
+            0
+        );
+        assert_ne!(ConvertStringSidToSidW(low.as_ptr(), &mut sid), 0);
+        (own, owned(token).unwrap(), Local(sid))
+    };
+    let label = TOKEN_MANDATORY_LABEL {
+        Label: SID_AND_ATTRIBUTES {
+            Sid: sid,
+            Attributes: SE_GROUP_INTEGRITY as u32,
+        },
+    };
+    // SAFETY: a token of our own and a label that lives across the call.
+    unsafe {
+        assert_ne!(
+            SetTokenInformation(
+                raw(&token),
+                TokenIntegrityLevel,
+                std::ptr::from_ref(&label).cast(),
+                size_of::<TOKEN_MANDATORY_LABEL>() as u32,
+            ),
+            0
+        );
+        assert_ne!(ImpersonateLoggedOnUser(raw(&token)), 0);
+    }
+    let _revert = Revert;
+    act()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -21,8 +21,9 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     GetAce, GetSecurityDescriptorDacl, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
-    DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+    DACL_SECURITY_INFORMATION, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+    SYSTEM_MANDATORY_LABEL_ACE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
@@ -33,7 +34,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::SystemServices::{
     ACCESS_ALLOWED_ACE_TYPE, ACCESS_ALLOWED_CALLBACK_ACE_TYPE, ACCESS_DENIED_ACE_TYPE,
     ACCESS_DENIED_CALLBACK_ACE_TYPE, ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE,
-    ACCESS_DENIED_OBJECT_ACE_TYPE,
+    ACCESS_DENIED_OBJECT_ACE_TYPE, SECURITY_MANDATORY_MEDIUM_RID, SYSTEM_MANDATORY_LABEL_ACE_TYPE,
 };
 
 use crate::user::{holds_group, owned, raw, sid_string, Local, UserId, ADMINISTRATORS, SYSTEM};
@@ -91,12 +92,13 @@ impl Descriptor {
 
 /// The descriptor of a directory of ours: owned by the user (also when an
 /// elevated process makes it), inheritance from above cut, and handed down to
-/// everything inside.
+/// everything inside. The label keeps the user's own sandboxed (low integrity)
+/// processes from reading too, which Windows would otherwise let them.
 fn directory_descriptor() -> io::Result<Descriptor> {
     let user = UserId::current();
     let user = user.sid();
     Descriptor::new(&format!(
-        "O:{user}D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+        "O:{user}D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)S:(ML;OICI;NWNR;;;ME)"
     ))
 }
 
@@ -159,35 +161,46 @@ pub(crate) struct Security {
     /// The SIDs the DACL allows anything, or `None` for an entry (or a missing
     /// DACL) that cannot be vouched for.
     allowed: Option<Vec<String>>,
+    /// The integrity level of its label, if it has one.
+    integrity: Option<u32>,
 }
 
 impl Security {
     pub(crate) fn of(object: &OwnedHandle, kind: SE_OBJECT_TYPE) -> io::Result<Security> {
         let mut owner: PSID = std::ptr::null_mut();
         let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut label: *mut ACL = std::ptr::null_mut();
         let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         // SAFETY: a handle with READ_CONTROL and valid out pointers.
         let status = unsafe {
             GetSecurityInfo(
                 raw(object),
                 kind,
-                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
                 &mut owner,
                 std::ptr::null_mut(),
                 &mut dacl,
-                std::ptr::null_mut(),
+                &mut label,
                 &mut descriptor,
             )
         };
         if status != ERROR_SUCCESS {
             return Err(io::Error::from_raw_os_error(status as i32));
         }
-        // `owner` and `dacl` point into the descriptor.
+        // `owner`, `dacl` and `label` point into the descriptor.
         let _descriptor = Local(descriptor);
         Ok(Security {
             owner: sid_string(owner).ok_or_else(io::Error::last_os_error)?,
             allowed: allowed(dacl),
+            integrity: integrity(label),
         })
+    }
+
+    /// Whether it is labelled as made by an ordinary process or a stronger
+    /// one. A sandboxed process cannot give an object this label.
+    pub(crate) fn at_least_medium(&self) -> bool {
+        self.integrity
+            .is_some_and(|level| level >= SECURITY_MANDATORY_MEDIUM_RID as u32)
     }
 
     /// Who the DACL lets in, if that can be vouched for.
@@ -250,6 +263,31 @@ fn allowed(dacl: *const ACL) -> Option<Vec<String>> {
         }
     }
     Some(sids)
+}
+
+/// The integrity level in a label (a SACL read for its label alone).
+fn integrity(label: *const ACL) -> Option<u32> {
+    if label.is_null() {
+        return None;
+    }
+    let mut ace = std::ptr::null_mut();
+    // SAFETY: an ACL inside a descriptor the caller keeps alive, and a valid
+    // out pointer; it fails when there is no entry.
+    if unsafe { GetAce(label, 0, &mut ace) } == 0 {
+        return None;
+    }
+    // SAFETY: every ACE starts with a header.
+    let kind = u32::from(unsafe { (*ace.cast::<ACE_HEADER>()).AceType });
+    if kind != SYSTEM_MANDATORY_LABEL_ACE_TYPE {
+        return None;
+    }
+    // SAFETY: this kind has this layout, the SID starting at `SidStart`.
+    let sid = unsafe { std::ptr::addr_of!((*ace.cast::<SYSTEM_MANDATORY_LABEL_ACE>()).SidStart) };
+    // S-1-16-<level>
+    sid_string(sid as PSID)?
+        .strip_prefix("S-1-16-")?
+        .parse()
+        .ok()
 }
 
 /// Attributes of what a handle is open on.
@@ -424,6 +462,7 @@ impl Access {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::user::at_low_integrity;
     use std::os::windows::fs::OpenOptionsExt;
     use std::path::PathBuf;
     use windows_sys::Win32::Security::Authorization::{
@@ -518,6 +557,23 @@ mod tests {
         assert_eq!(entries(&dacl(&file)).len(), 3);
         assert!(is_private(&file).unwrap());
         assert!(directory_security(&dir).unwrap().unwrap().owned_by(&me));
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn the_users_sandboxed_processes_cannot_read_what_is_in_a_new_directory() {
+        let base = temp("sandbox");
+        let dir = base.join("run");
+        create_private_dirs(&dir).unwrap();
+        let file = dir.join("file");
+        let mut open = OpenOptions::new();
+        drop(open_private(open.write(true).create_new(true), &file).unwrap());
+        fs::write(base.join("plain"), "x").unwrap();
+        let (plain, private) =
+            at_low_integrity(|| (File::open(base.join("plain")), File::open(&file)));
+        plain.expect("an ordinary file can be read");
+        assert_eq!(private.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        File::open(&file).unwrap();
         fs::remove_dir_all(&base).unwrap();
     }
 

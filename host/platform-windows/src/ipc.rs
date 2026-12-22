@@ -298,8 +298,10 @@ impl Listener {
         let user = UserId::current();
         let user = user.sid();
         // The owner is named too: an elevated process would otherwise leave
-        // it to Administrators, and clients check it.
-        let security = Descriptor::new(&format!("O:{user}D:P(A;;FA;;;{user})"))?;
+        // it to Administrators, and clients check it. The label shuts out the
+        // user's own sandboxed (low integrity) processes, and they cannot put
+        // it on a pipe of theirs, which clients check as well.
+        let security = Descriptor::new(&format!("O:{user}D:P(A;;FA;;;{user})S:(ML;;NWNRNX;;;ME)"))?;
         let waiting = Waiting::new(&wide(&path), &security, true).map_err(|error| {
             // What FIRST_PIPE_INSTANCE answers when the name exists.
             match is_code(&error, ERROR_ACCESS_DENIED) || is_code(&error, ERROR_PIPE_BUSY) {
@@ -456,8 +458,8 @@ impl Stream {
     }
 
     /// Connects to `user`'s own daemon and nobody else: the run directory must
-    /// be private and `user`'s, the pipe owned by `user`, and the process at
-    /// the other end `user`'s. Anything else is `PermissionDenied`, before a
+    /// be private and `user`'s, the pipe owned by `user` and labelled as no
+    /// sandboxed process can, and the process at the other end `user`'s. Anything else is `PermissionDenied`, before a
     /// byte is sent; no daemon is `NotFound`.
     pub fn connect_trusted(dir: &Path, name: &str, user: &UserId) -> io::Result<Stream> {
         check_directory(dir, user)?;
@@ -466,6 +468,11 @@ impl Stream {
         if security.owner != user.sid() {
             return Err(denied(
                 "the control socket belongs to another user; not sending".into(),
+            ));
+        }
+        if !security.at_least_medium() {
+            return Err(denied(
+                "the control socket is not the daemon's; not sending".into(),
             ));
         }
         match stream.peer() {
@@ -642,6 +649,42 @@ mod tests {
         // is made with is checked.
         assert_ne!(PIPE_MODE & PIPE_REJECT_REMOTE_CLIENTS, 0);
         drop((client, server, listener));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_sandboxed_process_of_the_user_can_neither_connect_nor_pose_as_the_daemon() {
+        let dir = temp("sandbox");
+        let me = UserId::current();
+        let listener = Listener::bind(&dir, "t.sock").unwrap();
+        let name = wide(listener.path());
+        for access in [GENERIC_READ, GENERIC_WRITE, GENERIC_READ | GENERIC_WRITE] {
+            let error = crate::user::at_low_integrity(|| {
+                // SAFETY: a NUL-terminated name and no other pointers.
+                let handle = unsafe {
+                    CreateFileW(
+                        name.as_ptr(),
+                        access,
+                        0,
+                        std::ptr::null(),
+                        OPEN_EXISTING,
+                        0,
+                        std::ptr::null_mut(),
+                    )
+                };
+                assert_eq!(handle, INVALID_HANDLE_VALUE);
+                io::Error::last_os_error()
+            });
+            assert!(is_code(&error, ERROR_ACCESS_DENIED), "{error}");
+        }
+        drop(listener);
+
+        // The same owner and access, made by a sandboxed process.
+        let posing = Descriptor::new(&format!("O:{0}D:P(A;;FA;;;{0})", me.sid())).unwrap();
+        let _posing = crate::user::at_low_integrity(|| Waiting::new(&name, &posing, true).unwrap());
+        let error = Stream::connect_trusted(&dir, "t.sock", &me).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(error.to_string().contains("not the daemon's"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
