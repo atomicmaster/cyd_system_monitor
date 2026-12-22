@@ -41,6 +41,7 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_REMOTE;
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_RoamingAppData, SHGetKnownFolderPath,
+    KF_FLAG_DONT_VERIFY,
 };
 
 /// At most this many processes are examined per scan; a larger table fails the
@@ -73,8 +74,11 @@ pub fn resolved_home() -> Option<WindowsRoots> {
 
 fn known_folder(id: &GUID) -> Option<String> {
     let mut wide: *mut u16 = null_mut();
+    // Unverified, because looking at a folder redirected to a network share can
+    // block; `final_path` refuses those before touching them.
+    let flags = KF_FLAG_DONT_VERIFY as u32;
     // SAFETY: `wide` receives a string that is freed below.
-    let result = unsafe { SHGetKnownFolderPath(id, 0, null_mut(), &mut wide) };
+    let result = unsafe { SHGetKnownFolderPath(id, flags, null_mut(), &mut wide) };
     let path = (result >= 0 && !wide.is_null()).then(|| {
         // SAFETY: on success the string is NUL-terminated.
         let len = (0..).take_while(|&i| unsafe { *wide.add(i) } != 0).count();

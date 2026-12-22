@@ -27,7 +27,7 @@ The metrics, cadences and availability rules above apply on Windows too ([ADR 00
 
 | Host Metric | Windows source | Difference from macOS |
 |---|---|---|
-| CPU use | `GetSystemTimes`; kernel time includes idle time, which is taken out | None |
+| CPU use | `GetSystemTimes`; kernel time includes idle time, which is taken out | With more than 64 logical processors, Windows reports only one group of them |
 | Physical RAM Occupied | `GlobalMemoryStatusEx`: total minus available | "Available" includes the standby cache, so reclaimable cache is left out. The value is close to Task Manager's "In use", and lower than macOS would report for the same load |
 | Root disk capacity | `GetDiskFreeSpaceExW` on the volume that holds the Windows directory | None |
 | Disk read/write rate | `IOCTL_DISK_PERFORMANCE` of every physical disk | Disks on a virtual bus (mounted images, Storage Spaces) are left out because their traffic is counted on the disks below |

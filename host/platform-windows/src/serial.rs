@@ -317,25 +317,19 @@ impl Io {
             hEvent: event,
             ..Default::default()
         };
+        // Only raw pointers from here until the operation has ended: the kernel
+        // writes to both behind them.
+        let overlapped = &raw mut transfer.overlapped;
+        let buffer = (&raw mut transfer.buffer).cast::<u8>();
         // SAFETY: `length` is at most the buffer's size. The buffer and the
         // OVERLAPPED are boxed, and this function does not let them go before
         // the operation has ended.
         let started = unsafe {
             match direction {
-                Direction::Read => ReadFile(
-                    handle,
-                    transfer.buffer.as_mut_ptr(),
-                    length as u32,
-                    null_mut(),
-                    &mut transfer.overlapped,
-                ),
-                Direction::Write => WriteFile(
-                    handle,
-                    transfer.buffer.as_ptr(),
-                    length as u32,
-                    null_mut(),
-                    &mut transfer.overlapped,
-                ),
+                Direction::Read => ReadFile(handle, buffer, length as u32, null_mut(), overlapped),
+                Direction::Write => {
+                    WriteFile(handle, buffer, length as u32, null_mut(), overlapped)
+                }
             }
         };
         if started == 0 {
@@ -355,21 +349,19 @@ impl Io {
         if cancelled {
             // SAFETY: both are live. A failure means the operation has already
             // ended, which the next wait sees.
-            unsafe { CancelIoEx(handle, &transfer.overlapped) };
+            unsafe { CancelIoEx(handle, overlapped) };
             let grace = CANCEL_GRACE.as_millis() as u32;
             // SAFETY: as above.
             if unsafe { WaitForSingleObject(event, grace) } != WAIT_OBJECT_0 {
                 // The kernel may still write here at any later time.
-                if let Some(transfer) = slot.take() {
-                    Box::leak(transfer);
-                }
+                std::mem::forget(slot.take());
                 return Err(stuck());
             }
         }
         let mut count = 0;
         // SAFETY: the operation has signalled its event, so this does not
         // block, and `count` is writable.
-        let ok = unsafe { GetOverlappedResult(handle, &transfer.overlapped, &mut count, 0) };
+        let ok = unsafe { GetOverlappedResult(handle, overlapped, &mut count, 0) };
         // SAFETY: no preconditions; only used when the call above failed.
         let error = if ok == 0 {
             unsafe { GetLastError() }

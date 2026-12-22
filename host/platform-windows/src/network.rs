@@ -132,12 +132,14 @@ fn default_routes(
     metrics: &[MetricRow],
 ) -> Vec<Candidate> {
     let mut out = Vec::new();
-    for i in interfaces {
+    // Windows keeps a persistent route on an adapter that is down.
+    for i in interfaces.iter().filter(|i| i.up) {
         for family in [Family::V4, Family::V6] {
             let interface_metric = metrics
                 .iter()
                 .find(|m| m.luid == i.luid && m.family == family)
-                .map_or(0, |m| m.metric);
+                // Missing only while an adapter comes or goes: rank it last.
+                .map_or(u32::MAX, |m| m.metric);
             let cheapest = |prefix_len: u8, first_byte: u8| {
                 routes
                     .iter()

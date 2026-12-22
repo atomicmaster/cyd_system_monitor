@@ -181,6 +181,32 @@ fn an_external_switch_routes_through_the_physical_nic_it_twins() {
 }
 
 #[test]
+fn a_route_left_on_a_disconnected_switch_does_not_move_to_its_physical_nic() {
+    let (e, w) = (ethernet(5), wifi(8));
+    let switch = InterfaceRow {
+        mac: e.mac,
+        ..unplugged(virtual_ethernet(30))
+    };
+    let view = system_view(
+        &[e, w, switch],
+        &[v4(&switch), v4(&w)],
+        &[metric(&switch, 5), metric(&w, 50)],
+    );
+    assert!(is(&primary(&view).unwrap(), &w));
+}
+
+#[test]
+fn a_route_whose_interface_metric_is_missing_ranks_last_but_still_counts() {
+    // The three tables are read one after another, so an adapter that comes or
+    // goes can be in one and not in another.
+    let (e, w) = (ethernet(5), wifi(8));
+    let view = system_view(&[e, w], &[v4(&e), v4(&w)], &[metric(&w, 50)]);
+    assert!(is(&primary(&view).unwrap(), &w));
+    let view = system_view(&[e], &[v4(&e)], &[]);
+    assert!(is(&primary(&view).unwrap(), &e));
+}
+
+#[test]
 fn a_switch_with_its_own_mac_still_counts_the_traffic_once() {
     let e = ethernet(5);
     let switch = virtual_ethernet(30);
@@ -207,7 +233,11 @@ fn a_full_tunnel_over_wifi_is_primary_with_the_wifi_under_it() {
 #[test]
 fn a_tap_adapter_with_a_mac_of_its_own_is_a_tunnel() {
     let (e, tap) = (ethernet(5), virtual_ethernet(40));
-    let view = system_view(&[e, tap], &[v4(&e), v4(&tap)], &[metric(&e, 20)]);
+    let view = system_view(
+        &[e, tap],
+        &[v4(&e), v4(&tap)],
+        &[metric(&e, 20), metric(&tap, 5)],
+    );
     assert!(primary(&view).unwrap().via_tunnel);
     assert_eq!(counted(&view), names(&[&e]));
 }
