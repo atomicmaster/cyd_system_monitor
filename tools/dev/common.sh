@@ -15,10 +15,11 @@ is_windows() {
 # Git Bash on Windows starts without the C++ compiler, CMake and Ninja on PATH,
 # although the Visual Studio Build Tools ship all three. Import the x64
 # developer environment (vcvars64.bat) into this shell so every lane finds them
-# with no "Developer Prompt". A tool already on PATH keeps priority.
+# with no "Developer Prompt". A tool already on PATH keeps priority, except that
+# MSVC's link.exe must win over Git's /usr/bin/link.
 import_windows_toolchain() {
   is_windows || return 0
-  local tool_dir vswhere vs line name
+  local tool_dir vswhere vs line name msvc
   PATH="$PATH:$HOME/.cargo/bin"
   if [[ -z "${VCToolsInstallDir:-}" ]]; then
     vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
@@ -43,16 +44,35 @@ import_windows_toolchain() {
       PATH="$PATH:$(cygpath -u "$vs")/Common7/IDE/CommonExtensions/Microsoft/CMake/$tool_dir"
     done
   fi
+  # In a Developer Prompt, rustc takes the first link.exe on PATH.
+  if msvc="$(command -v cl)" && msvc="${msvc%/*}" && [[ -x "$msvc/link.exe" ]]; then
+    [[ "$PATH" == "$msvc:"* ]] || PATH="$msvc:$PATH"
+  fi
   # CMake must not pick up a stray gcc (Strawberry Perl ships one).
   export CC="${CC:-cl}" CXX="${CXX:-cl}"
   export PATH
 }
 import_windows_toolchain
 
+# Call sites hint at how to install on macOS; say the Windows equivalent there.
+install_hint() {
+  local tool="$1" hint="$2"
+  if is_windows; then
+    case "$tool" in
+      cmake | ninja) hint='install Visual Studio Build Tools with "Desktop development with C++"' ;;
+      cargo) hint="winget install Rustlang.Rustup" ;;
+      clang-format) hint="winget install LLVM.LLVM (optional at M0)" ;;
+      idf.py) hint="ESP-IDF does not run in Git Bash; build the image from an ESP-IDF PowerShell (see docs/development.md)" ;;
+      swift | xcodebuild | codesign | swift-format) hint="needs macOS" ;;
+    esac
+  fi
+  echo "$hint"
+}
+
 require_tool() {
   local tool="$1" hint="$2"
   if ! command -v "$tool" >/dev/null 2>&1; then
-    echo "error: required tool '$tool' not found. $hint" >&2
+    echo "error: required tool '$tool' not found. $(install_hint "$tool" "$hint")" >&2
     return 1
   fi
 }
@@ -62,7 +82,7 @@ report_tool() {
   if command -v "$tool" >/dev/null 2>&1; then
     echo "  [ok] $tool: $(command -v "$tool")"
   else
-    echo "  [missing] $tool -- $hint"
+    echo "  [missing] $tool -- $(install_hint "$tool" "$hint")"
   fi
 }
 
