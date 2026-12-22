@@ -601,6 +601,74 @@ fn nothing_but_the_listed_files_is_read() {
     );
 }
 
+/// T3 Code gives `agy` a configuration directory of its own.
+#[test]
+fn gemini_hooks_also_go_where_t3_code_runs_agy() {
+    const T3: &str = ".t3/userdata/providers/antigravity";
+    let home = Home::new("t3", &["gemini"]);
+    let used = home.dir.join(T3).join("abc/config");
+    fs::create_dir_all(&used).unwrap();
+    fs::create_dir_all(home.dir.join(T3).join("unused")).unwrap();
+    let before = home.snapshot();
+    let codex = no_codex();
+    assert_eq!(
+        first(&run(&home, &["status", "gemini"], &codex), "gemini"),
+        "not installed"
+    );
+
+    let installed = run(&home, &["install", "gemini"], &codex);
+    assert!(installed[0].fine, "{installed:?}");
+    let own = fs::read_to_string(home.dir.join(".gemini/config/hooks.json")).unwrap();
+    assert_eq!(fs::read_to_string(used.join("hooks.json")).unwrap(), own);
+    assert!(!home.dir.join(T3).join("unused/config").exists());
+    let ctx = Context {
+        home: &home.dir,
+        binary: BIN,
+        unix_seconds: 0,
+        codex: &codex,
+    };
+    let gemini = adapters::adapter_for("gemini").unwrap();
+    // The test's binary does not exist, which reads as outdated in both.
+    assert!(matches!(read_state(&ctx, gemini), HookState::Outdated(_)));
+
+    let removed = run(&home, &["remove", "gemini"], &codex);
+    assert!(
+        removed[0].fine && removed[0].lines.len() == 2,
+        "{removed:?}"
+    );
+    let left: Vec<_> = home
+        .snapshot()
+        .into_iter()
+        .filter(|(name, _)| !format!("{name:?}").contains(".bak-cyd-"))
+        .collect();
+    assert_eq!(left, before.into_iter().collect::<Vec<_>>());
+}
+
+#[test]
+fn gemini_hooks_missing_in_t3_code_only_are_partial() {
+    let home = Home::new("t3-partial", &["gemini"]);
+    let binary = home.dir.join("cyd-host");
+    fs::write(&binary, "").unwrap();
+    let codex = no_codex();
+    let ctx = Context {
+        home: &home.dir,
+        binary: binary.to_str().unwrap(),
+        unix_seconds: 0,
+        codex: &codex,
+    };
+    let gemini = adapters::adapter_for("gemini").unwrap();
+    assert!(install_one(&ctx, gemini, false, false).fine);
+    assert_eq!(read_state(&ctx, gemini), HookState::Installed);
+    // T3 Code is set up later.
+    let config = ".t3/userdata/providers/antigravity/abc/config";
+    fs::create_dir_all(home.dir.join(config)).unwrap();
+    assert!(
+        matches!(read_state(&ctx, gemini), HookState::Partial(why) if why.contains("missing in"))
+    );
+    assert!(install_one(&ctx, gemini, false, false).fine);
+    assert_eq!(read_state(&ctx, gemini), HookState::Installed);
+}
+
 #[test]
 fn the_daemon_summary_names_every_agent_and_never_asks_codex() {
     let home = Home::new("summary", &["claude", "codex", "gemini"]);

@@ -313,6 +313,42 @@ int RunPreview(const std::string& dir) {
                 static_cast<unsigned>(memory.total_size), static_cast<unsigned>(memory.max_used));
   }
   {
+    // Gemini busy: step through its four 180 ms frames (720 ms cycle) on the
+    // live Overview so each frame can be inspected in context beside the other
+    // mascots.
+    Preview preview(screen);
+    preview.Push(
+        2000, 1,
+        {proto::AgentState::kRunning, proto::AgentState::kRunning, proto::AgentState::kRunning,
+         proto::AgentState::kBusy, proto::AgentState::kRunning});
+    preview.Render(2000, Coverage(RadioState::kObserving, RadioState::kObserving, Radio::kWifi, 6),
+                   "10:42 PM");
+    const auto advance_and_save = [&](const char* name, uint32_t ms) {
+      constexpr uint32_t kTickMs = 20;
+      for (uint32_t elapsed = 0; elapsed < ms; elapsed += kTickMs) {
+        lv_tick_inc(kTickMs);
+        lv_timer_handler();
+      }
+      const std::string path = dir + "/" + name + ".bmp";
+      lv_mem_monitor_t memory;
+      lv_mem_monitor(&memory);
+      if (SaveScreenshot(path, 3)) {
+        std::printf("wrote %s (LVGL pool %u used, peak %u)\n", path.c_str(),
+                    static_cast<unsigned>(memory.total_size - memory.free_size),
+                    static_cast<unsigned>(memory.max_used));
+      } else {
+        std::fprintf(stderr, "preview: could not write %s\n", path.c_str());
+        ++failures;
+      }
+    };
+    // Let the Overview settle for one full 720 ms cycle plus 40 ms so frame 0
+    // is sampled cleanly, then step 180 ms to each remaining frame.
+    advance_and_save("13-gemini-busy-f0", 760);
+    advance_and_save("13-gemini-busy-f1", 180);
+    advance_and_save("13-gemini-busy-f2", 180);
+    advance_and_save("13-gemini-busy-f3", 180);
+  }
+  {
     // Batteryless desktop showing live CPU package + GPU power draw (W11).
     Preview preview(screen);
     auto groups = LiveGroups({});
@@ -325,7 +361,7 @@ int RunPreview(const std::string& dir) {
     preview.PushGroups(2000, 1, groups);
     preview.Render(2000, Coverage(RadioState::kObserving, RadioState::kObserving, Radio::kWifi, 6),
                    "10:42 PM");
-    save("13-power-draw");
+    save("14-power-draw");
   }
   return failures == 0 ? 0 : 1;
 }
