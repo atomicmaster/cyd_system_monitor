@@ -63,7 +63,8 @@ impl Log {
         fs::create_dir_all(&self.dir)?;
         let path = self.dir.join(LOG_FILE);
         if fs::metadata(&path).is_ok_and(|m| m.len() >= self.max_bytes) {
-            files::replace(&path, &self.dir.join(format!("{LOG_FILE}.1")))?;
+            // A reader may hold it in place; the line matters more.
+            let _ = fs::rename(&path, self.dir.join(format!("{LOG_FILE}.1")));
         }
         let mut file = files::open_private(&path, files::Open::Append)?;
         writeln!(file, "{} {text}", utc_ms())

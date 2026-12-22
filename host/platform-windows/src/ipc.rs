@@ -475,8 +475,7 @@ impl Stream {
 
     /// The user the process at the other end runs as, if that can be told. The
     /// pid can be another process's by now, so this only adds to what the
-    /// pipe's DACL and label already refuse. (A client's own token can only be
-    /// asked for after a read, and nothing may be read before this check.)
+    /// pipe's DACL and label already refuse.
     pub fn peer(&self) -> Option<UserId> {
         let mut pid = 0;
         // SAFETY: our own handle and a valid out pointer.

@@ -4,12 +4,13 @@
 //! here has a protected DACL for the user, SYSTEM and Administrators that its
 //! files inherit, so files need nothing of their own.
 
-use std::fs::{self, File, Metadata, OpenOptions};
+use std::fs::{self, File, FileTimes, Metadata, OpenOptions};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::FileTimesExt;
 use std::os::windows::io::OwnedHandle;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_SHARING_VIOLATION, ERROR_SUCCESS,
@@ -454,9 +455,12 @@ pub fn open_private(path: &Path, how: Open) -> io::Result<File> {
             std::ptr::null_mut(),
         )
     };
+    // Asked at once: a success says here whether the file was there already.
+    let outcome = io::Error::last_os_error();
     if handle == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
+        return Err(outcome);
     }
+    let made = how == Open::New || outcome.raw_os_error() != Some(ERROR_ALREADY_EXISTS as i32);
     let file = owned(handle)?;
     // All about the open file itself: its name may lead elsewhere by now.
     let security = Security::of(&file, SE_FILE_OBJECT)?;
@@ -475,7 +479,13 @@ pub fn open_private(path: &Path, how: Open) -> io::Result<File> {
         }
         set_protected_dacl(&owned(again)?, &descriptor)?;
     }
-    Ok(file.into())
+    let file = File::from(file);
+    if made {
+        // Windows gives a file the creation time of one of the same name that
+        // was renamed seconds ago, so a new log would look as old as the last.
+        let _ = file.set_times(FileTimes::new().set_created(SystemTime::now()));
+    }
+    Ok(file)
 }
 
 /// Renames `from` over `to` in one step. Virus scanners and readers hold files
