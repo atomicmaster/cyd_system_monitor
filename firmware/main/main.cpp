@@ -164,10 +164,8 @@ void TouchIndevReadCb(lv_indev_t* /*indev*/, lv_indev_data_t* data) {
   data->point.y = point.y;
   data->state = LV_INDEV_STATE_PRESSED;
 
-  // DIAGNOSTIC, pending physical F06 evidence: logs only on the down-edge
-  // (not every read while held) so a tap's calibrated landing point can be
-  // read directly off the serial monitor and compared against
-  // recalibrate_button's logged bounds below.
+  // Logged once per press (not on every read while held), so where a tap lands
+  // can be read off the serial monitor.
   if (!s_was_pressed) {
     ESP_LOGI(kTag, "indev press: raw_x=%ld raw_y=%ld -> screen_x=%ld screen_y=%ld",
              static_cast<long>(raw.raw_x), static_cast<long>(raw.raw_y), static_cast<long>(point.x),
@@ -506,12 +504,8 @@ void PumpTouch() {
     return;
   }
 
-  // Diagnostic pending real physical calibration evidence (see
-  // docs/tickets/F06.md): confirms touch-down is actually reaching this
-  // point and shows the raw controller reading in each report, since a
-  // "no response" tap could mean the XPT2046 IRQ line never asserts, or it
-  // asserts but PumpTouch/SubmitRawSample isn't reached, or it reaches here
-  // with implausible raw values -- this log distinguishes all three.
+  // Logged once per press during calibration, with the raw reading, so a tap
+  // that gets no response can be traced from the serial monitor.
   ESP_LOGI(kTag, "touch-down: raw_x=%ld raw_y=%ld stage=%d target=%d",
            static_cast<long>(sample.raw_x), static_cast<long>(sample.raw_y),
            static_cast<int>(g_app.calibration->stage()), g_app.calibration->current_target_index());

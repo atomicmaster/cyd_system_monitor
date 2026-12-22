@@ -99,6 +99,11 @@ bool Xpt2046Touch::Init() {
 
   SetCs(true);
   SetSclk(false);
+  // The last command's power-down bits decide whether the controller's touch
+  // interrupt is enabled, and ReadRaw() sends no command until that interrupt
+  // fires. A reset can leave the controller in any state (it keeps its power),
+  // so one discarded read puts it in the state our commands rely on.
+  AveragedRead(kCommandReadX);
   initialized_ = true;
   return true;
 }
