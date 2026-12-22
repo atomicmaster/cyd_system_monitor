@@ -106,12 +106,14 @@ bool SaveCalibrationRecord(const firmware::domain::calibration::CalibrationRecor
   return err == ESP_OK;
 }
 
-void ClearCalibrationRecord() {
+bool ClearCalibrationRecord() {
   nvs_handle_t handle;
-  if (nvs_open(kNamespace, NVS_READWRITE, &handle) != ESP_OK) return;
-  nvs_erase_key(handle, kKey);  // ESP_ERR_NVS_NOT_FOUND is fine: already clear
-  nvs_commit(handle);
+  if (nvs_open(kNamespace, NVS_READWRITE, &handle) != ESP_OK) return false;
+  esp_err_t err = nvs_erase_key(handle, kKey);
+  if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+  if (err == ESP_OK) err = nvs_commit(handle);
   nvs_close(handle);
+  return err == ESP_OK;
 }
 
 }  // namespace firmware::platform::esp32::nvs

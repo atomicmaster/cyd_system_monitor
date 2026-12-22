@@ -15,6 +15,10 @@ class NvsPairingStore : public firmware::domain::PairingStore {
   std::optional<firmware::domain::Identity> PairedHost() override;
   bool SavePairedHost(const firmware::domain::Identity& host) override;
   bool ClearPairedHost() override;
+
+ private:
+  // One identity for the whole boot, whatever the storage does.
+  std::optional<firmware::domain::Identity> device_;
 };
 
 }  // namespace firmware::platform::esp32::nvs

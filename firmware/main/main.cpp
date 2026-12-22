@@ -321,8 +321,9 @@ void EnsureLinkSession() {
   g_link.emplace();
   g_link->link.SetCalibrationResetHandler([] {
     // Clear now, restart shortly after the reply has been written so the
-    // board comes back into guided calibration.
-    nvs::ClearCalibrationRecord();
+    // board comes back into guided calibration. A record that is still stored
+    // would only be loaded again, so then nothing was reset.
+    if (!nvs::ClearCalibrationRecord()) return false;
     g_link->restart_at_us = esp_timer_get_time() + 300'000;
     return true;
   });

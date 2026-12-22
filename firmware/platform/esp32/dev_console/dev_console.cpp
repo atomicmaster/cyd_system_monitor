@@ -507,14 +507,18 @@ struct Command {
 
 void RunClearCalibration() {
   ESP_LOGI(kTag, "received DEV:CLEAR_CALIBRATION: clearing calibration record");
-  firmware::platform::esp32::nvs::ClearCalibrationRecord();
+  if (!firmware::platform::esp32::nvs::ClearCalibrationRecord()) {
+    ESP_LOGE(kTag, "DEV:CLEAR_CALIBRATION: the record could not be erased");
+  }
 }
 
 // Recovery for a lost or broken paired Mac: forgets the stored Host so any
 // Mac can pair again. The negotiated Unpair command is the normal path.
 void RunUnpair() {
   ESP_LOGI(kTag, "received DEV:UNPAIR: forgetting the paired Host");
-  firmware::platform::esp32::nvs::NvsPairingStore().ClearPairedHost();
+  if (!firmware::platform::esp32::nvs::NvsPairingStore().ClearPairedHost()) {
+    ESP_LOGE(kTag, "DEV:UNPAIR: the paired Host could not be erased");
+  }
 }
 
 constexpr Command kCommands[] = {

@@ -29,7 +29,8 @@ bool SaveCalibrationRecord(const firmware::domain::calibration::CalibrationRecor
 
 // Erases the stored calibration record, if any. Used both by the
 // diagnostics recalibration entrypoint and the development-only USB
-// clear-calibration command (see dev_console/dev_console.hpp).
-void ClearCalibrationRecord();
+// clear-calibration command (see dev_console/dev_console.hpp). False when the
+// record may still be stored; having none to erase is success.
+bool ClearCalibrationRecord();
 
 }  // namespace firmware::platform::esp32::nvs
