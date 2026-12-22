@@ -9,19 +9,23 @@ use crate::{CpuSampler, CpuTicks, MetricAvailability, MetricSample, MAX_RATE_SAM
 /// The most logical processors the CPU cores group carries (the wire's limit).
 pub const MAX_PROCESSORS: usize = 64;
 
-/// The kind of one core: a rank within one computer (Core Kind in CONTEXT.md).
+/// The kind of one core (Core Kind in CONTEXT.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoreKind {
-    Fastest,
+    Performance,
     Efficient,
     LowPower,
+    /// Apple's fastest, above its Performance cores.
+    Super,
+    /// A Performance core with stacked cache (AMD 3D V-Cache).
+    VCache,
 }
 
 impl CoreKind {
-    /// Rank 0 is the fastest; a third or later rank is low power.
+    /// Of cores that are only ranked: a third or later rank is low power.
     fn from_rank(rank: usize) -> Self {
         match rank {
-            0 => CoreKind::Fastest,
+            0 => CoreKind::Performance,
             1 => CoreKind::Efficient,
             _ => CoreKind::LowPower,
         }
@@ -104,7 +108,7 @@ impl CoresSampler {
 }
 
 /// Kinds from a rank key per processor, where a greater key is a faster core:
-/// the distinct keys, greatest first, are fastest, efficient, then low power.
+/// the distinct keys, greatest first, are performance, efficient, then low power.
 pub fn kinds_by_rank<T: Ord + Copy>(keys: &[T]) -> Vec<CoreKind> {
     let mut distinct = keys.to_vec();
     distinct.sort_unstable_by(|a, b| b.cmp(a));
@@ -136,7 +140,7 @@ pub fn cpu_set_kinds(sets: &[CpuSet]) -> Vec<CoreKind> {
     let fast_caches: Vec<u8> = sets
         .iter()
         .zip(&kinds)
-        .filter(|(_, k)| **k == CoreKind::Fastest)
+        .filter(|(_, k)| **k == CoreKind::Performance)
         .map(|(s, _)| s.last_level_cache)
         .collect();
     let shares = |s: &CpuSet| fast_caches.contains(&s.last_level_cache);
@@ -164,39 +168,86 @@ pub fn amd_heterogeneous(eax: u32) -> bool {
 /// Kinds from `(EAX, EBX)` of `Fn8000_0026`, subleaf 0, read on each
 /// processor in order. EBX bits 31:28 are the core type: 0 performance,
 /// 1 efficiency, 2 low power (Linux, `enum amd_cpu_type` in
-/// `arch/x86/include/asm/processor.h`). The types present are ranked. `None`
+/// `arch/x86/include/asm/processor.h`). `None`
 /// when the first processor says the cores are not heterogeneous, or for an
 /// unknown type.
 pub fn amd_kinds(registers: &[(u32, u32)]) -> Option<Vec<CoreKind>> {
     if !amd_heterogeneous(registers.first()?.0) {
         return None;
     }
-    let ranks: Option<Vec<u32>> = registers
+    registers
         .iter()
-        .map(|&(_, ebx)| 2u32.checked_sub(ebx >> 28))
-        .collect();
-    ranks.map(|r| kinds_by_rank(&r))
+        .map(|&(_, ebx)| match ebx >> 28 {
+            0 => Some(CoreKind::Performance),
+            1 => Some(CoreKind::Efficient),
+            2 => Some(CoreKind::LowPower),
+            _ => None,
+        })
+        .collect()
 }
 
-/// Kinds from Apple's `cluster-type` letter per processor, in processor order:
-/// `P`, `M`, `E` ranked among those present. `None` for any other letter.
-pub fn cluster_kinds(letters: &[u8]) -> Option<Vec<CoreKind>> {
-    let ranks: Option<Vec<u8>> = letters
+/// An L3 cache: its size and the processors that share it, as a bit mask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SharedCache {
+    pub bytes: u32,
+    pub processors: u64,
+}
+
+/// From this size an AMD L3 cache is a stacked one. Without the stack one group
+/// of cores shares at most 32 MB up to Zen 5; with it, 96 MB.
+const STACKED_CACHE_BYTES: u32 = 64 << 20;
+
+/// Marks the Performance cores of an AMD CPU that share a stacked L3 cache.
+pub fn mark_stacked_cache(kinds: &mut [CoreKind], caches: &[SharedCache]) {
+    let stacked = caches
         .iter()
-        .map(|l| match l {
-            b'P' => Some(2),
-            b'M' => Some(1),
-            b'E' => Some(0),
+        .filter(|c| c.bytes >= STACKED_CACHE_BYTES)
+        .fold(0, |mask, c| mask | c.processors);
+    for (i, kind) in kinds.iter_mut().enumerate().take(64) {
+        if *kind == CoreKind::Performance && stacked & (1 << i) != 0 {
+            *kind = CoreKind::VCache;
+        }
+    }
+}
+
+/// Kinds from Apple's `cluster-type` letter per processor, in processor order,
+/// and the names of the performance levels (`hw.perflevelN.name`), fastest
+/// first. The letters `P`, `M`, `E` only rank the clusters: `P` is a Performance
+/// core on an M4 and a Super core on an M5. Without one known name per letter,
+/// `P` counts as Super only beside `M`. `None` for any other letter.
+pub fn cluster_kinds(letters: &[u8], names: &[String]) -> Option<Vec<CoreKind>> {
+    let present: Vec<u8> = (*b"PME")
+        .into_iter()
+        .filter(|l| letters.contains(l))
+        .collect();
+    let named: Option<Vec<CoreKind>> = names
+        .iter()
+        .map(|name| match name.as_str() {
+            "Super" => Some(CoreKind::Super),
+            "Performance" => Some(CoreKind::Performance),
+            "Efficiency" => Some(CoreKind::Efficient),
             _ => None,
         })
         .collect();
-    ranks.map(|r| kinds_by_rank(&r))
+    let named = named.filter(|n| n.len() == present.len());
+    letters
+        .iter()
+        .map(|l| {
+            let level = present.iter().position(|p| p == l)?;
+            Some(match (&named, l) {
+                (Some(named), _) => named[level],
+                (None, b'P') if present.contains(&b'M') => CoreKind::Super,
+                (None, b'E') => CoreKind::Efficient,
+                (None, _) => CoreKind::Performance,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use CoreKind::{Efficient as E, Fastest as F, LowPower as L};
+    use CoreKind::{Efficient as E, LowPower as L, Performance as F, Super as S, VCache as V};
 
     fn ticks(busy: u64, idle: u64) -> CpuTicks {
         CpuTicks {
@@ -269,7 +320,7 @@ mod tests {
     }
 
     #[test]
-    fn a_uniform_cpu_is_all_fastest_whatever_its_caches() {
+    fn a_uniform_cpu_is_all_performance_whatever_its_caches() {
         assert_eq!(cpu_set_kinds(&sets(&[(0, 0), (0, 1)])), [F, F]);
         assert_eq!(cpu_set_kinds(&[]), []);
     }
@@ -310,8 +361,8 @@ mod tests {
         );
         assert_eq!(
             amd_kinds(&[(het, 0x2000_0000), (het, 0x1000_0000)]),
-            Some(vec![E, F]),
-            "ranked among those present"
+            Some(vec![L, E]),
+            "a type means the same on every CPU"
         );
         assert_eq!(amd_kinds(&[(het, 0x3000_0000)]), None);
         assert_eq!(amd_kinds(&[(!het, 0x1000_0000)]), None);
@@ -319,11 +370,38 @@ mod tests {
     }
 
     #[test]
-    fn apple_clusters_rank_among_those_present() {
-        assert_eq!(cluster_kinds(b"EEPP"), Some(vec![E, E, F, F]));
-        assert_eq!(cluster_kinds(b"MPM"), Some(vec![E, F, E]));
-        assert_eq!(cluster_kinds(b"EMP"), Some(vec![L, E, F]));
-        assert_eq!(cluster_kinds(b"EE"), Some(vec![F, F]));
-        assert_eq!(cluster_kinds(b"PX"), None);
+    fn only_performance_cores_on_a_stacked_cache_are_marked() {
+        let mb = |n: u32, processors| SharedCache {
+            bytes: n << 20,
+            processors,
+        };
+        let mut x3d = vec![F; 6];
+        mark_stacked_cache(&mut x3d, &[mb(96, 0b000111), mb(32, 0b111000)]);
+        assert_eq!(x3d, [V, V, V, F, F, F], "one of two groups has the stack");
+        let mut plain = vec![F, F, E];
+        mark_stacked_cache(&mut plain, &[mb(32, 0b111)]);
+        assert_eq!(plain, [F, F, E]);
+        mark_stacked_cache(&mut plain, &[mb(96, u64::MAX)]);
+        assert_eq!(plain, [V, V, E]);
+    }
+
+    #[test]
+    fn apple_clusters_take_the_names_of_their_levels() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let m4 = names(&["Performance", "Efficiency"]);
+        assert_eq!(cluster_kinds(b"EEPP", &m4), Some(vec![E, E, F, F]));
+        let m5 = names(&["Super", "Efficiency"]);
+        assert_eq!(cluster_kinds(b"EEPP", &m5), Some(vec![E, E, S, S]));
+        let m5_max = names(&["Super", "Performance"]);
+        assert_eq!(cluster_kinds(b"MMP", &m5_max), Some(vec![F, F, S]));
+        // No names, an unknown one, or not one per letter: the letters decide.
+        assert_eq!(cluster_kinds(b"EPP", &[]), Some(vec![E, F, F]));
+        assert_eq!(cluster_kinds(b"MP", &[]), Some(vec![F, S]));
+        assert_eq!(
+            cluster_kinds(b"EP", &names(&["Turbo", "Efficiency"])),
+            Some(vec![E, F])
+        );
+        assert_eq!(cluster_kinds(b"EMP", &m5), Some(vec![E, F, S]));
+        assert_eq!(cluster_kinds(b"PX", &m4), None);
     }
 }

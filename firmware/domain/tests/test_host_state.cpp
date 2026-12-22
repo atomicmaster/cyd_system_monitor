@@ -358,7 +358,7 @@ int main() {
         g.source_age_ms = age;
         g.count = 3;
         g.load = {5, 100, 40};
-        g.kind = {proto::CoreKind::kEfficient, proto::CoreKind::kFastest,
+        g.kind = {proto::CoreKind::kEfficient, proto::CoreKind::kVCache,
                   proto::CoreKind::kLowPower};
         groups.cores = g;
       }

@@ -23,9 +23,11 @@ impl Group for CoresCollector {
             .map(|core| Processor {
                 load_percent: core.load_percent,
                 kind: match core.kind {
-                    Kind::Fastest => CoreKind::Fastest,
+                    Kind::Performance => CoreKind::Performance,
                     Kind::Efficient => CoreKind::Efficient,
                     Kind::LowPower => CoreKind::LowPower,
+                    Kind::Super => CoreKind::Super,
+                    Kind::VCache => CoreKind::VCache,
                 },
             })
             .collect();

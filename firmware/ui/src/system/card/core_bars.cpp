@@ -2,6 +2,7 @@
 #include "firmware/ui/system/card/core_bars.hpp"
 
 #include <algorithm>
+#include <iterator>
 
 #include "firmware/ui/theme.hpp"
 
@@ -19,16 +20,39 @@ constexpr int32_t kMaxBarWidth = 8;
 // A load below this shows an empty track; from here on at least one pixel.
 constexpr int32_t kVisibleLoad = 3;
 
+// How much of its core's colour an empty bar shows, of 255.
+constexpr uint8_t kTrackTint = 56;
+
 uint32_t KindColor(CoreKind kind) {
   switch (kind) {
-    case CoreKind::kFastest:
-      return theme::kCoreFastest;
+    case CoreKind::kPerformance:
+      return theme::kCorePerformance;
     case CoreKind::kEfficient:
       return theme::kCoreEfficient;
     case CoreKind::kLowPower:
       return theme::kCoreLowPower;
+    case CoreKind::kSuper:
+      return theme::kCoreSuper;
+    case CoreKind::kVCache:
+      return theme::kCoreVCache;
   }
-  return theme::kCoreFastest;
+  return theme::kCorePerformance;
+}
+
+// 0 is the fastest a core can be.
+int32_t Speed(CoreKind kind) {
+  switch (kind) {
+    case CoreKind::kSuper:
+      return 0;
+    case CoreKind::kPerformance:
+    case CoreKind::kVCache:
+      return 1;
+    case CoreKind::kEfficient:
+      return 2;
+    case CoreKind::kLowPower:
+      return 3;
+  }
+  return 1;
 }
 
 }  // namespace
@@ -68,17 +92,15 @@ CoreBarLayout CoreBars::Layout(size_t count) {
   return layout;
 }
 
-int32_t CoreBars::TrackHeight(CoreKind kind, int32_t line_height) {
-  const bool tall = line_height >= kOneLineHeight;
-  switch (kind) {
-    case CoreKind::kFastest:
-      return line_height;
-    case CoreKind::kEfficient:
-      return line_height - (tall ? 3 : 2);
-    case CoreKind::kLowPower:
-      return line_height - (tall ? 6 : 4);
-  }
-  return line_height;
+int32_t CoreBars::SpeedRank(CoreKind kind, const std::vector<CoreBar>& bars) {
+  bool present[4] = {};
+  for (const CoreBar& bar : bars) present[Speed(bar.kind)] = true;
+  return static_cast<int32_t>(std::count(present, present + Speed(kind), true));
+}
+
+int32_t CoreBars::TrackHeight(int32_t rank, int32_t line_height) {
+  const int32_t step = line_height >= kOneLineHeight ? 3 : 2;
+  return line_height - std::min<int32_t>(rank, 2) * step;
 }
 
 void CoreBars::OnDraw(lv_event_t* event) {
@@ -92,6 +114,9 @@ void CoreBars::Draw(lv_layer_t* layer) const {
   lv_draw_rect_dsc_t dsc;
   lv_draw_rect_dsc_init(&dsc);
   dsc.bg_opa = lv_obj_get_style_opa_recursive(root_, LV_PART_MAIN);
+  int32_t tracks[firmware::domain::protocol::kCoreKinds];
+  for (size_t kind = 0; kind < std::size(tracks); ++kind)
+    tracks[kind] = TrackHeight(SpeedRank(static_cast<CoreKind>(kind), bars_), layout.line_height);
   for (size_t i = 0; i < bars_.size(); ++i) {
     const CoreBar& bar = bars_[i];
     const auto line = static_cast<int32_t>(i / layout.per_line);
@@ -101,7 +126,8 @@ void CoreBars::Draw(lv_layer_t* layer) const {
     rect.x1 = area.x1 + layout.left + column * (layout.bar_width + layout.gap);
     rect.x2 = rect.x1 + layout.bar_width - 1;
     rect.y2 = area.y2 - below * (layout.line_height + kLineGap);
-    const int32_t track = TrackHeight(bar.kind, layout.line_height);
+    const int32_t track = tracks[static_cast<size_t>(bar.kind)];
+    const lv_color_t color = theme::Color(KindColor(bar.kind));
     int32_t fill = 0;
     if (!retained_ && bar.load_percent >= kVisibleLoad)
       fill = std::clamp<int32_t>((bar.load_percent * track + 50) / 100, 1, track);
@@ -109,13 +135,13 @@ void CoreBars::Draw(lv_layer_t* layer) const {
       const int32_t bottom = rect.y2;
       rect.y1 = bottom - track + 1;
       rect.y2 = bottom - fill;
-      dsc.bg_color = theme::Color(theme::kTrack);
+      dsc.bg_color = lv_color_mix(color, theme::Color(theme::kPanel), kTrackTint);
       lv_draw_rect(layer, &dsc, &rect);
       rect.y2 = bottom;
     }
     if (fill > 0) {
       rect.y1 = rect.y2 - fill + 1;
-      dsc.bg_color = theme::Color(KindColor(bar.kind));
+      dsc.bg_color = color;
       lv_draw_rect(layer, &dsc, &rect);
     }
   }

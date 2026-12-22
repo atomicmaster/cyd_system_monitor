@@ -23,6 +23,13 @@ extern "C" {
         count: *mut c_uint,
     ) -> c_int;
     fn vm_deallocate(task: c_uint, address: usize, size: usize) -> c_int;
+    fn sysctlbyname(
+        name: *const c_char,
+        old: *mut c_void,
+        old_len: *mut usize,
+        new: *mut c_void,
+        new_len: usize,
+    ) -> c_int;
 }
 
 /// The array `host_processor_info` allocates in this task, freed on drop.
@@ -208,7 +215,40 @@ pub fn read_kinds() -> Option<Vec<CoreKind>> {
         return None;
     }
     let letters: Vec<u8> = found.iter().map(|&(_, letter)| letter).collect();
-    cluster_kinds(&letters)
+    cluster_kinds(&letters, &level_names())
+}
+
+/// `hw.perflevelN.name` for each performance level, fastest first.
+fn level_names() -> Vec<String> {
+    [
+        c"hw.perflevel0.name",
+        c"hw.perflevel1.name",
+        c"hw.perflevel2.name",
+    ]
+    .iter()
+    .map_while(|name| sysctl_text(name))
+    .collect()
+}
+
+fn sysctl_text(name: &CStr) -> Option<String> {
+    let mut text = [0u8; 64];
+    let mut length = text.len();
+    // SAFETY: a NUL-terminated name, a buffer of `length` bytes and no new
+    // value.
+    let status = unsafe {
+        sysctlbyname(
+            name.as_ptr(),
+            text.as_mut_ptr().cast(),
+            &mut length,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let text = CStr::from_bytes_until_nul(text.get(..length)?).ok()?;
+    Some(text.to_str().ok()?.to_string())
 }
 
 #[cfg(test)]

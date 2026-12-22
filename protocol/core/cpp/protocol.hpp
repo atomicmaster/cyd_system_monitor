@@ -193,10 +193,13 @@ struct NetworkSnapshot {
 // device then draws no bars, never zeros. No freshness field.
 constexpr std::size_t kMaxProcessors = 64; // 32 cores with two threads each
 enum class CoreKind : uint8_t {
-  kFastest,   // the computer's fastest kind; the only one on a uniform CPU
-  kEfficient, // the next kind: slower, smaller cores
-  kLowPower   // the slowest kind on a CPU with three
+  kPerformance, // an ordinary or fast core; every core of a uniform CPU
+  kEfficient,   // slower and smaller
+  kLowPower,    // the slowest, for background work
+  kSuper,       // Apple's fastest, above its Performance cores
+  kVCache       // a Performance core with stacked cache (AMD 3D V-Cache)
 };
+constexpr std::size_t kCoreKinds = 5;
 struct CoresSnapshot {
   Availability availability = Availability::kTemporarilyUnavailable;
   uint32_t source_age_ms = 0;

@@ -234,4 +234,5 @@ cores-unknown-field|cores-snapshot-v1-unknown-field.hex|cpu|none
 cores-unknown-too-deep|cores-snapshot-v1-unknown-too-deep.hex|cpu|malformed
 cores-unsupported|cores-snapshot-v1-unsupported.hex|cpu|none
 cores-with-groups|cores-snapshot-v1-with-groups.hex|cpu|none
+cores-every-kind|cores-snapshot-v1-every-kind.hex|cpu|none
 cores-golden|cores-snapshot-v1.hex|cpu|none

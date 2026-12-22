@@ -22,9 +22,12 @@ struct CoreBarLayout {
 };
 
 // One small bar per logical processor under the CPU dial, in the computer's own
-// order, its height the load. The kind of core shows twice, in the colour and
-// in the height of the bar's track, so it does not depend on colour alone. One
-// object draws them all: an object each would not fit the LVGL pool.
+// order, its height the load. The colour names the kind of core and means the
+// same on every computer; the empty part of a bar is a dark tint of it, so an
+// idle core shows its kind too. The height of the track ranks the speeds within
+// this computer, so faster and slower do not depend on colour alone (a V-Cache
+// core is as tall as a Performance one). One object draws them all: an object
+// each would not fit the LVGL pool.
 class CoreBars {
  public:
   static constexpr int32_t kWidth = 95;  // 32 bars of 2 px with 1 px between
@@ -39,8 +42,11 @@ class CoreBars {
   void Update(const std::vector<firmware::domain::CoreBar>& bars, bool retained);
 
   static CoreBarLayout Layout(size_t count);
-  // The track height of a core kind on a line of `line_height`.
-  static int32_t TrackHeight(firmware::domain::protocol::CoreKind kind, int32_t line_height);
+  // The place of `kind` among the speeds in `bars`: 0 for the fastest there.
+  static int32_t SpeedRank(firmware::domain::protocol::CoreKind kind,
+                           const std::vector<firmware::domain::CoreBar>& bars);
+  // The track height of a speed rank on a line of `line_height`.
+  static int32_t TrackHeight(int32_t rank, int32_t line_height);
 
   lv_obj_t* root() const { return root_; }
 

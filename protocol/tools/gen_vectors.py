@@ -729,8 +729,8 @@ write("network-snapshot-v1-duplicate-group.hex",
 
 # CPU cores group (W12), key 10: 0 availability, 1 source age ms, 2 the load of
 # each logical processor in the system's order (byte string of 1-64 bytes, each
-# 0-100 percent), 3 its core's kind (same length; 0 fastest, 1 efficient, 2 low
-# power). Both strings are empty when the availability is not 0.
+# 0-100 percent), 3 its core's kind (same length; 0 performance, 1 efficient, 2
+# low power, 3 super, 4 V-Cache). Both strings are empty when the availability is not 0.
 def with_cores(group, extra_body=(), groups=()):
     items = [(0, u(0)), (1, u(723)), (2, u(1000)), (3, u(0)), (4, u(4))]
     items += list(groups) + [(10, group)] + list(extra_body)
@@ -756,11 +756,14 @@ write("cores-snapshot-v1.hex", cores_frame(CORES),
       "CPU plus CPU cores group: 14 logical processors of three kinds in mixed order (age 20 ms)")
 write("cores-snapshot-v1-one.hex", cores_frame(cores_with(k2=bstr(b"\x00"), k3=bstr(b"\x00"))),
       "CPU cores group with a single idle processor")
+write("cores-snapshot-v1-every-kind.hex",
+      cores_frame(cores_with(k2=bstr(bytes([10, 20, 30, 40, 50])), k3=bstr(bytes(range(5))))),
+      "CPU cores group with each of the five core kinds once")
 write("cores-snapshot-v1-unsupported.hex",
       cores_frame([(0, u(1)), (1, u(0)), (2, bstr(b"")), (3, bstr(b""))]),
       "CPU cores unsupported (more than 64 processors): no processors, never zeros")
 write("cores-snapshot-v1-max.hex",
-      cores_frame([(0, u(0)), (1, u(0xffffffff)), (2, bstr(bytes([100] * 64))), (3, bstr(bytes([2] * 64)))]),
+      cores_frame([(0, u(0)), (1, u(0xffffffff)), (2, bstr(bytes([100] * 64))), (3, bstr(bytes([4] * 64)))]),
       "CPU cores at every maximum: 64 processors, the largest group (144 bytes)")
 write("cores-snapshot-v1-with-groups.hex",
       cores_frame(CORES, groups=[(5, ram_group(RAM)), (6, ram_group(STORAGE)), (7, ram_group(BATTERY)),
@@ -779,7 +782,7 @@ write("cores-snapshot-v1-seventeen-body-keys.hex",
 bad = {
     "bad-availability": (cores_with(k0=u(5)), "availability 5 is not defined"),
     "load-over-100": (cores_with(k2=bstr(b"\x65" + bytes(13))), "a load of 101 percent"),
-    "bad-kind": (cores_with(k3=bstr(b"\x03" + bytes(13))), "core kind 3 is not defined"),
+    "bad-kind": (cores_with(k3=bstr(b"\x05" + bytes(13))), "core kind 5 is not defined"),
     "length-mismatch": (cores_with(k3=bstr(bytes(13))), "14 loads with 13 kinds"),
     "oversize": (cores_with(k2=bstr(bytes(65)), k3=bstr(bytes(65))), "65 processors, over the bound of 64"),
     "available-empty": (cores_with(k2=bstr(b""), k3=bstr(b"")), "available with no processors"),

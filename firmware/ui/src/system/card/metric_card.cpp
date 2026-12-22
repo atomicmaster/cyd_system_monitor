@@ -51,7 +51,7 @@ constexpr const char* kOtherLinkArt[] = {
     "###......###",
 };
 // Power draw glyph for a batteryless host: a lightning bolt (20x28 at 2x2),
-// recolored in the card's cool teal accent, never an Alert colour.
+// recolored yellow, the owner's exception to the Alert colours.
 constexpr const char* kPowerArt[] = {
     ".....####.",
     "....####..",
@@ -413,7 +413,8 @@ void MetricCard::UpdateBattery(const firmware::domain::MetricCardView& view, boo
     SetHidden(bolt_, true);
     SetHidden(power_icon_, false);
     lv_obj_set_style_image_recolor(
-        power_icon_, (!view.has_value || dimmed_) ? theme::Color(theme::kMuted) : accent_, 0);
+        power_icon_, theme::Color(!view.has_value || dimmed_ ? theme::kMuted : theme::kPowerBolt),
+        0);
     lv_obj_set_style_opa(power_icon_, view.has_value ? LV_OPA_COVER : LV_OPA_40, 0);
     // "Last 650W" or "Last 9999W" drops to 14 pt to fit the 90 px column.
     const bool small = view.value.size() > 5;

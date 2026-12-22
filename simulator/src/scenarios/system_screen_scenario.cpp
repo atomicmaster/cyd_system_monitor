@@ -588,14 +588,25 @@ int RunSystemScreen() {
              static_cast<int32_t>(layout.lines) * (layout.line_height + 1) - 1 <= Bars::kHeight;
     }
     result.Expect(fits, "1 to 64 core bars fit under the dial, at least 2 px wide");
-    bool shapes = true;
-    for (const size_t count : {size_t{16}, size_t{64}}) {
-      const int32_t line = Bars::Layout(count).line_height;
-      shapes = shapes && Bars::TrackHeight(kFastest, line) > Bars::TrackHeight(kEfficient, line) &&
-               Bars::TrackHeight(kEfficient, line) > Bars::TrackHeight(kLowPower, line) &&
-               Bars::TrackHeight(kLowPower, line) >= 3;
-    }
-    result.Expect(shapes, "the kinds of cores differ in height, not only in colour");
+    // Heights rank the speeds present: a lone kind is always full height.
+    const auto heights = [](std::initializer_list<proto::CoreKind> kinds, size_t count) {
+      std::vector<domain::CoreBar> bars;
+      for (const auto kind : kinds) bars.push_back({.load_percent = 0, .kind = kind});
+      std::vector<int32_t> out;
+      for (const auto kind : kinds)
+        out.push_back(
+            Bars::TrackHeight(Bars::SpeedRank(kind, bars), Bars::Layout(count).line_height));
+      return out;
+    };
+    using Heights = std::vector<int32_t>;
+    const bool shapes = heights({kPerformance, kEfficient, kLowPower}, 16) == Heights{11, 8, 5} &&
+                        heights({kPerformance, kEfficient, kLowPower}, 64) == Heights{7, 5, 3} &&
+                        heights({kSuper, kPerformance}, 18) == Heights{7, 5} &&
+                        heights({kSuper, kEfficient}, 10) == Heights{11, 8} &&
+                        heights({kVCache, kPerformance}, 32) == Heights{7, 7} &&
+                        heights({kVCache}, 16) == Heights{11};
+    result.Expect(shapes,
+                  "faster cores are taller than slower ones, and a lone kind is full height");
 
     const auto cores = [](uint8_t count) {
       proto::CoresSnapshot g;

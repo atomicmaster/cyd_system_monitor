@@ -45,7 +45,7 @@ The share of one second that one logical processor (thread) of the Monitored Hos
 _Avoid_: Cores in use, Active cores
 
 **Core Kind**:
-How a core compares with the same computer's other cores: fastest, efficient or low power. It is a rank within one computer, not a maker's name: Apple's Performance cores are the fastest kind on an M3 and the efficient kind beside the Super cores of an M5 Max.
+What a CPU core is built for: super (Apple's fastest), performance, performance with 3D V-Cache (AMD's stacked cache), efficient or low power. A kind means the same on every computer. A CPU whose cores are all alike and has no stacked cache has only performance cores.
 _Avoid_: P-core, E-core (in code and UI)
 
 **Component Power Draw**:

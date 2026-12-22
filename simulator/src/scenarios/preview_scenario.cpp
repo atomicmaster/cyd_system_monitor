@@ -70,7 +70,7 @@ proto::SnapshotGroups LiveGroups(std::array<proto::AgentState, proto::kAgentSlot
   network.channel = 6;
   network.ssid = {'H', 'o', 'm', 'e', 'N', 'e', 't'};
   groups.network = network;
-  groups.cores = Cores({{16, proto::CoreKind::kFastest}});
+  groups.cores = Cores({{16, proto::CoreKind::kPerformance}});
   return groups;
 }
 
@@ -463,13 +463,15 @@ int RunPreview(const std::string& dir) {
     // The CPU core bars of several processors, in their own order.
     using enum proto::CoreKind;
     const std::pair<const char*, proto::CoresSnapshot> cpus[] = {
-        {"15a-cores-core-i9-14900k", Cores({{16, kFastest}, {16, kEfficient}})},
+        {"15a-cores-core-i9-14900k", Cores({{16, kPerformance}, {16, kEfficient}})},
         {"15b-cores-core-ultra-155u",
-         Cores({{2, kFastest}, {8, kEfficient}, {2, kFastest}, {2, kLowPower}})},
-        {"15c-cores-ryzen-hx-370", Cores({{8, kFastest}, {16, kEfficient}})},
-        {"15d-cores-apple-m3-pro", Cores({{6, kEfficient}, {6, kFastest}})},
-        {"15e-cores-apple-m5-max", Cores({{12, kEfficient}, {6, kFastest}})},
-        {"15f-cores-64-threads", Cores({{64, kFastest}})},
+         Cores({{2, kPerformance}, {8, kEfficient}, {2, kPerformance}, {2, kLowPower}})},
+        {"15c-cores-ryzen-hx-370", Cores({{8, kPerformance}, {16, kEfficient}})},
+        {"15d-cores-apple-m3-pro", Cores({{6, kEfficient}, {6, kPerformance}})},
+        {"15e-cores-apple-m5-max", Cores({{12, kPerformance}, {6, kSuper}})},
+        {"15g-cores-ryzen-9800x3d", Cores({{16, kVCache}})},
+        {"15h-cores-ryzen-9950x3d", Cores({{16, kVCache}, {16, kPerformance}})},
+        {"15f-cores-64-threads", Cores({{64, kPerformance}})},
     };
     for (const auto& [name, cores] : cpus) {
       Preview preview(screen);

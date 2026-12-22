@@ -18,7 +18,7 @@ CYD System Monitor is a desk display (LCDWiki E32R28T, ESP32) fed by a Rust Host
 - **The board is exclusive.** Flashing, opening the serial port, BOOT/RESET and RF measurements belong to one session at a time; builds and the simulator can overlap. Collect physical checks (looking at the display, touching it, starting agents) in the ticket's list and run them together with the owner.
 - **Serial port:** confirm it each time, it changes between plugs (`/dev/cu.usbserial-*` on macOS, `COMn` on Windows). Until the Host service is installed, `cyd-host run --port <port>` in the foreground feeds the board.
 - **Protocol changes** go through the [protocol change gate](protocol/CORE_PROTOCOL.md#protocol-change-gate): schema, golden fixtures, both codecs, and a clean C++/Rust parity run.
-- **Display colours:** red, orange, amber and yellow are reserved for Alerts, and colour always comes with a shape or text ([docs/ui-design.md](docs/ui-design.md)).
+- **Display colours:** red, orange, amber and yellow are reserved for Alerts (the exceptions are listed there), and colour always comes with a shape or text ([docs/ui-design.md](docs/ui-design.md)).
 - **Agent activity** comes only from each agent's own hooks through `cyd-host agent-event`, never from CPU use, transcripts or the hook payload ([docs/agent-integrations.md](docs/agent-integrations.md)). Install the hooks with `host/target/release/cyd-host hooks install --trust`.
 
 ## Commits and branches

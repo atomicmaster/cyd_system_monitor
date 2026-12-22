@@ -54,10 +54,10 @@ impl Collector for CoresCollector {
         let loads = self.sampler.sample(&ticks, now_ms);
         if loads.value.is_some() && self.cached.len() != ticks.len() {
             // Kinds that cannot be read, or not one per processor, leave all
-            // fastest: the load is still true.
+            // Performance: the load is still true.
             self.cached = (self.kinds)()
                 .filter(|kinds| kinds.len() == ticks.len())
-                .unwrap_or_else(|| vec![CoreKind::Fastest; ticks.len()]);
+                .unwrap_or_else(|| vec![CoreKind::Performance; ticks.len()]);
         }
         loads.map(|loads| {
             loads
@@ -104,7 +104,7 @@ mod tests {
 
     fn two_kinds() -> Option<Vec<CoreKind>> {
         KIND_READS.set(KIND_READS.get() + 1);
-        Some(vec![CoreKind::Efficient, CoreKind::Fastest])
+        Some(vec![CoreKind::Efficient, CoreKind::Performance])
     }
 
     fn core(load_percent: u8, kind: CoreKind) -> Core {
@@ -112,12 +112,12 @@ mod tests {
     }
 
     #[test]
-    fn kinds_are_cached_until_the_count_changes_and_a_mismatch_is_all_fastest() {
+    fn kinds_are_cached_until_the_count_changes_and_a_mismatch_is_all_performance() {
         let mut cores = CoresCollector::with_sources(ticks, two_kinds);
         assert_eq!(cores.collect(0).value, None, "a baseline first");
         let both = Some(vec![
             core(50, CoreKind::Efficient),
-            core(0, CoreKind::Fastest),
+            core(0, CoreKind::Performance),
         ]);
         assert_eq!(cores.collect(1000).value, both);
         assert_eq!(cores.collect(2000).value, both);
@@ -126,9 +126,9 @@ mod tests {
         assert_eq!(
             cores.collect(4000).value,
             Some(vec![
-                core(50, CoreKind::Fastest),
-                core(0, CoreKind::Fastest),
-                core(0, CoreKind::Fastest),
+                core(50, CoreKind::Performance),
+                core(0, CoreKind::Performance),
+                core(0, CoreKind::Performance),
             ])
         );
         assert_eq!(KIND_READS.get(), 2);

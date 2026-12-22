@@ -233,7 +233,7 @@ bool ValidCores(const CoresSnapshot &g) {
     return false;
   for (std::size_t i = 0; i < g.count; ++i) {
     if (g.load[i] > 100 || static_cast<uint8_t>(g.kind[i]) >
-                               static_cast<uint8_t>(CoreKind::kLowPower))
+                               static_cast<uint8_t>(CoreKind::kVCache))
       return false;
   }
   return true;

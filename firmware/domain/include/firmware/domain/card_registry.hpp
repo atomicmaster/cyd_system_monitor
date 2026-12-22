@@ -40,7 +40,7 @@ inline constexpr size_t kMaxLinkGlyphs = 3;
 // One logical processor's bar on the CPU card.
 struct CoreBar {
   uint8_t load_percent = 0;
-  protocol::CoreKind kind = protocol::CoreKind::kFastest;
+  protocol::CoreKind kind = protocol::CoreKind::kPerformance;
 };
 
 // What one metric card shows, as plain text and flags, so the board and the

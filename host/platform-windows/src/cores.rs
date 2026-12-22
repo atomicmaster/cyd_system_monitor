@@ -4,14 +4,17 @@
 //! `GetSystemCpuSetInformation`, with AMD's CPUID topology leaf where Windows
 //! reports a single efficiency class. No elevation is needed.
 
-use metrics::cores::{cpu_set_kinds, CoreKind, CpuSet, TicksRead, MAX_PROCESSORS};
+use metrics::cores::{
+    cpu_set_kinds, mark_stacked_cache, CoreKind, CpuSet, SharedCache, TicksRead, MAX_PROCESSORS,
+};
 use metrics::CpuTicks;
 use std::mem::size_of;
 use windows_sys::Wdk::System::SystemInformation::{
     NtQuerySystemInformation, SystemProcessorPerformanceInformation,
 };
 use windows_sys::Win32::System::SystemInformation::{
-    CpuSetInformation, GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION,
+    CpuSetInformation, GetLogicalProcessorInformationEx, GetSystemCpuSetInformation, RelationCache,
+    CACHE_RELATIONSHIP, SYSTEM_CPU_SET_INFORMATION,
 };
 use windows_sys::Win32::System::Threading::GetActiveProcessorGroupCount;
 use windows_sys::Win32::System::WindowsProgramming::SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION;
@@ -72,12 +75,71 @@ pub fn read_kinds() -> Option<Vec<CoreKind>> {
     let uniform = sets
         .windows(2)
         .all(|w| w[0].efficiency_class == w[1].efficiency_class);
-    if uniform {
-        if let Some(kinds) = amd::kinds(sets.len()) {
-            return Some(kinds);
-        }
+    let amd_types = uniform.then(|| amd::kinds(sets.len())).flatten();
+    let mut kinds = amd_types.unwrap_or_else(|| cpu_set_kinds(&sets));
+    // Only AMD stacks cache; a big L3 on another CPU means nothing.
+    if amd::is_amd() {
+        mark_stacked_cache(&mut kinds, &l3_caches());
     }
-    Some(cpu_set_kinds(&sets))
+    Some(kinds)
+}
+
+/// The L3 caches of the one processor group; empty if Windows does not say.
+fn l3_caches() -> Vec<SharedCache> {
+    let mut length = 0u32;
+    // SAFETY: a null buffer of length 0 asks for the length.
+    unsafe {
+        GetLogicalProcessorInformationEx(RelationCache, std::ptr::null_mut(), &mut length);
+    }
+    let mut buffer = vec![0u64; (length as usize).div_ceil(size_of::<u64>())];
+    length = (buffer.len() * size_of::<u64>()) as u32;
+    // SAFETY: an aligned buffer of `length` bytes.
+    let ok = unsafe {
+        GetLogicalProcessorInformationEx(RelationCache, buffer.as_mut_ptr().cast(), &mut length)
+    };
+    if ok == 0 {
+        return Vec::new();
+    }
+    let bytes: Vec<u8> = buffer
+        .iter()
+        .flat_map(|word| word.to_ne_bytes())
+        .take(length as usize)
+        .collect();
+    parse_l3(&bytes)
+}
+
+/// The level 3 caches in `GetLogicalProcessorInformationEx` records: a
+/// relationship, the record's size, then the cache with its first group mask.
+fn parse_l3(mut records: &[u8]) -> Vec<SharedCache> {
+    const HEADER: usize = 8;
+    let word = |r: &[u8], at: usize| Some(u32::from_ne_bytes(r.get(at..at + 4)?.try_into().ok()?));
+    let mut found = Vec::new();
+    while let (Some(relationship), Some(size)) = (word(records, 0), word(records, 4)) {
+        let size = size as usize;
+        if size < HEADER || size > records.len() {
+            break;
+        }
+        if relationship == RelationCache as u32 && size >= HEADER + size_of::<CACHE_RELATIONSHIP>()
+        {
+            // SAFETY: the record holds the whole structure (checked above),
+            // which is plain integers; the read is unaligned-safe.
+            let cache = unsafe {
+                records[HEADER..]
+                    .as_ptr()
+                    .cast::<CACHE_RELATIONSHIP>()
+                    .read_unaligned()
+            };
+            if cache.Level == 3 {
+                found.push(SharedCache {
+                    bytes: cache.CacheSize,
+                    // SAFETY: both variants of the union start with this mask.
+                    processors: unsafe { cache.Anonymous.GroupMask.Mask } as u64,
+                });
+            }
+        }
+        records = &records[size..];
+    }
+    found
 }
 
 /// The raw variable-size records, in a buffer aligned for them.
@@ -175,15 +237,16 @@ mod amd {
 
     const TOPOLOGY_LEAF: u32 = 0x8000_0026;
 
+    pub(super) fn is_amd() -> bool {
+        let vendor = __cpuid(0);
+        let name = [vendor.ebx, vendor.edx, vendor.ecx].map(u32::to_le_bytes);
+        name.as_flattened() == b"AuthenticAMD"
+    }
+
     /// Kinds of `count` processors of the one processor group, or `None` when
     /// this is not an AMD CPU that reports heterogeneous cores.
     pub(super) fn kinds(count: usize) -> Option<Vec<CoreKind>> {
-        let vendor = __cpuid(0);
-        let name = [vendor.ebx, vendor.edx, vendor.ecx].map(u32::to_le_bytes);
-        if name.as_flattened() != b"AuthenticAMD"
-            || __cpuid(0x8000_0000).eax < TOPOLOGY_LEAF
-            || count > usize::BITS as usize
-        {
+        if !is_amd() || __cpuid(0x8000_0000).eax < TOPOLOGY_LEAF || count > usize::BITS as usize {
             return None;
         }
         // Its affinity ends with it.
@@ -209,6 +272,9 @@ mod amd {
 
 #[cfg(not(target_arch = "x86_64"))]
 mod amd {
+    pub(super) fn is_amd() -> bool {
+        false
+    }
     pub(super) fn kinds(_count: usize) -> Option<Vec<metrics::cores::CoreKind>> {
         None
     }
@@ -244,6 +310,28 @@ mod tests {
         assert_eq!(cpu_sets(&short), None, "too short");
         assert_eq!(cpu_sets(&[0; 8]), None, "a zero size never loops");
         assert_eq!(cpu_sets(&[]), None);
+    }
+
+    #[test]
+    fn only_level_3_caches_are_read_and_a_cut_record_ends_the_list() {
+        let cache = |level: u8, bytes: u32, mask: u64| {
+            let mut r = vec![0u8; 8 + size_of::<CACHE_RELATIONSHIP>()];
+            let size = r.len() as u32;
+            r[..4].copy_from_slice(&(RelationCache as u32).to_ne_bytes());
+            r[4..8].copy_from_slice(&size.to_ne_bytes());
+            r[8] = level;
+            r[12..16].copy_from_slice(&bytes.to_ne_bytes());
+            r[40..48].copy_from_slice(&mask.to_ne_bytes());
+            r
+        };
+        let records = [cache(2, 1, 1), cache(3, 96 << 20, 0xff)].concat();
+        let l3 = SharedCache {
+            bytes: 96 << 20,
+            processors: 0xff,
+        };
+        assert_eq!(parse_l3(&records), [l3]);
+        assert_eq!(parse_l3(&records[..records.len() - 1]), []);
+        assert_eq!(parse_l3(&[0; 16]), [], "a zero size never loops");
     }
 
     #[test]

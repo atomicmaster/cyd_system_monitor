@@ -6,7 +6,7 @@
 namespace firmware::ui::theme {
 
 lv_color_t CardAccent(size_t index) {
-  static constexpr uint32_t kAccents[] = {kCyan, kViolet, kBlue, kTeal, kPink, kMagenta};
+  static constexpr uint32_t kAccents[] = {kCyan, kTeal, kBlue, kTeal, kPink, kMagenta};
   return Color(kAccents[index % (sizeof kAccents / sizeof kAccents[0])]);
 }
 

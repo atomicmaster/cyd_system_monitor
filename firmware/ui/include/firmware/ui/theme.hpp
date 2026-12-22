@@ -9,7 +9,9 @@ namespace firmware::ui::theme {
 
 // The dark palette: deep navy surfaces with cool neon accents for data. Red,
 // orange, amber and yellow are absent on purpose: they are reserved for Alert
-// Severity (docs/ui-design.md), so a data accent never reads as an Alert.
+// Severity (docs/ui-design.md), so a data accent never reads as an Alert. The
+// owner chose two exceptions, each known by its shape and place: the Claude
+// mascot and the power bolt.
 // Colour always travels with text or shape, never alone.
 inline constexpr uint32_t kScreen = 0x0B0F1E;
 inline constexpr uint32_t kPanel = 0x141A2E;
@@ -29,16 +31,19 @@ inline constexpr uint32_t kPink = 0xF472B6;
 inline constexpr uint32_t kMagenta = 0xE879F9;
 // The two rates of a pair: download and storage read first, upload and write
 // second (Network rows, Storage slots).
-inline constexpr uint32_t kRateFirst = kPink;
-inline constexpr uint32_t kRateSecond = kCyan;
+inline constexpr uint32_t kRateFirst = kBlue;
+inline constexpr uint32_t kRateSecond = kPink;
 // The names of the two power readings. They tell CPU from GPU, not which
 // maker's part is fitted.
 inline constexpr uint32_t kPowerCpu = kBlue;
 inline constexpr uint32_t kPowerGpu = kGreen;
-// The kinds of CPU cores (CoreBars), always with a different bar height too.
-inline constexpr uint32_t kCoreFastest = kCyan;  // the CPU dial's own colour
+inline constexpr uint32_t kPowerBolt = 0xFACC15;
+// The kinds of CPU cores (CoreBars). Each means the same on every computer.
+inline constexpr uint32_t kCoreSuper = kPink;
+inline constexpr uint32_t kCorePerformance = kCyan;  // the CPU dial's own colour
 inline constexpr uint32_t kCoreEfficient = kGreen;
-inline constexpr uint32_t kCoreLowPower = kViolet;
+inline constexpr uint32_t kCoreLowPower = 0x7183A6;
+inline constexpr uint32_t kCoreVCache = kViolet;
 // The agent mascots keep their own colours: Claude Code's terracotta crab
 // (the one deliberate orange outside Alerts, always with its shape) and the
 // monochrome Codex, Grok and OpenCode marks. Gemini is its own blue (not one

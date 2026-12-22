@@ -801,7 +801,7 @@ fn a_cores_group_reaches_the_firmware_state_in_processor_order() {
         Availability::Available,
         vec![
             processor(100, CoreKind::Efficient),
-            processor(0, CoreKind::Fastest),
+            processor(0, CoreKind::Performance),
             processor(7, CoreKind::LowPower),
         ],
     );

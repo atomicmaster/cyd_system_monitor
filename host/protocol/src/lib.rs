@@ -228,15 +228,19 @@ impl NetworkSnapshot {
 /// At most this many logical processors in the CPU cores group: 32 cores with
 /// two threads each.
 pub const MAX_PROCESSORS: usize = 64;
-/// How a core compares with the computer's other cores (CPU cores group).
+/// What a core is built for (CPU cores group; Core Kind in CONTEXT.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoreKind {
-    /// The computer's fastest kind; the only one on a uniform CPU.
-    Fastest = 0,
-    /// The next kind: slower, smaller cores.
+    /// An ordinary or fast core; every core of a uniform CPU.
+    Performance = 0,
+    /// Slower and smaller.
     Efficient = 1,
-    /// The slowest kind on a CPU with three.
+    /// The slowest, for background work.
     LowPower = 2,
+    /// Apple's fastest, above its Performance cores.
+    Super = 3,
+    /// A Performance core with stacked cache (AMD 3D V-Cache).
+    VCache = 4,
 }
 /// One logical processor (thread): its load in percent and its core's kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1167,9 +1171,11 @@ fn decode_cores_group(input: &[u8], p: &mut usize) -> Result<CoresSnapshot, Erro
             Ok(Processor {
                 load_percent,
                 kind: match kind {
-                    0 => CoreKind::Fastest,
+                    0 => CoreKind::Performance,
                     1 => CoreKind::Efficient,
                     2 => CoreKind::LowPower,
+                    3 => CoreKind::Super,
+                    4 => CoreKind::VCache,
                     _ => return Err(Error::Malformed),
                 },
             })
@@ -2368,10 +2374,29 @@ mod tests {
         let (envelope, golden) = decode_snapshot(&bytes).unwrap();
         let g = golden.cores.clone().expect("cores group");
         assert_eq!(g.processors.len(), 14);
-        assert_eq!(g.processors[0].kind, CoreKind::Fastest);
+        assert_eq!(g.processors[0].kind, CoreKind::Performance);
         assert_eq!(g.processors[2].kind, CoreKind::Efficient);
         assert_eq!(g.processors[13].kind, CoreKind::LowPower);
         assert_eq!(encode_groups(&envelope, &golden).unwrap(), bytes);
+        let kinds = fixture("cores-snapshot-v1-every-kind.hex");
+        let (envelope, snapshot) = decode_snapshot(&kinds).unwrap();
+        assert_eq!(encode_groups(&envelope, &snapshot).unwrap(), kinds);
+        assert_eq!(
+            snapshot
+                .cores
+                .unwrap()
+                .processors
+                .iter()
+                .map(|p| p.kind)
+                .collect::<Vec<_>>(),
+            [
+                CoreKind::Performance,
+                CoreKind::Efficient,
+                CoreKind::LowPower,
+                CoreKind::Super,
+                CoreKind::VCache
+            ]
+        );
         let all = fixture("cores-snapshot-v1-with-groups.hex");
         let (envelope, snapshot) = decode_snapshot(&all).unwrap();
         assert!(snapshot.network.is_some() && snapshot.cores.is_some());
@@ -2384,7 +2409,7 @@ mod tests {
         assert_eq!(max.len() - without.len(), 144);
         let busy = Processor {
             load_percent: 50,
-            kind: CoreKind::Fastest,
+            kind: CoreKind::Performance,
         };
         for (availability, processors) in [
             (Availability::Available, vec![]),
