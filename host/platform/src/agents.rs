@@ -191,8 +191,8 @@ pub fn record_hook_event(
 }
 
 /// The nearest ancestor of this process (at most eight levels up) that is a
-/// running `agent` process of the current user: the agent process whose hook
-/// is running this program.
+/// running supported agent of the current user, if it is `agent`: the agent
+/// process whose hook is running this program.
 pub fn hook_caller_pid(agent: Agent) -> Option<i32> {
     let uid = os::current_uid();
     let home = os::resolved_home().unwrap_or_default();

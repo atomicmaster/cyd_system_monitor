@@ -96,7 +96,9 @@ fn owner_and_parent(pid: c_int) -> Option<(u32, c_int)> {
 }
 
 /// Walks up from this process's parent, at most eight levels, to the first
-/// process of `uid` whose resolved path is `agent`.
+/// process of `uid` that is any supported agent, and returns it if it is
+/// `agent`. Another agent there means the hook is not `agent`'s own: Grok also
+/// runs Claude's hooks, and may itself run inside a Claude session.
 pub fn agent_ancestor(uid: u32, home: &str, agent: Agent) -> Option<i32> {
     // SAFETY: getppid has no preconditions.
     let mut pid = unsafe { getppid() };
@@ -105,11 +107,12 @@ pub fn agent_ancestor(uid: u32, home: &str, agent: Agent) -> Option<i32> {
             return None;
         }
         let (owner, parent) = owner_and_parent(pid)?;
-        if owner == uid
-            && resolved_path(pid, home)
-                .is_some_and(|path| metrics::agents::identify(&path, home) == Some(agent))
-        {
-            return Some(pid);
+        if owner == uid {
+            if let Some(found) =
+                resolved_path(pid, home).and_then(|path| metrics::agents::identify(&path, home))
+            {
+                return (found == agent).then_some(pid);
+            }
         }
         pid = parent;
     }

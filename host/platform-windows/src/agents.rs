@@ -296,8 +296,10 @@ fn age_ms(created: u64) -> Option<u64> {
 }
 
 /// Walks up from this process's parent, at most eight levels, to the first
-/// process of this user whose resolved path is `agent`. The walk ends at a
-/// parent that cannot be opened, or that is younger than its child: Windows
+/// process of this user that is any supported agent, and returns it if it is
+/// `agent`. Another agent there means the hook is not `agent`'s own: Grok also
+/// runs Claude's hooks, and may itself run inside a Claude session. The walk
+/// ends at a parent that cannot be opened, or that is younger than its child: Windows
 /// reuses the pid of an exited parent for unrelated processes.
 pub fn agent_ancestor(_uid: u32, roots: &WindowsRoots, agent: Agent) -> Option<i32> {
     let me = current_user()?;
@@ -312,10 +314,12 @@ pub fn agent_ancestor(_uid: u32, roots: &WindowsRoots, agent: Agent) -> Option<i
         if parent_created > child_created {
             return None;
         }
-        if belongs_to(&process, &me)
-            && resolved_path(&process, roots).and_then(|path| roots.identify(&path)) == Some(agent)
-        {
-            return i32::try_from(pid).ok();
+        if belongs_to(&process, &me) {
+            if let Some(found) =
+                resolved_path(&process, roots).and_then(|path| roots.identify(&path))
+            {
+                return i32::try_from(pid).ok().filter(|_| found == agent);
+            }
         }
         child_created = parent_created;
     }
@@ -403,6 +407,19 @@ mod tests {
         let _ = std::io::stdin().read_to_end(&mut Vec::new());
     }
 
+    /// Stands in for an agent that starts another agent.
+    #[test]
+    #[ignore = "a helper process of a test below"]
+    fn helper_outer_agent() {
+        let Ok(inner) = std::env::var("CYD_TEST_INNER_EXE") else {
+            return;
+        };
+        let status = helper(Path::new(&inner), "helper_fake_agent")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
     #[test]
     #[ignore = "a helper process of the test below"]
     fn helper_hook() {
@@ -410,7 +427,7 @@ mod tests {
             return;
         };
         let roots = scratch_roots(&profile);
-        for (label, agent) in [("claude", Agent::Claude), ("codex", Agent::Codex)] {
+        for (label, agent) in [("claude", Agent::Claude), ("grok", Agent::Grok)] {
             let found = agent_ancestor(current_uid(), &roots, agent);
             println!("found {label} {}", found.unwrap_or(0));
         }
@@ -453,7 +470,7 @@ mod tests {
         }
         assert_eq!(
             found,
-            [format!("found claude {pid}"), "found codex 0".into()]
+            [format!("found claude {pid}"), "found grok 0".into()]
         );
 
         let records = scan(current_uid(), &roots).unwrap();
@@ -468,6 +485,36 @@ mod tests {
         // `child` still holds a handle, so the pid cannot have been reused.
         assert!(!process_exists(pid));
         assert!(scan(current_uid(), &roots).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Grok runs Claude's hooks as well as its own. Inside a Claude session
+    /// they must not report for that session.
+    #[test]
+    fn a_hook_of_an_agent_inside_another_never_reports_for_the_outer_one() {
+        let dir = std::env::temp_dir().join(format!("cyd-nested-agent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let original = std::env::current_exe().unwrap();
+        let [outer, inner] = [r".local\bin\claude.exe", r".grok\bin\grok.exe"].map(|tail| {
+            let exe = dir.join(tail);
+            std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            std::fs::copy(&original, &exe).unwrap();
+            exe
+        });
+        let output = helper(&outer, "helper_outer_agent")
+            .env("CYD_TEST_INNER_EXE", &inner)
+            .env("CYD_TEST_ORIGINAL_EXE", &original)
+            .env(PROFILE_ENV, final_path(dir.to_str().unwrap()).unwrap())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{text}");
+        assert!(text.contains("found claude 0"), "{text}");
+        assert!(
+            text.contains("found grok ") && !text.contains("found grok 0"),
+            "{text}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
