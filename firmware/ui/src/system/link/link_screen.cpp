@@ -204,8 +204,8 @@ void LinkScreen::Update(const firmware::domain::CpuView& status,
   if (link.prompt_visible) {
     settings_panel_->Hide();
     SetAboutVisible(false);
-    lv_label_set_text_static(
-        prompt_title_, link.replaces_host ? "Switch to this computer?" : "Pair with this computer?");
+    lv_label_set_text_static(prompt_title_, link.replaces_host ? "Switch to this computer?"
+                                                               : "Pair with this computer?");
     lv_label_set_text(code_label_, link.code.c_str());
     lv_label_set_text_static(prompt_hint_,
                              link.replaces_host

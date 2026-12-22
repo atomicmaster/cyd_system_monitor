@@ -105,18 +105,44 @@ pub struct Context<'a> {
 }
 
 impl Context<'_> {
-    fn file(&self, adapter: &Adapter) -> PathBuf {
-        // By component, so Windows shows one kind of separator.
-        self.home.join(adapter.file).components().collect()
+    /// Where the agent's hooks go, its own configuration first. Empty when the
+    /// agent is not installed.
+    fn places(&self, adapter: &Adapter) -> Vec<Place> {
+        let mut dirs = vec![self.home.join(adapter.config_dir)];
+        if adapter.agent == Agent::Gemini {
+            dirs.extend(t3_gemini_dirs(self.home));
+        }
+        dirs.retain(|dir| dir.is_dir());
+        let below = adapter.file[adapter.config_dir.len()..].trim_start_matches('/');
+        dirs.into_iter()
+            .map(|dir| Place {
+                // By component, so Windows shows one kind of separator.
+                file: dir.join(below).components().collect(),
+                dir,
+            })
+            .collect()
     }
+}
 
-    fn config_dir(&self, adapter: &Adapter) -> PathBuf {
-        self.home.join(adapter.config_dir)
-    }
+/// One configuration directory of an agent, and the hook file in it.
+struct Place {
+    dir: PathBuf,
+    file: PathBuf,
+}
 
-    fn agent_installed(&self, adapter: &Adapter) -> bool {
-        self.config_dir(adapter).is_dir()
-    }
+/// T3 Code runs `agy --gemini-dir <dir>` with a directory of its own per
+/// provider, so the hooks in `~/.gemini` never run there. One that has no
+/// `config` has not been used yet.
+fn t3_gemini_dirs(home: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(home.join(".t3/userdata/providers/antigravity")) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|dir| dir.join("config").is_dir())
+        .collect();
+    dirs.sort();
+    dirs
 }
 
 fn describe(state: &HookState) -> String {
@@ -170,12 +196,31 @@ fn is_marked(adapter: &Adapter, text: Option<&str>) -> bool {
     cfg!(windows) && !takes_mark(adapter) && text.is_some_and(|t| files::TextForm::of(t).bom)
 }
 
-/// The state of one agent's hooks on disk.
+/// The state of one agent's hooks on disk: the same in every place, or what is
+/// wrong in the first place that differs from installed.
 fn read_state(ctx: &Context, adapter: &Adapter) -> HookState {
-    if !ctx.agent_installed(adapter) {
-        return HookState::AgentNotInstalled;
+    let places = ctx.places(adapter);
+    let states: Vec<HookState> = places
+        .iter()
+        .map(|place| state_at(ctx, adapter, place))
+        .collect();
+    let Some(wrong) = states.iter().position(|s| *s != HookState::Installed) else {
+        return match states.is_empty() {
+            true => HookState::AgentNotInstalled,
+            false => HookState::Installed,
+        };
+    };
+    let some_present = states.iter().any(|s| *s != HookState::NotInstalled);
+    match &states[wrong] {
+        HookState::NotInstalled if some_present => {
+            HookState::Partial(format!("missing in {}", places[wrong].file.display()))
+        }
+        state => state.clone(),
     }
-    match files::read_config(&ctx.file(adapter)) {
+}
+
+fn state_at(ctx: &Context, adapter: &Adapter, place: &Place) -> HookState {
+    match files::read_config(&place.file) {
         Ok(text) => {
             let (_, body) = read_form(adapter, text.as_deref());
             match classify(adapter, body.as_deref(), ctx.binary, &binary_exists) {
@@ -338,12 +383,39 @@ fn grant_trust(ctx: &Context) -> String {
 
 fn install_one(ctx: &Context, adapter: &'static Adapter, dry_run: bool, trust: bool) -> Outcome {
     let slug = adapter.slug();
-    let done = |lines: Vec<String>, fine: bool| Outcome { slug, lines, fine };
-    if !ctx.agent_installed(adapter) {
-        return done(vec!["agent not installed; skipped".to_string()], true);
+    let places = ctx.places(adapter);
+    if places.is_empty() {
+        return Outcome {
+            slug,
+            lines: vec!["agent not installed; skipped".to_string()],
+            fine: true,
+        };
     }
-    let file = ctx.file(adapter);
-    let existing = match files::read_config(&file) {
+    let mut all = Outcome {
+        slug,
+        lines: Vec::new(),
+        fine: true,
+    };
+    for place in &places {
+        let one = install_at(ctx, adapter, place, dry_run);
+        all.lines.extend(one.lines);
+        all.fine &= one.fine;
+    }
+    if trust && all.fine && adapter.agent == Agent::Codex {
+        all.lines.push(if dry_run {
+            "would trust the hooks in Codex".to_string()
+        } else {
+            grant_trust(ctx)
+        });
+    }
+    all
+}
+
+fn install_at(ctx: &Context, adapter: &'static Adapter, place: &Place, dry_run: bool) -> Outcome {
+    let slug = adapter.slug();
+    let done = |lines: Vec<String>, fine: bool| Outcome { slug, lines, fine };
+    let file = &place.file;
+    let existing = match files::read_config(file) {
         Ok(text) => text,
         Err(why) => {
             return done(
@@ -382,13 +454,7 @@ fn install_one(ctx: &Context, adapter: &'static Adapter, dry_run: bool, trust: b
         ));
     } else {
         let stamp = files::timestamp(ctx.unix_seconds);
-        match files::apply(
-            &file,
-            &edit,
-            &ctx.config_dir(adapter),
-            &stamp,
-            existing.as_deref(),
-        ) {
+        match files::apply(file, &edit, &place.dir, &stamp, existing.as_deref()) {
             Ok(applied) => {
                 lines.push(format!("installed in {}", file.display()));
                 lines.extend(applied.backup.map(|b| format!("backup: {}", b.display())));
@@ -396,28 +462,37 @@ fn install_one(ctx: &Context, adapter: &'static Adapter, dry_run: bool, trust: b
             Err(why) => return done(vec![format!("failed: {why}")], false),
         }
     }
-    if trust && adapter.agent == Agent::Codex {
-        lines.push(if dry_run {
-            "would trust the hooks in Codex".to_string()
-        } else {
-            grant_trust(ctx)
-        });
-    }
     done(lines, true)
 }
 
 fn remove_one(ctx: &Context, adapter: &'static Adapter, dry_run: bool) -> Outcome {
+    let places = ctx.places(adapter);
+    let mut all = Outcome {
+        slug: adapter.slug(),
+        lines: Vec::new(),
+        fine: true,
+    };
+    if places.is_empty() {
+        all.lines
+            .push("agent not installed; nothing to remove".to_string());
+    }
+    for place in &places {
+        let one = remove_at(ctx, adapter, place, dry_run);
+        all.lines.extend(one.lines);
+        all.fine &= one.fine;
+    }
+    all
+}
+
+fn remove_at(ctx: &Context, adapter: &'static Adapter, place: &Place, dry_run: bool) -> Outcome {
     let slug = adapter.slug();
     let done = |line: String, fine: bool| Outcome {
         slug,
         lines: vec![line],
         fine,
     };
-    if !ctx.agent_installed(adapter) {
-        return done("agent not installed; nothing to remove".to_string(), true);
-    }
-    let file = ctx.file(adapter);
-    let existing = match files::read_config(&file) {
+    let file = &place.file;
+    let existing = match files::read_config(file) {
         Ok(text) => text,
         Err(why) => return done(format!("config unreadable ({why}); left alone"), false),
     };
@@ -436,13 +511,7 @@ fn remove_one(ctx: &Context, adapter: &'static Adapter, dry_run: bool) -> Outcom
         );
     }
     let stamp = files::timestamp(ctx.unix_seconds);
-    match files::apply(
-        &file,
-        &edit,
-        &ctx.config_dir(adapter),
-        &stamp,
-        existing.as_deref(),
-    ) {
+    match files::apply(file, &edit, &place.dir, &stamp, existing.as_deref()) {
         Ok(applied) => {
             let backup = applied
                 .backup

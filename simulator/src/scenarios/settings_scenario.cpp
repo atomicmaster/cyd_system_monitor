@@ -62,8 +62,9 @@ int RunSettings() {
   result.Expect(panel.visible(), "Show makes the panel visible");
   result.Expect(Checked(panel.use_24h_switch()) && !Checked(panel.manual_zone_switch()),
                 "defaults: 24-hour on, following the Mac");
-  result.Expect(std::strstr(lv_label_get_text(panel.offset_label()), "Follows the computer") != nullptr,
-                "with no manual zone the offset row says it follows the Mac");
+  result.Expect(
+      std::strstr(lv_label_get_text(panel.offset_label()), "Follows the computer") != nullptr,
+      "with no manual zone the offset row says it follows the Mac");
   result.Expect(Disabled(panel.offset_up_button()) && Disabled(panel.offset_down_button()),
                 "offset buttons are disabled while following the Mac");
 
