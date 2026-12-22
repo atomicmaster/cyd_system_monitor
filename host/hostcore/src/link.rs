@@ -208,6 +208,20 @@ pub struct Link {
 }
 
 impl Link {
+    /// A paired link. Whatever the board printed while it booted, which the
+    /// handshake swallowed, is not part of the session: only text from here
+    /// on says the board restarted.
+    fn new(port: Box<dyn Channel>, mut client: HostClient) -> Link {
+        client.discard_undecided();
+        let watch = TextWatch::new(client.discarded_bytes());
+        Link {
+            port,
+            client,
+            watch,
+            restarted: false,
+        }
+    }
+
     /// Opens the port, negotiates, and pairs (asking the operator to confirm
     /// on the display the first time). Persists the device identity. The
     /// foreground CLI's entry point: it prints its progress.
@@ -323,12 +337,7 @@ impl Link {
                             save_identity(identity)?;
                         }
                         on_progress(Progress::Paired);
-                        return Ok(Link {
-                            port,
-                            client,
-                            watch: TextWatch::new(0),
-                            restarted: false,
-                        });
+                        return Ok(Link::new(port, client));
                     }
                     Event::CommandReply { .. } => {}
                 }
@@ -367,11 +376,6 @@ impl Link {
         wall: &dyn Fn() -> u64,
         observer: &mut dyn ServeObserver,
     ) -> Result<ServeEnd, LinkError> {
-        // Whatever the board printed while it booted is not part of the
-        // session; only text from here on says it restarted.
-        self.client.discard_undecided();
-        self.watch = TextWatch::new(self.client.discarded_bytes());
-        self.restarted = false;
         let mut next = Instant::now();
         let (mut last_wall, mut last_mono) = (wall(), clock());
         loop {

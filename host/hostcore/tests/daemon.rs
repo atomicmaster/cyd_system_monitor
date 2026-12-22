@@ -17,9 +17,11 @@ use std::time::{Duration, Instant};
 use hostcore::control::{request, simple_request};
 use hostcore::daemon::{Clock, Daemon, DaemonConfig, PortDiscovery, PortOpener, StartError};
 use hostcore::hooks::{HookReport, HooksProbe};
-use hostcore::link::Channel;
+use hostcore::identity::Identity;
+use hostcore::link::{Channel, ConnectOptions, Link, Progress};
 use hostcore::logging::Logger;
 use protocol::{decode, Message, MessageType};
+use protocol::{CommandOperation, CommandResult};
 
 const PORT: &str = "/dev/cu.usbserial-FAKE";
 
@@ -154,6 +156,9 @@ struct FakeDevice {
     deaf: AtomicBool,
     /// How many Pair frames to lose on the wire.
     lose_pairs: AtomicU32,
+    /// How many reads come back empty before anything is delivered (a reply
+    /// that takes a moment, as on a real UART).
+    quiet_reads: AtomicU32,
     /// The control messages the board's link received, in order.
     received: Mutex<Vec<MessageType>>,
     /// Console bytes that survive a reset (a line buffer holding junk).
@@ -192,6 +197,7 @@ impl FakeDevice {
             generation: AtomicU64::new(0),
             deaf: AtomicBool::new(false),
             lose_pairs: AtomicU32::new(0),
+            quiet_reads: AtomicU32::new(0),
             received: Mutex::new(Vec::new()),
             leftover: Mutex::new(Vec::new()),
         })
@@ -271,8 +277,13 @@ impl FakeChannel {
 impl Channel for FakeChannel {
     fn read_timeout(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
         self.check()?;
+        let quiet = self
+            .device
+            .quiet_reads
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok();
         let mut p = self.device.process.lock().unwrap();
-        if p.inbox.is_empty() || self.device.deaf.load(Ordering::SeqCst) {
+        if quiet || p.inbox.is_empty() || self.device.deaf.load(Ordering::SeqCst) {
             drop(p);
             std::thread::sleep(timeout.min(Duration::from_millis(20)));
             return Ok(0);
@@ -1028,4 +1039,44 @@ fn the_daemon_will_not_start_without_a_usable_home_for_its_directories() {
         Err(other) => panic!("unexpected error {other}"),
         Ok(_) => panic!("must not start"),
     }
+}
+
+#[test]
+fn a_command_sent_right_after_connecting_is_not_mistaken_for_a_restart() {
+    // `cyd-host unpair` and `reset-calibration` connect and send one command
+    // without a serve loop. The boot text the handshake already swallowed
+    // (the port opening resets the board) is not "text in a live session".
+    let device = FakeDevice::new();
+    device.plug();
+    let channel = Handle(device.clone()).open(PORT).unwrap();
+    let mut identity = Identity {
+        host: [7; 16],
+        device: None,
+    };
+    let confirmer = device.clone();
+    let mut link = Link::connect_with(
+        channel,
+        &mut identity,
+        ConnectOptions {
+            boot_wait: Duration::from_millis(10),
+            deadline: Duration::from_secs(20),
+            retry: Duration::from_millis(150),
+            settle: Duration::from_millis(5),
+            cancel: &mut || false,
+            on_progress: &mut |progress| {
+                if let Progress::AwaitingConfirmation { .. } = progress {
+                    confirmer.confirm(true);
+                }
+            },
+            save_identity: &mut |_| Ok(()),
+        },
+    )
+    .expect("pairs");
+    assert!(identity.device.is_some());
+    // The reply takes a moment: the first read after the command is empty.
+    device.quiet_reads.store(1, Ordering::SeqCst);
+    assert_eq!(
+        link.command(CommandOperation::CalibrationReset).unwrap(),
+        CommandResult::Applied
+    );
 }
