@@ -22,6 +22,10 @@ _Avoid_: Local system, System, Machine
 A random persistent identifier assigned by a Monitor Device or Monitored Host and confirmed over physical USB; it identifies the intended peer but is not a cryptographic secret.
 _Avoid_: Hostname, USB path, Pairing key
 
+**Host Name**:
+The hostname a Monitored Host sends when it connects, shown on the Monitor Device so the Operator can tell its paired computers apart. It is descriptive and may repeat; the Pairing Identity decides which computer it is.
+_Avoid_: Host label, Computer ID
+
 **Radio Environment**:
 The WiFi and Bluetooth transmissions observable near the Monitor Device.
 _Avoid_: Local airwaves, Network

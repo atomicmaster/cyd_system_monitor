@@ -100,7 +100,7 @@ The dependency column repeats each ticket's prerequisite links for navigation. E
 | [TB19](TB19.md) | Check and install agent activity hooks from the Host | Executable | [TB07](TB07.md), [TB08](TB08.md) |
 | [TB20](TB20.md) | Show graded Signature Matches for WiFi and BLE transmitters | Outline | [TB10](TB10.md), [TB11](TB11.md) |
 | [TB21](TB21.md) | Raise Alerts from Signature Matches against the desk's baseline | Outline | [TB20](TB20.md), [TB13](TB13.md) |
-| [TB22](TB22.md) | Remember up to five computers | Outline | [TB02](TB02.md), [W09](W09.md) |
+| [TB22](TB22.md) | Remember up to five computers | Executable | [TB02](TB02.md), [W09](W09.md) |
 | [R01](R01.md) | Install and remove a signed macOS appliance package | Outline | [TB08](TB08.md), [TB17](TB17.md), [TB18](TB18.md) |
 | [R02](R02.md) | Fetch a verified release and recover USB firmware updates | Outline | [TB08](TB08.md), [TB16](TB16.md) |
 | [R03](R03.md) | Qualify the integrated MVP and publish release evidence | Outline | [R01](R01.md), [R02](R02.md) |

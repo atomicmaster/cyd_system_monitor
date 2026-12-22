@@ -54,6 +54,14 @@ lv_color_t AgentAccent(size_t slot);
 
 // A rounded panel on the navy screen: panel fill, 1 px border, no scrolling.
 void StylePanel(lv_obj_t* object);
+// A modal prompt card: panel fill, 1 px border, 10 px radius, 10 px padding.
+void StylePromptPanel(lv_obj_t* object);
+// A 6-digit pairing code: 18 pt cyan, wide letter spacing.
+void StyleCode(lv_obj_t* label);
+// A 12 pt cyan accent caption (e.g. "Connected" in the Computers list).
+void StyleStatusAccent(lv_obj_t* label);
+// A 12 pt primary-text note (e.g. "Could not be saved" — never an Alert colour).
+void StyleNote(lv_obj_t* label);
 // A muted 12 pt caption (card titles, notes).
 void StyleCaption(lv_obj_t* label);
 // A 14 pt heading (sheet and prompt titles).

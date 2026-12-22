@@ -32,7 +32,6 @@
 #include "led/led.hpp"
 #include "microsd/microsd.hpp"
 #include "nvs/calibration_store.hpp"
-#include "nvs/pairing_store.hpp"
 #include "radio/radio_task.hpp"
 #include "usb/host_serial.hpp"
 
@@ -518,17 +517,7 @@ void RunClearCalibration() {
   }
 }
 
-// Recovery for a lost or broken paired Mac: forgets the stored Host so any
-// Mac can pair again. The negotiated Unpair command is the normal path.
-void RunUnpair() {
-  ESP_LOGI(kTag, "received DEV:UNPAIR: forgetting the paired Host");
-  if (!firmware::platform::esp32::nvs::NvsPairingStore().ClearPairedHost()) {
-    ESP_LOGE(kTag, "DEV:UNPAIR: the paired Host could not be erased");
-  }
-}
-
 constexpr Command kCommands[] = {
-    {"DEV:UNPAIR", RunUnpair},
     {"DEV:CLEAR_CALIBRATION", RunClearCalibration},
     {"DEV:LED_TEST", RunLedTest},
     {"DEV:AUDIO_TEST", RunAudioTest},

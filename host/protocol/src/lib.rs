@@ -354,6 +354,16 @@ pub struct PairBody {
     pub pairing_identity: [u8; 16],
     pub intended_peer_identity: [u8; 16],
     pub matching_code: u32,
+    /// The Host's name for people to read: up to [`MAX_HOST_NAME_BYTES`] of
+    /// printable ASCII, never identity. Empty when the sender gives none, which
+    /// leaves key 3 out.
+    pub name: String,
+}
+/// The longest name `Pair` key 3 carries.
+pub const MAX_HOST_NAME_BYTES: usize = 24;
+fn valid_host_name(name: &[u8]) -> bool {
+    (1..=MAX_HOST_NAME_BYTES).contains(&name.len())
+        && name.iter().all(|c| (0x20..=0x7e).contains(c))
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandOperation {
@@ -1358,10 +1368,11 @@ pub fn encode_control(envelope: &Envelope, body: &ControlBody) -> Result<Vec<u8>
         ControlBody::Pair(value) => {
             if envelope.kind != MessageType::Pair
                 || !(100_000..=999_999).contains(&value.matching_code)
+                || !(value.name.is_empty() || valid_host_name(value.name.as_bytes()))
             {
                 return Err(Error::Malformed);
             }
-            c.push(0xa3);
+            c.push(if value.name.is_empty() { 0xa3 } else { 0xa4 });
             uint(&mut c, 0, 0);
             uint(&mut c, 2, 16);
             c.extend(value.pairing_identity);
@@ -1370,6 +1381,11 @@ pub fn encode_control(envelope: &Envelope, body: &ControlBody) -> Result<Vec<u8>
             c.extend(value.intended_peer_identity);
             uint(&mut c, 0, 2);
             uint(&mut c, 0, value.matching_code as u64);
+            if !value.name.is_empty() {
+                uint(&mut c, 0, 3);
+                uint(&mut c, 2, value.name.len() as u64);
+                c.extend(value.name.as_bytes());
+            }
         }
         ControlBody::Command(value) => {
             if envelope.kind != MessageType::Command {
@@ -1461,7 +1477,8 @@ fn decode_control_body(kind: MessageType, c: &[u8]) -> Result<ControlBody, Error
     // Keys above a type's last known key are unknown optional fields.
     let known_max = match kind {
         MessageType::Hello | MessageType::HelloReply => 5,
-        MessageType::Pair | MessageType::CommandReply => 2,
+        MessageType::Pair => 3,
+        MessageType::CommandReply => 2,
         MessageType::Command => 1,
         _ => return Err(Error::Malformed),
     };
@@ -1471,6 +1488,7 @@ fn decode_control_body(kind: MessageType, c: &[u8]) -> Result<ControlBody, Error
     }
     let mut fields: [Option<u64>; 6] = [None; 6];
     let mut identities: [Option<[u8; 16]>; 2] = [None, None];
+    let mut name = String::new();
     let mut prior = None;
     for _ in 0..count {
         let key = read_uint(c, &mut p, 0).ok_or(Error::Malformed)?;
@@ -1485,6 +1503,15 @@ fn decode_control_body(kind: MessageType, c: &[u8]) -> Result<ControlBody, Error
         let key = key as usize;
         if kind == MessageType::Pair && key < 2 {
             identities[key] = Some(bytes(c, &mut p, 16)?.try_into().unwrap());
+        } else if kind == MessageType::Pair && key == 3 {
+            let len = read_uint(c, &mut p, 2).ok_or(Error::Malformed)?;
+            let end = usize::try_from(len).ok().and_then(|len| p.checked_add(len));
+            let value = end.and_then(|end| c.get(p..end)).ok_or(Error::Malformed)?;
+            if !valid_host_name(value) {
+                return Err(Error::Malformed);
+            }
+            name = String::from_utf8(value.to_vec()).map_err(|_| Error::Malformed)?;
+            p += value.len();
         } else {
             fields[key] = Some(read_uint(c, &mut p, 0).ok_or(Error::Malformed)?);
         }
@@ -1534,6 +1561,7 @@ fn decode_control_body(kind: MessageType, c: &[u8]) -> Result<ControlBody, Error
                 pairing_identity: identities[0].ok_or(Error::Malformed)?,
                 intended_peer_identity: identities[1].ok_or(Error::Malformed)?,
                 matching_code,
+                name,
             }))
         }
         MessageType::Command => Ok(ControlBody::Command(CommandBody {
@@ -1700,6 +1728,7 @@ mod tests {
             pairing_identity: [1; 16],
             intended_peer_identity: [0; 16],
             matching_code: 123_456,
+            name: "DESKTOP-7F3K2".into(),
         };
         let command = CommandBody {
             command_identity: 99,
@@ -1744,6 +1773,7 @@ mod tests {
             pairing_identity: [1; 16],
             intended_peer_identity: [0; 16],
             matching_code: 99_999,
+            name: String::new(),
         };
         assert_eq!(
             encode_control(

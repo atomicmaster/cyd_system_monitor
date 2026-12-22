@@ -164,10 +164,11 @@ fn summary(result: &Result<Decoded, String>) -> String {
                     opt(h.utc_uncertainty_ms)
                 ),
                 ControlBody::Pair(p) => format!(
-                    "{},{},{}",
+                    "{},{},{},{}",
                     hex(&p.pairing_identity),
                     hex(&p.intended_peer_identity),
-                    p.matching_code
+                    p.matching_code,
+                    hex(p.name.as_bytes())
                 ),
                 ControlBody::Command(c) => {
                     format!("{},{},-", c.command_identity, c.operation as u8)

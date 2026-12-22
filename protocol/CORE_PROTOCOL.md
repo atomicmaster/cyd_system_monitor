@@ -72,23 +72,27 @@ log text. Host bytes are frames only once the Host has sent the text line
    its own supported version/capabilities/revision. A different major is
    answered with `Error` (body: one byte, `1` incompatible) and nothing is
    applied.
-2. `Pair` (Host, session all-zero) carries the Host identity, the intended
-   device identity (all-zero on first pairing), and the matching code (six
-   digits, chosen by the Host and shown in its terminal). A paired device
-   accepts a `Pair` whose Host identity matches the stored one without a touch.
-   Any other Host that sends an all-zero device identity asks to pair: the
-   device shows the code and waits for touch confirmation, and on a paired
-   device confirming replaces the stored Host, which stays until then. A Host
+2. `Pair` (Host, in the fresh session identity the Host chose) carries the Host
+   identity, the intended device identity (all-zero on first pairing), the
+   matching code (six digits, chosen by the Host and shown in its terminal) and
+   the Host's name. The device remembers up to five Hosts and accepts a `Pair`
+   from any of them without a touch. Any other Host that sends an all-zero
+   device identity asks to pair: the device shows the name and the code and
+   waits for touch confirmation. With five Hosts stored, the Operator also
+   chooses which one to remove, and the list stays as it is until then. A Host
    that names a device identity expects to be known and is answered `Error`
-   (body byte `2`, not paired with you). Declined or timed-out confirmation
-   answers `Error` (body byte `3`).
+   (body byte `2`, not paired with you). A confirmation that is declined, times
+   out or cannot be stored answers `Error` (body byte `3`). The UTC of the
+   `Hello` is applied only when the session opens.
 3. On acceptance the device answers `Pair` (its identity, the Host identity,
-   the same code) whose envelope session is the fresh session identity the
-   Host chose in its own `Pair` envelope. Both sides then use that session
+   the same code, no name) in the session of the Host's own `Pair` envelope. Both sides then use that session
    with sequence restarting at one. Snapshots for any other session, or sent
    before a session exists, are rejected.
 4. Unpair is a `Command` (operation `1`) inside a session; the device forgets
-   the Host identity, closes the session, and replies. Retained state stays.
+   that Host and its readings, closes the session, and replies. Other Hosts stay
+   paired. When the Operator removes the connected Host on the device, the
+   device sends `Error` (body byte `2`) in the open session and closes it; the
+   Host stops and does not pair again by itself.
 
 ## Control bodies
 
@@ -100,7 +104,10 @@ with an incompatible major replies with `Error` rather than applying a body.
 
 `Pair` carries `0` the sender's 16-byte persistent Pairing Identity, `1` the
 intended peer identity (or an all-zero identity on the first display of the
-matching code), and `2` the six-digit matching code. It is confirmation data,
+matching code), `2` the six-digit matching code, and optional `3` the Host's
+name: a byte string of 1-24 bytes, each `0x20`-`0x7E` (anything else is
+malformed). A Host without a usable name leaves it out, and so does the device's
+reply. The name is descriptive, never identity. `Pair` is confirmation data,
 not a secret or cryptographic credential. A successful confirmation starts a
 fresh session identity and restarts its sequence at one.
 

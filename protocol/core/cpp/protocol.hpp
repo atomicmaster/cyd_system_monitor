@@ -15,6 +15,7 @@ namespace cyd::protocol {
 // fields are optional extensions; the Host always sends a complete snapshot.
 constexpr std::size_t kMaxFrameBytes = 2048;
 constexpr std::size_t kSessionIdBytes = 16;
+constexpr std::size_t kMaxHostNameBytes = 24; // Pair key 3
 
 enum class Error {
   kNone,
@@ -199,6 +200,9 @@ struct PairBody {
   std::array<uint8_t, kSessionIdBytes> sender_identity{};
   std::array<uint8_t, kSessionIdBytes> intended_peer_identity{};
   uint32_t matching_code = 0;
+  // The Host's name for people to read (printable ASCII, never identity).
+  // Empty when the sender gives none, which leaves key 3 out.
+  std::string name;
 };
 struct CommandBody {
   uint32_t command_identity = 0;
