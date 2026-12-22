@@ -4,16 +4,16 @@
 
 This is the repository-local MVP backlog. The [implementation plan](../../IMPLEMENTATION_PLAN.md) defines milestone acceptance; ticket prerequisites define the order in which work can start. A tracer bullet carries one observable behavior through the required layers. Toolchains, contract foundations, and measurement gates are identified separately rather than presented as user features.
 
-**C01, TB01, TB02 and C02 are done**; the first working Host path (agreed snapshot bytes, shared display state under replay, a physically paired Mac showing live CPU with stale/reconnect behavior) is complete. TB03–TB07 are code-complete awaiting recorded physical smokes, TB08 is code-complete on the desktop awaiting signing, consent and hardware steps, and TB09 is in progress (scheduler, coverage model, and status line done; the ESP32 driver and physical runs remain). The remaining tickets are specified or outlined below.
+**C01, TB01, TB02 and C02 are done**; the first working Host path (agreed snapshot bytes, shared display state under replay, a physically paired Mac showing live CPU with stale/reconnect behavior) is complete. TB06 is done too. For TB03–TB09 and TB19, each ticket's Status line says what is still open. The remaining tickets are specified or outlined below.
 
 ## Start here
 
 The foundation sequence is complete: F01–F08 (M0, M1, M1a), then C01, TB01, TB02 and C02 in order. From here:
 
-1. Finish **TB09**'s ESP32 radio task (the first of its remaining slices). It can be written and compiled before the board is free, and TB10 onward waits on it.
-2. Schedule one board session for the recorded physical smokes of **TB03–TB07** and TB09's status-line readability check. TB08's signing, consent and launchd steps are listed at the end of its ticket.
-3. Promote **TB10 and TB11** from Outline to Executable so they are ready when TB09 is Done. They own separate parsers and views and can run in parallel; see [Parallel waves](#parallel-waves-after-the-first-path).
-4. **TB03** is promoted to Executable; its physical check list joins the board session in step 2.
+1. Close **TB09**: run the [open items](TB09.md#remaining-slices-need-the-board) (dense traffic with the owner; the sniffer checks need a second radio). TB10 onward waits on it.
+2. Run the open physical items of **TB03, TB04, TB05 and TB07** as their tickets list them, and **TB08**'s [signing, consent, launchd and hardware steps](TB08.md#remaining-human-and-physical-steps).
+3. **TB10 and TB11** are Executable and can start once TB09 is Done. They own separate parsers and views and can run in parallel; see [Parallel waves](#parallel-waves-after-the-first-path).
+4. **TB19**'s Host work is done; see [what remains](TB19.md#remaining).
 
 Commands shown in tickets that have not started are proposed deliverables. `./dev` dispatches to per-target scripts in `tools/dev/`; runtime owners add their targets and scenario commands there.
 
