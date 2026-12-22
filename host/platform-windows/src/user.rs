@@ -128,7 +128,12 @@ fn process_token(process: HANDLE) -> Option<OwnedHandle> {
 pub(crate) fn process_user(pid: u32) -> Option<String> {
     // SAFETY: no pointers.
     let process = owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) }).ok()?;
-    token_user(&process_token(raw(&process))?)
+    handle_user(&process)
+}
+
+/// The user of an open process.
+pub(crate) fn handle_user(process: &OwnedHandle) -> Option<String> {
+    token_user(&process_token(raw(process))?)
 }
 
 /// One `GetTokenInformation` answer, in a buffer aligned for its structures.

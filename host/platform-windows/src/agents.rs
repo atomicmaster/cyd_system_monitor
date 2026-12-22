@@ -14,6 +14,7 @@
 //! Only processes whose file name is an allowlisted one are opened, to keep a
 //! scan cheap. The name is never identity: that is the whole path.
 
+use crate::user::{handle_user, UserId};
 use metrics::agents::windows::{is_agent_file_name, is_resolved_windows_path, WindowsRoots};
 use metrics::agents::{Agent, Allowlist, ProcessRecord, MAX_PATH_BYTES};
 use std::collections::HashMap;
@@ -25,9 +26,6 @@ use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, FILETIME,
     HANDLE, INVALID_HANDLE_VALUE, STILL_ACTIVE, WAIT_OBJECT_0,
 };
-use windows_sys::Win32::Security::{
-    EqualSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER,
-};
 use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -35,7 +33,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetExitCodeProcess, GetProcessId, GetProcessTimes, OpenProcess,
-    OpenProcessToken, QueryFullProcessImageNameW, WaitForSingleObject, PROCESS_NAME_WIN32,
+    QueryFullProcessImageNameW, WaitForSingleObject, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
 };
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_REMOTE;
@@ -124,59 +122,19 @@ fn open(pid: u32, access: u32) -> Result<OwnedHandle, u32> {
     Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
 }
 
-/// The `TOKEN_USER` of a process's token, in a buffer aligned for it. The SID it
-/// points to lies in the same buffer.
-struct TokenOwner(Vec<u64>);
+/// The user this process runs as, by SID.
+fn current_user() -> Option<UserId> {
+    Some(UserId::current()).filter(|me| !me.sid().is_empty())
+}
 
-impl TokenOwner {
-    fn of(process: HANDLE) -> Option<TokenOwner> {
-        let mut token: HANDLE = null_mut();
-        // SAFETY: `token` is writable; `process` is an open process handle.
-        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
-            return None;
-        }
-        // SAFETY: a new handle that nothing else owns.
-        let token = unsafe { OwnedHandle::from_raw_handle(token) };
-        // A TOKEN_USER and the largest SID are well under this.
-        let mut buf = vec![0u64; 32];
-        let mut used = 0;
-        // SAFETY: the buffer is writable for the length given.
-        let ok = unsafe {
-            GetTokenInformation(
-                token.as_raw_handle(),
-                TokenUser,
-                buf.as_mut_ptr().cast(),
-                std::mem::size_of_val(buf.as_slice()) as u32,
-                &mut used,
-            )
-        };
-        (ok != 0).then_some(TokenOwner(buf))
-    }
-
-    /// The user this process runs as.
-    fn current() -> Option<TokenOwner> {
-        // SAFETY: a pseudo handle that needs no closing.
-        TokenOwner::of(unsafe { GetCurrentProcess() })
-    }
-
-    fn is(&self, other: &TokenOwner) -> bool {
-        // SAFETY: both buffers hold a TOKEN_USER filled by the system, whose SID
-        // pointer stays valid as long as the buffer, which is never moved out of
-        // or resized.
-        unsafe {
-            let a = (*self.0.as_ptr().cast::<TOKEN_USER>()).User.Sid;
-            let b = (*other.0.as_ptr().cast::<TOKEN_USER>()).User.Sid;
-            EqualSid(a, b) != 0
-        }
-    }
+fn belongs_to(process: &OwnedHandle, me: &UserId) -> bool {
+    handle_user(process).is_some_and(|sid| sid == me.sid())
 }
 
 /// A handle to `pid` if it belongs to `me`.
-fn open_own(pid: u32, me: &TokenOwner) -> Option<OwnedHandle> {
+fn open_own(pid: u32, me: &UserId) -> Option<OwnedHandle> {
     let process = open(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
-    TokenOwner::of(process.as_raw_handle())?
-        .is(me)
-        .then_some(process)
+    belongs_to(&process, me).then_some(process)
 }
 
 /// Resolved executable path of an open process, or `None` if it cannot be read
@@ -279,7 +237,7 @@ fn walk(uid: u32, roots: &WindowsRoots, count_all: bool) -> Option<(Vec<ProcessR
     if *roots == WindowsRoots::default() {
         return None;
     }
-    let me = TokenOwner::current()?;
+    let me = current_user()?;
     let mut records = Vec::new();
     let mut same_user = 0;
     for entry in snapshot()? {
@@ -342,7 +300,7 @@ fn age_ms(created: u64) -> Option<u64> {
 /// parent that cannot be opened, or that is younger than its child: Windows
 /// reuses the pid of an exited parent for unrelated processes.
 pub fn agent_ancestor(_uid: u32, roots: &WindowsRoots, agent: Agent) -> Option<i32> {
-    let me = TokenOwner::current()?;
+    let me = current_user()?;
     let parents: HashMap<u32, u32> = snapshot()?.iter().map(|e| (e.pid, e.parent)).collect();
     let mut pid = std::process::id();
     // SAFETY: a pseudo handle that needs no closing.
@@ -354,7 +312,7 @@ pub fn agent_ancestor(_uid: u32, roots: &WindowsRoots, agent: Agent) -> Option<i
         if parent_created > child_created {
             return None;
         }
-        if TokenOwner::of(process.as_raw_handle()).is_some_and(|owner| owner.is(&me))
+        if belongs_to(&process, &me)
             && resolved_path(&process, roots).and_then(|path| roots.identify(&path)) == Some(agent)
         {
             return i32::try_from(pid).ok();
@@ -526,7 +484,7 @@ mod tests {
 
     #[test]
     fn this_process_is_owned_by_the_current_user() {
-        let me = TokenOwner::current().unwrap();
+        let me = current_user().unwrap();
         assert!(open_own(std::process::id(), &me).is_some());
         assert!(open_own(4, &me).is_none());
     }

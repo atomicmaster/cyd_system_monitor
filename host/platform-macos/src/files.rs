@@ -41,9 +41,9 @@ pub fn is_private(path: &Path) -> io::Result<bool> {
     Ok(fs::symlink_metadata(path)?.mode() & 0o077 == 0)
 }
 
-/// Makes a file these options create private to the current user (0600).
-pub fn private(options: &mut OpenOptions) -> &mut OpenOptions {
-    options.mode(0o600)
+/// Opens `path`; a file this creates is private to the current user (0600).
+pub fn open_private(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
+    options.mode(0o600).open(path)
 }
 
 /// Renames `from` over `to` in one step.

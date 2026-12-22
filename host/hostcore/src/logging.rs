@@ -29,7 +29,10 @@ pub struct RotatingLog {
 }
 
 fn open_file(dir: &Path) -> io::Result<File> {
-    files::private(OpenOptions::new().create(true).append(true)).open(dir.join(FILE))
+    files::open_private(
+        OpenOptions::new().create(true).append(true),
+        &dir.join(FILE),
+    )
 }
 
 impl RotatingLog {

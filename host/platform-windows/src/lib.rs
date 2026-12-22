@@ -23,11 +23,3 @@ pub mod signals;
 pub mod storage;
 pub mod time;
 pub mod user;
-
-/// The error of a part that is not written yet.
-fn unwritten() -> std::io::Error {
-    std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "not available on Windows yet",
-    )
-}

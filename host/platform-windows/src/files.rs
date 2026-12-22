@@ -41,7 +41,7 @@ use crate::user::{holds_group, owned, raw, sid_string, Local, UserId, ADMINISTRA
 /// CREATOR OWNER and OWNER RIGHTS: they stand for the owner.
 const OWNER_STAND_INS: [&str; 2] = ["S-1-3-0", "S-1-3-4"];
 /// How long `replace` keeps trying, and how long it waits between tries.
-const REPLACE_FOR: Duration = Duration::from_secs(1);
+const REPLACE_FOR: Duration = Duration::from_secs(3);
 const REPLACE_STEP: Duration = Duration::from_millis(20);
 
 /// A security descriptor built from its text form (SDDL).
@@ -98,6 +98,13 @@ fn directory_descriptor() -> io::Result<Descriptor> {
     Descriptor::new(&format!(
         "O:{user}D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
     ))
+}
+
+/// The same access for a single file.
+fn file_descriptor() -> io::Result<Descriptor> {
+    let user = UserId::current();
+    let user = user.sid();
+    Descriptor::new(&format!("D:P(A;;FA;;;{user})(A;;FA;;;SY)(A;;FA;;;BA)"))
 }
 
 /// `path` as the system calls want it, in the long form when it needs it (std
@@ -329,11 +336,15 @@ pub fn private_dir(dir: &Path) -> io::Result<()> {
     if security.private_to(user.sid()) {
         return Ok(());
     }
-    let descriptor = directory_descriptor()?;
+    set_protected_dacl(&object, &directory_descriptor()?)
+}
+
+/// Replaces the DACL of `object`, cutting inheritance from above.
+fn set_protected_dacl(object: &OwnedHandle, descriptor: &Descriptor) -> io::Result<()> {
     // SAFETY: an open handle and a DACL that lives in `descriptor`.
     let status = unsafe {
         SetSecurityInfo(
-            raw(&object),
+            raw(object),
             SE_FILE_OBJECT,
             DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
             std::ptr::null_mut(),
@@ -355,16 +366,22 @@ pub fn is_private(path: &Path) -> io::Result<bool> {
     Ok(security.private_to(UserId::current().sid()))
 }
 
-/// Makes a file these options create private to the current user: nothing to
-/// add, because it inherits its directory's access (a directory of ours, or
-/// one under the user's profile).
-pub fn private(options: &mut OpenOptions) -> &mut OpenOptions {
-    options
+/// Opens `path`, private to the current user. A file in a directory of ours
+/// already is, by what it inherits. In any other directory (one the Operator
+/// chose, or one that lets others read) the file gets a protected DACL of its
+/// own, and the directory is left alone.
+pub fn open_private(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
+    let file = options.open(path)?;
+    if !is_private(path)? {
+        let object = open_object(path, GENERIC_READ | WRITE_DAC)?;
+        set_protected_dacl(&object, &file_descriptor()?)?;
+    }
+    Ok(file)
 }
 
 /// Renames `from` over `to` in one step. Virus scanners and readers hold files
 /// open for a moment, which Windows answers with a refusal, so it is tried for
-/// about a second.
+/// a few seconds (just over one was needed in a stress test).
 pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
     let end = Instant::now() + REPLACE_FOR;
     loop {
@@ -497,9 +514,7 @@ mod tests {
             assert_eq!(sddl.matches("OICI").count(), 3, "inherited: {sddl}");
         }
         let file = dir.join("file");
-        private(OpenOptions::new().write(true).create_new(true))
-            .open(&file)
-            .unwrap();
+        open_private(OpenOptions::new().write(true).create_new(true), &file).unwrap();
         assert_eq!(entries(&dacl(&file)).len(), 3);
         assert!(is_private(&file).unwrap());
         assert!(directory_security(&dir).unwrap().unwrap().owned_by(&me));
@@ -520,6 +535,26 @@ mod tests {
         assert!(is_private(&dir).unwrap());
         assert!(is_private(&dir.join("file")).unwrap(), "handed down");
         assert_eq!(entries(&dacl(&dir)).len(), 3);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_private_file_in_a_shared_directory_leaves_the_directory_alone() {
+        let base = temp("shared");
+        set_dacl(&base, "*S-1-1-0:(OI)(CI)F");
+        let before = dacl(&base);
+        let file = base.join("file");
+        let mut open = OpenOptions::new();
+        open.create(true).append(true);
+        open_private(&mut open, &file).unwrap();
+        assert!(is_private(&file).unwrap());
+        assert_eq!(entries(&dacl(&file)).len(), 3);
+        assert_eq!(dacl(&base), before);
+        // It stays so when renamed, and opens again.
+        let moved = base.join("moved");
+        replace(&file, &moved).unwrap();
+        assert!(is_private(&moved).unwrap());
+        open_private(&mut open, &moved).unwrap();
         fs::remove_dir_all(&base).unwrap();
     }
 

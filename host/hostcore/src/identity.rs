@@ -127,26 +127,18 @@ fn contents(identity: &Identity) -> String {
     text
 }
 
-/// Makes `dir` ready to hold the identity. A Windows file has only the access
-/// its directory hands down, and a directory there may let others in, so it is
-/// made (or tightened) private; elsewhere the file's own mode keeps it private.
-fn prepare_dir(dir: &Path) -> io::Result<()> {
-    #[cfg(windows)]
-    return files::private_dir(dir);
-    #[cfg(not(windows))]
-    fs::create_dir_all(dir)
-}
-
 /// A new private file in `dir`, written and synced, ready to be put in place.
 fn write_temporary(dir: &Path, identity: &Identity) -> io::Result<PathBuf> {
-    prepare_dir(dir)?;
+    fs::create_dir_all(dir)?;
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let temporary = dir.join(format!(".{FILE}.{}.{nanos}.tmp", std::process::id()));
     let result = (|| {
-        let mut file =
-            files::private(fs::OpenOptions::new().write(true).create_new(true)).open(&temporary)?;
+        let mut file = files::open_private(
+            fs::OpenOptions::new().write(true).create_new(true),
+            &temporary,
+        )?;
         file.write_all(contents(identity).as_bytes())?;
         file.sync_all()
     })();

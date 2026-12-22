@@ -62,7 +62,7 @@ impl InstanceLock {
         files::private_dir(run_dir)?;
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
-        let mut file = files::private(&mut options).open(run_dir.join(LOCK_NAME))?;
+        let mut file = files::open_private(&mut options, &run_dir.join(LOCK_NAME))?;
         let mut looks = 0;
         while !lock::try_exclusive(&file)? {
             looks += 1;

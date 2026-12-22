@@ -89,10 +89,11 @@ fn is_code(error: &io::Error, code: u32) -> bool {
 }
 
 /// One overlapped operation's state: the event it signals and the structure the
-/// system writes to. It must not move or go while the operation runs, so it is
-/// boxed and every operation is waited for before this is reused or dropped.
+/// system writes to. It must not move or go while the operation runs, and no
+/// Rust reference may claim it then: it is owned behind a raw pointer, and every
+/// operation is waited for before this is reused or dropped.
 struct Operation {
-    overlapped: Box<OVERLAPPED>,
+    overlapped: *mut OVERLAPPED,
     event: OwnedHandle,
 }
 
@@ -100,13 +101,19 @@ struct Operation {
 // handle; none is tied to a thread.
 unsafe impl Send for Operation {}
 
+impl Drop for Operation {
+    fn drop(&mut self) {
+        // SAFETY: from `Box::into_raw`, freed once, with nothing running.
+        drop(unsafe { Box::from_raw(self.overlapped) });
+    }
+}
+
 impl Operation {
     fn new() -> io::Result<Operation> {
         // SAFETY: no attributes and no name; manual reset, not signalled.
         let event = owned(unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) })?;
         Ok(Operation {
-            // SAFETY: all zeroes is a valid OVERLAPPED.
-            overlapped: Box::new(unsafe { std::mem::zeroed() }),
+            overlapped: Box::into_raw(Box::default()),
             event,
         })
     }
@@ -114,17 +121,21 @@ impl Operation {
     /// A clean structure for the next operation (the starting call resets the
     /// event).
     fn prepare(&mut self) -> *mut OVERLAPPED {
-        // SAFETY: as in `new`; no operation is running on it.
-        *self.overlapped = unsafe { std::mem::zeroed() };
-        self.overlapped.hEvent = raw(&self.event);
-        &mut *self.overlapped
+        // SAFETY: a live structure with no operation running on it.
+        unsafe {
+            *self.overlapped = OVERLAPPED {
+                hEvent: raw(&self.event),
+                ..Default::default()
+            };
+        }
+        self.overlapped
     }
 
     /// How the operation ended, waiting for it if it has not.
     fn result(&self, pipe: &OwnedHandle) -> io::Result<u32> {
         let mut bytes = 0;
         // SAFETY: the operation was started on this handle with this structure.
-        match unsafe { GetOverlappedResult(raw(pipe), &*self.overlapped, &mut bytes, 1) } {
+        match unsafe { GetOverlappedResult(raw(pipe), self.overlapped, &mut bytes, 1) } {
             0 => Err(io::Error::last_os_error()),
             _ => Ok(bytes),
         }
@@ -144,7 +155,7 @@ impl Operation {
     fn cancel(&self, pipe: &OwnedHandle) -> io::Result<u32> {
         // SAFETY: as in `result`; a finished operation is not found, which is
         // harmless.
-        unsafe { CancelIoEx(raw(pipe), &*self.overlapped) };
+        unsafe { CancelIoEx(raw(pipe), self.overlapped) };
         self.result(pipe)
     }
 
