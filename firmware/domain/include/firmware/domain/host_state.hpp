@@ -137,6 +137,19 @@ struct NetworkMetricState {
   // Host does not report them (the card then shows the route kind alone).
   std::optional<std::vector<protocol::RouteKind>> links;
 };
+// CPU cores (W12): the load and kind of each logical processor in the
+// computer's own order. The device derives freshness from the source sample
+// time: stale 3 s after it, the same rule as CPU.
+constexpr uint64_t kCoresStaleMs = 3'000;
+struct CoresMetricState {
+  bool has_data = false;
+  protocol::Availability availability = protocol::Availability::kTemporarilyUnavailable;
+  protocol::Freshness freshness = protocol::Freshness::kFresh;
+  uint8_t count = 0;
+  std::array<uint8_t, protocol::kMaxProcessors> load{};  // percent
+  std::array<protocol::CoreKind, protocol::kMaxProcessors> kind{};
+  int64_t source_time_ms = 0;  // signed: may predate the device clock
+};
 struct HostState {
   ConnectionState connection = ConnectionState::kNegotiating;
   HostMetricState cpu{};
@@ -145,6 +158,7 @@ struct HostState {
   BatteryMetricState battery{};
   AgentsMetricState agents{};
   NetworkMetricState network{};
+  CoresMetricState cores{};
   uint64_t host_last_seen_ms = 0;
   bool has_seen_host = false;  // false on cold boot: last-seen is unknown, not zero
   bool time_available = false;

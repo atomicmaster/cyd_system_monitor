@@ -107,8 +107,8 @@ bool ValidCommand(const CommandBody &body, bool reply) {
          (reply ? body.result.has_value() && *body.result <= 2
                 : !body.result.has_value());
 }
-// Pair key 3: 1-24 bytes of printable ASCII, so no control bytes, no markup from
-// a wider alphabet and nothing the display's fonts lack.
+// Pair key 3: 1-24 bytes of printable ASCII, so no control bytes, no markup
+// from a wider alphabet and nothing the display's fonts lack.
 bool ValidHostName(std::span<const uint8_t> name) {
   return !name.empty() && name.size() <= kMaxHostNameBytes &&
          std::all_of(name.begin(), name.end(),
@@ -223,6 +223,21 @@ bool ValidNetwork(const NetworkSnapshot &n) {
     return false;
   return true;
 }
+// The rules of the CPU cores group (CORE_PROTOCOL.md group 10), shared by the
+// encoder and the decoder.
+bool ValidCores(const CoresSnapshot &g) {
+  if (static_cast<uint8_t>(g.availability) >
+          static_cast<uint8_t>(Availability::kError) ||
+      g.count > kMaxProcessors ||
+      (g.count != 0) != (g.availability == Availability::kAvailable))
+    return false;
+  for (std::size_t i = 0; i < g.count; ++i) {
+    if (g.load[i] > 100 || static_cast<uint8_t>(g.kind[i]) >
+                               static_cast<uint8_t>(CoreKind::kLowPower))
+      return false;
+  }
+  return true;
+}
 // `cpu` and `groups` are both set for a snapshot and both null otherwise.
 Error EncodeBody(const Envelope &e, const CpuSnapshot *cpu,
                  const SnapshotGroups *groups, std::vector<uint8_t> *cbor) {
@@ -248,8 +263,9 @@ Error EncodeBody(const Envelope &e, const CpuSnapshot *cpu,
     const auto *battery = groups->battery ? &*groups->battery : nullptr;
     const auto *agents = groups->agents ? &*groups->agents : nullptr;
     const auto *network = groups->network ? &*groups->network : nullptr;
+    const auto *cores = groups->cores ? &*groups->cores : nullptr;
     Map(cbor, 5 + (ram ? 1 : 0) + (storage ? 1 : 0) + (battery ? 1 : 0) +
-                  (agents ? 1 : 0) + (network ? 1 : 0));
+                  (agents ? 1 : 0) + (network ? 1 : 0) + (cores ? 1 : 0));
     UInt(cbor, 0, 0);
     UInt(cbor, 0, static_cast<uint8_t>(cpu->availability));
     UInt(cbor, 0, 1);
@@ -394,6 +410,22 @@ Error EncodeBody(const Envelope &e, const CpuSnapshot *cpu,
         Bytes(cbor, kinds);
       }
     }
+    if (cores) {
+      if (!ValidCores(*cores))
+        return Error::kMalformed;
+      UInt(cbor, 0, 10);
+      Map(cbor, 4);
+      UInt(cbor, 0, 0);
+      UInt(cbor, 0, static_cast<uint8_t>(cores->availability));
+      UInt(cbor, 0, 1);
+      UInt(cbor, 0, cores->source_age_ms);
+      UInt(cbor, 0, 2);
+      Bytes(cbor, std::span(cores->load).first(cores->count));
+      UInt(cbor, 0, 3);
+      UInt(cbor, 2, cores->count);
+      for (std::size_t i = 0; i < cores->count; ++i)
+        cbor->push_back(static_cast<uint8_t>(cores->kind[i]));
+    }
   } else {
     const Error error = EncodeControlBody(e, cbor);
     if (error != Error::kNone)
@@ -422,9 +454,9 @@ bool ReadControlBody(std::span<const uint8_t> c, std::size_t *p, Envelope *e) {
   // Keys above a type's last known key are unknown optional fields.
   const uint64_t known_max =
       e->type == MessageType::kHello || e->type == MessageType::kHelloReply ? 5
-      : e->type == MessageType::kPair         ? 3
-      : e->type == MessageType::kCommandReply ? 2
-                                              : 1;
+      : e->type == MessageType::kPair                                       ? 3
+      : e->type == MessageType::kCommandReply                               ? 2
+                                                                            : 1;
   uint64_t previous = UINT64_MAX;
   bool fields[6] = {};
   HelloBody hello;
@@ -820,6 +852,54 @@ bool ReadNetworkGroup(std::span<const uint8_t> c, std::size_t *p,
   *network = std::move(n);
   return true;
 }
+// The CPU cores group: four required fields (loads and kinds are byte strings
+// of the same length), unknown extra keys skipped; the shared ValidCores rules
+// apply.
+bool ReadCoresGroup(std::span<const uint8_t> c, std::size_t *p,
+                    CoresSnapshot *cores) {
+  uint64_t count;
+  if (!ReadUInt(c, p, 5, &count) || count > 16)
+    return false;
+  bool seen[4] = {};
+  uint64_t value[2] = {};
+  std::vector<uint8_t> bytes[2]; // loads, kinds
+  for (uint64_t i = 0; i < count; ++i) {
+    uint64_t key;
+    if (!ReadUInt(c, p, 0, &key))
+      return false;
+    if (key > 3) {
+      if (!Skip(c, p))
+        return false;
+      continue;
+    }
+    if (seen[key])
+      return false;
+    if (key >= 2 ? !ReadBytes(c, p, &bytes[key - 2])
+                 : !ReadUInt(c, p, 0, &value[key]))
+      return false;
+    seen[key] = true;
+  }
+  for (bool present : seen) {
+    if (!present)
+      return false;
+  }
+  if (value[0] > static_cast<uint8_t>(Availability::kError) ||
+      value[1] > UINT32_MAX || bytes[0].size() > kMaxProcessors ||
+      bytes[1].size() != bytes[0].size())
+    return false;
+  CoresSnapshot g;
+  g.availability = static_cast<Availability>(value[0]);
+  g.source_age_ms = static_cast<uint32_t>(value[1]);
+  g.count = static_cast<uint8_t>(bytes[0].size());
+  for (std::size_t i = 0; i < g.count; ++i) {
+    g.load[i] = bytes[0][i];
+    g.kind[i] = static_cast<CoreKind>(bytes[1][i]);
+  }
+  if (!ValidCores(g))
+    return false;
+  *cores = g;
+  return true;
+}
 // Reads one optional group into `slot`; a group that appears twice is
 // malformed.
 template <typename Group>
@@ -892,7 +972,7 @@ Error Decode(std::span<const uint8_t> f, Decoded *r) {
         return Error::kMalformed;
       if ((c[p] >> 5) == 5 && d.envelope.type == MessageType::kSnapshot) {
         uint64_t m;
-        if (!ReadUInt(c, &p, 5, &m) || m > 10)
+        if (!ReadUInt(c, &p, 5, &m) || m > 16)
           return Error::kMalformed;
         d.has_cpu = true;
         bool fields[5] = {};
@@ -922,6 +1002,11 @@ Error Decode(std::span<const uint8_t> f, Decoded *r) {
           }
           if (q == 9) {
             if (!ReadGroup(c, &p, &d.groups.network, ReadNetworkGroup))
+              return Error::kMalformed;
+            continue;
+          }
+          if (q == 10) {
+            if (!ReadGroup(c, &p, &d.groups.cores, ReadCoresGroup))
               return Error::kMalformed;
             continue;
           }

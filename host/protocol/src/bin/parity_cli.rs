@@ -121,6 +121,22 @@ fn summary(result: &Result<Decoded, String>) -> String {
                     g.state[4]
                 );
             }
+            if let Some(g) = &snapshot.cores {
+                let hex = |b: Vec<u8>| {
+                    if b.is_empty() {
+                        "-".to_string()
+                    } else {
+                        b.iter().map(|x| format!("{x:02x}")).collect()
+                    }
+                };
+                text += &format!(
+                    ";cores={},{},{},{}",
+                    g.availability as u8,
+                    g.source_age_ms,
+                    hex(g.processors.iter().map(|p| p.load_percent).collect()),
+                    hex(g.processors.iter().map(|p| p.kind as u8).collect())
+                );
+            }
             if let Some(g) = &snapshot.network {
                 let hex = |b: &[u8]| {
                     if b.is_empty() {

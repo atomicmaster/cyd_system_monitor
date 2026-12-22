@@ -91,10 +91,18 @@ std::string Body(const p::Decoded &d) {
       const auto &g = *d.groups.agents;
       out << ";agents=" << static_cast<int>(g.availability) << ','
           << g.source_age_ms << ',' << static_cast<int>(g.state[0]) << ','
-          << static_cast<int>(g.state[1]) << ','
-          << static_cast<int>(g.state[2]) << ','
-          << static_cast<int>(g.state[3]) << ','
+          << static_cast<int>(g.state[1]) << ',' << static_cast<int>(g.state[2])
+          << ',' << static_cast<int>(g.state[3]) << ','
           << static_cast<int>(g.state[4]);
+    }
+    if (d.groups.cores) {
+      const auto &g = *d.groups.cores;
+      std::vector<uint8_t> kinds;
+      for (std::size_t i = 0; i < g.count; ++i)
+        kinds.push_back(static_cast<uint8_t>(g.kind[i]));
+      out << ";cores=" << static_cast<int>(g.availability) << ','
+          << g.source_age_ms << ',' << Hex(g.load.data(), g.count) << ','
+          << Hex(kinds.data(), kinds.size());
     }
     if (d.groups.network) {
       const auto &g = *d.groups.network;

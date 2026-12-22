@@ -39,6 +39,9 @@ void DeriveNetworkFreshness(NetworkMetricState* network, uint64_t now_ms) {
   network->context_freshness =
       FreshnessAt(now_ms, network->context_source_time_ms, kNetworkContextStaleMs);
 }
+void DeriveCoresFreshness(CoresMetricState* cores, uint64_t now_ms) {
+  cores->freshness = FreshnessAt(now_ms, cores->source_time_ms, kCoresStaleMs);
+}
 }  // namespace
 void HostStateReducer::ApplySnapshot(const protocol::Decoded& decoded, uint64_t now_ms,
                                      uint64_t resolved_source_time_ms) {
@@ -127,6 +130,16 @@ void HostStateReducer::ApplySnapshot(const protocol::Decoded& decoded, uint64_t 
                       .links = g.links};
     DeriveNetworkFreshness(&state_.network, now_ms);
   }
+  if (groups.cores) {
+    const auto& g = *groups.cores;
+    state_.cores = {.has_data = true,
+                    .availability = g.availability,
+                    .count = g.count,
+                    .load = g.load,
+                    .kind = g.kind,
+                    .source_time_ms = SourceTime(now_ms, g.source_age_ms)};
+    DeriveCoresFreshness(&state_.cores, now_ms);
+  }
 }
 void HostStateReducer::Advance(uint64_t now_ms) {
   if (state_.connection == ConnectionState::kIncompatible || !state_.has_seen_host) return;
@@ -143,6 +156,7 @@ void HostStateReducer::Advance(uint64_t now_ms) {
   if (state_.battery.has_data) DeriveBatteryFreshness(&state_.battery, now_ms);
   if (state_.agents.has_data) DeriveAgentsFreshness(&state_.agents, now_ms);
   if (state_.network.has_data) DeriveNetworkFreshness(&state_.network, now_ms);
+  if (state_.cores.has_data) DeriveCoresFreshness(&state_.cores, now_ms);
 }
 void HostStateReducer::MarkIncompatible() { state_.connection = ConnectionState::kIncompatible; }
 void HostStateReducer::ForgetHost() {

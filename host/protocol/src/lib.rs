@@ -225,6 +225,42 @@ impl NetworkSnapshot {
             || self.context_availability == AssociationContext::Available
     }
 }
+/// At most this many logical processors in the CPU cores group: 32 cores with
+/// two threads each.
+pub const MAX_PROCESSORS: usize = 64;
+/// How a core compares with the computer's other cores (CPU cores group).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoreKind {
+    /// The computer's fastest kind; the only one on a uniform CPU.
+    Fastest = 0,
+    /// The next kind: slower, smaller cores.
+    Efficient = 1,
+    /// The slowest kind on a CPU with three.
+    LowPower = 2,
+}
+/// One logical processor (thread): its load in percent and its core's kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Processor {
+    pub load_percent: u8,
+    pub kind: CoreKind,
+}
+/// CPU cores group (W12): every logical processor in the operating system's
+/// own order. `processors` is empty exactly when the availability is not
+/// `Available`; no freshness field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoresSnapshot {
+    pub availability: Availability,
+    pub source_age_ms: u32,
+    pub processors: Vec<Processor>,
+}
+impl CoresSnapshot {
+    /// The rules shared with the C++ `ValidCores`.
+    pub fn is_valid(&self) -> bool {
+        self.processors.len() <= MAX_PROCESSORS
+            && self.processors.is_empty() == (self.availability != Availability::Available)
+            && self.processors.iter().all(|p| p.load_percent <= 100)
+    }
+}
 /// A complete snapshot: CPU plus each optional metric group. A new group is
 /// one field here.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,6 +271,7 @@ pub struct Snapshot {
     pub battery: Option<BatterySnapshot>,
     pub agents: Option<AgentsSnapshot>,
     pub network: Option<NetworkSnapshot>,
+    pub cores: Option<CoresSnapshot>,
 }
 impl Snapshot {
     /// CPU alone, no optional group; add groups with struct update syntax.
@@ -246,6 +283,7 @@ impl Snapshot {
             battery: None,
             agents: None,
             network: None,
+            cores: None,
         }
     }
 }
@@ -474,7 +512,8 @@ pub fn encode_snapshot(
     )
 }
 /// Encodes a complete snapshot with each optional group it carries (RAM at
-/// key 5, Storage at key 6, Battery at key 7, Agents at key 8, Network at key 9).
+/// key 5, Storage at key 6, Battery at key 7, Agents at key 8, Network at key
+/// 9, CPU cores at key 10).
 pub fn encode_groups(envelope: &Envelope, snapshot: &Snapshot) -> Result<Vec<u8>, Error> {
     let cpu = &snapshot.cpu;
     let ram = snapshot.ram.as_ref();
@@ -482,6 +521,7 @@ pub fn encode_groups(envelope: &Envelope, snapshot: &Snapshot) -> Result<Vec<u8>
     let battery = snapshot.battery.as_ref();
     let agents = snapshot.agents.as_ref();
     let network = snapshot.network.as_ref();
+    let cores = snapshot.cores.as_ref();
     if ram.is_some_and(|r| r.used_bytes > r.total_bytes)
         || storage.is_some_and(|s| s.available_bytes > s.total_bytes)
         || battery.is_some_and(|b| {
@@ -493,6 +533,7 @@ pub fn encode_groups(envelope: &Envelope, snapshot: &Snapshot) -> Result<Vec<u8>
         })
         || agents.is_some_and(|a| a.state.iter().any(|&s| s > 3))
         || network.is_some_and(|n| !n.is_valid())
+        || cores.is_some_and(|g| !g.is_valid())
     {
         return Err(Error::Malformed);
     }
@@ -520,7 +561,8 @@ pub fn encode_groups(envelope: &Envelope, snapshot: &Snapshot) -> Result<Vec<u8>
             + storage.is_some() as u8
             + battery.is_some() as u8
             + agents.is_some() as u8
-            + network.is_some() as u8,
+            + network.is_some() as u8
+            + cores.is_some() as u8,
     );
     for (k, v) in [
         (0, cpu.availability as u64),
@@ -637,6 +679,20 @@ pub fn encode_groups(envelope: &Envelope, snapshot: &Snapshot) -> Result<Vec<u8>
             uint(&mut c, 2, links.len() as u64);
             c.extend(links.iter().map(|k| *k as u8));
         }
+    }
+    if let Some(cores) = cores {
+        uint(&mut c, 0, 10);
+        c.push(0xa4);
+        uint(&mut c, 0, 0);
+        uint(&mut c, 0, cores.availability as u64);
+        uint(&mut c, 0, 1);
+        uint(&mut c, 0, cores.source_age_ms as u64);
+        uint(&mut c, 0, 2);
+        uint(&mut c, 2, cores.processors.len() as u64);
+        c.extend(cores.processors.iter().map(|p| p.load_percent));
+        uint(&mut c, 0, 3);
+        uint(&mut c, 2, cores.processors.len() as u64);
+        c.extend(cores.processors.iter().map(|p| p.kind as u8));
     }
     if let Some(utc_ms) = envelope.utc_ms {
         uint(&mut c, 0, 6);
@@ -757,7 +813,7 @@ fn parse_envelope(frame: &[u8]) -> Result<(Envelope, &[u8]), Error> {
 fn decode_cpu_body(body: &[u8]) -> Result<Snapshot, Error> {
     let mut p = 0;
     let count = read_uint(body, &mut p, 5).ok_or(Error::Malformed)?;
-    if count > 10 {
+    if count > 16 {
         return Err(Error::Malformed);
     }
     let mut cpu = [None; 5];
@@ -766,6 +822,7 @@ fn decode_cpu_body(body: &[u8]) -> Result<Snapshot, Error> {
     let mut battery = None;
     let mut agents = None;
     let mut network = None;
+    let mut cores = None;
     for _ in 0..count {
         let q = read_uint(body, &mut p, 0).ok_or(Error::Malformed)? as usize;
         if q == 5 {
@@ -801,6 +858,13 @@ fn decode_cpu_body(body: &[u8]) -> Result<Snapshot, Error> {
                 return Err(Error::Malformed);
             }
             network = Some(decode_network_group(body, &mut p)?);
+            continue;
+        }
+        if q == 10 {
+            if cores.is_some() {
+                return Err(Error::Malformed);
+            }
+            cores = Some(decode_cores_group(body, &mut p)?);
             continue;
         }
         // Unknown optional fields are skipped like any other bounded value.
@@ -849,6 +913,7 @@ fn decode_cpu_body(body: &[u8]) -> Result<Snapshot, Error> {
         battery,
         agents,
         network,
+        cores,
     })
 }
 
@@ -1061,6 +1126,64 @@ fn read_byte_string(input: &[u8], p: &mut usize) -> Option<Vec<u8>> {
     let bytes = input[*p..*p + len].to_vec();
     *p += len;
     Some(bytes)
+}
+
+/// The CPU cores group: four required fields (loads and kinds are byte strings
+/// of the same length), unknown extra keys skipped (mirrors the C++
+/// `ReadCoresGroup`).
+fn decode_cores_group(input: &[u8], p: &mut usize) -> Result<CoresSnapshot, Error> {
+    let count = read_uint(input, p, 5).ok_or(Error::Malformed)?;
+    if count > 16 {
+        return Err(Error::Malformed);
+    }
+    let mut value = [None; 2];
+    let mut bytes: [Option<Vec<u8>>; 2] = [None, None];
+    for _ in 0..count {
+        let key = read_uint(input, p, 0).ok_or(Error::Malformed)? as usize;
+        match key {
+            0 | 1 if value[key].is_none() => {
+                value[key] = Some(read_uint(input, p, 0).ok_or(Error::Malformed)?);
+            }
+            2 | 3 if bytes[key - 2].is_none() => {
+                bytes[key - 2] = Some(read_byte_string(input, p).ok_or(Error::Malformed)?);
+            }
+            0..=3 => return Err(Error::Malformed),
+            _ => skip_value(input, p, 0)?,
+        }
+    }
+    let [Some(state), Some(age)] = value else {
+        return Err(Error::Malformed);
+    };
+    let [Some(loads), Some(kinds)] = bytes else {
+        return Err(Error::Malformed);
+    };
+    if loads.len() != kinds.len() {
+        return Err(Error::Malformed);
+    }
+    let processors = loads
+        .iter()
+        .zip(&kinds)
+        .map(|(&load_percent, kind)| {
+            Ok(Processor {
+                load_percent,
+                kind: match kind {
+                    0 => CoreKind::Fastest,
+                    1 => CoreKind::Efficient,
+                    2 => CoreKind::LowPower,
+                    _ => return Err(Error::Malformed),
+                },
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    let cores = CoresSnapshot {
+        availability: availability_from(state)?,
+        source_age_ms: u32::try_from(age).map_err(|_| Error::Malformed)?,
+        processors,
+    };
+    if !cores.is_valid() {
+        return Err(Error::Malformed);
+    }
+    Ok(cores)
 }
 
 /// The Network group: thirteen required fields (keys 10-12 are byte strings)
@@ -2237,6 +2360,54 @@ mod tests {
             ),
             Err(Error::Malformed)
         );
+    }
+
+    #[test]
+    fn cores_group_round_trips_and_stays_within_its_bound() {
+        let bytes = fixture("cores-snapshot-v1.hex");
+        let (envelope, golden) = decode_snapshot(&bytes).unwrap();
+        let g = golden.cores.clone().expect("cores group");
+        assert_eq!(g.processors.len(), 14);
+        assert_eq!(g.processors[0].kind, CoreKind::Fastest);
+        assert_eq!(g.processors[2].kind, CoreKind::Efficient);
+        assert_eq!(g.processors[13].kind, CoreKind::LowPower);
+        assert_eq!(encode_groups(&envelope, &golden).unwrap(), bytes);
+        let all = fixture("cores-snapshot-v1-with-groups.hex");
+        let (envelope, snapshot) = decode_snapshot(&all).unwrap();
+        assert!(snapshot.network.is_some() && snapshot.cores.is_some());
+        assert_eq!(encode_groups(&envelope, &snapshot).unwrap(), all);
+        // The largest group: 64 processors and a 32-bit age.
+        let max = fixture("cores-snapshot-v1-max.hex");
+        let (envelope, snapshot) = decode_snapshot(&max).unwrap();
+        assert_eq!(encode_groups(&envelope, &snapshot).unwrap(), max);
+        let without = encode_groups(&envelope, &Snapshot::new(snapshot.cpu.clone())).unwrap();
+        assert_eq!(max.len() - without.len(), 144);
+        let busy = Processor {
+            load_percent: 50,
+            kind: CoreKind::Fastest,
+        };
+        for (availability, processors) in [
+            (Availability::Available, vec![]),
+            (Availability::Available, vec![busy; MAX_PROCESSORS + 1]),
+            (Availability::Unsupported, vec![busy]),
+            (
+                Availability::Available,
+                vec![Processor {
+                    load_percent: 101,
+                    ..busy
+                }],
+            ),
+        ] {
+            let bad = Snapshot {
+                cores: Some(CoresSnapshot {
+                    availability,
+                    source_age_ms: 0,
+                    processors,
+                }),
+                ..Snapshot::new(snapshot.cpu.clone())
+            };
+            assert_eq!(encode_groups(&envelope, &bad), Err(Error::Malformed));
+        }
     }
 
     #[test]

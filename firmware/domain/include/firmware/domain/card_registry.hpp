@@ -37,6 +37,12 @@ enum class LinkGlyph : uint8_t { kWifi, kEthernet, kOther };
 // At most this many link icons fit the link line; more read "+N" in the note.
 inline constexpr size_t kMaxLinkGlyphs = 3;
 
+// One logical processor's bar on the CPU card.
+struct CoreBar {
+  uint8_t load_percent = 0;
+  protocol::CoreKind kind = protocol::CoreKind::kFastest;
+};
+
 // What one metric card shows, as plain text and flags, so the board and the
 // simulator render identically and tests need no LVGL. The status bar
 // (connection and clock) is not part of a card; see CpuView.
@@ -53,6 +59,9 @@ struct MetricCardView {
   uint16_t bar_per_mille = 0;  // 0 when there is no value; check has_value
   // Rates in fixed slots, replacing the note (kDial) or the value (kRates).
   std::optional<RatePair> rates;
+  // kDial: one bar per logical processor under the dial, in the computer's own
+  // order; empty when there is nothing to draw (never bars at zero instead).
+  std::vector<CoreBar> cores;
   // kBattery: the line under the value ("5h12m left", "On AC"), a bolt in the
   // cell while on power, and the meter line (caption, value, bar). When
   // `power_mode` is true (a batteryless host with a power source), the same

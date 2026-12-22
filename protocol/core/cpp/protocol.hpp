@@ -120,9 +120,9 @@ struct BatterySnapshot {
 };
 // Agents (TB07): exact same-user process presence for the five supported
 // agents, in fixed slot order [codex, claude, grok, gemini, opencode]; gemini
-// and opencode were appended, the first three keep their slots. Busy and idle need an
-// adapter that MVP Hosts do not have. Not kAvailable means every state is
-// kNotRunning and the device shows `--`, never "not running". No freshness
+// and opencode were appended, the first three keep their slots. Busy and idle
+// need an adapter that MVP Hosts do not have. Not kAvailable means every state
+// is kNotRunning and the device shows `--`, never "not running". No freshness
 // field.
 constexpr std::size_t kAgentSlots = 5;
 enum class AgentState : uint8_t {
@@ -188,6 +188,22 @@ struct NetworkSnapshot {
   // back to route_kind). The rates are these links' totals.
   std::optional<std::vector<RouteKind>> links;
 };
+// CPU cores (W12): the load and kind of each logical processor (thread), in
+// the operating system's own order. Not kAvailable means no processors; the
+// device then draws no bars, never zeros. No freshness field.
+constexpr std::size_t kMaxProcessors = 64; // 32 cores with two threads each
+enum class CoreKind : uint8_t {
+  kFastest,   // the computer's fastest kind; the only one on a uniform CPU
+  kEfficient, // the next kind: slower, smaller cores
+  kLowPower   // the slowest kind on a CPU with three
+};
+struct CoresSnapshot {
+  Availability availability = Availability::kTemporarilyUnavailable;
+  uint32_t source_age_ms = 0;
+  uint8_t count = 0;                          // processors in use below
+  std::array<uint8_t, kMaxProcessors> load{}; // percent, 0-100
+  std::array<CoreKind, kMaxProcessors> kind{};
+};
 struct HelloBody {
   uint8_t supported_major = 1;
   uint8_t supported_minor = 0;
@@ -235,6 +251,7 @@ struct SnapshotGroups {
   std::optional<BatterySnapshot> battery;
   std::optional<AgentsSnapshot> agents;
   std::optional<NetworkSnapshot> network;
+  std::optional<CoresSnapshot> cores;
 };
 struct Decoded {
   Envelope envelope;

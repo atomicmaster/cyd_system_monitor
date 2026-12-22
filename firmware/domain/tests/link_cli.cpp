@@ -16,6 +16,7 @@
 // battery=<charge-availability>/<per-mille>/<state>/<max-capacity>|-
 // agents=<availability>/<codex>/<claude>/<grok>/<gemini>/<opencode>|-
 // network=<traffic-availability>/<kind>/<via-tunnel>/<rx>/<tx>/<context>/<coverage>/<channel>|-
+// cores=<availability>/<load hex>/<kind hex>|-
 // hosts=<label>,...|- code=<n|->" line. Labels are hex, last connected first.
 #include <cstdio>
 #include <iostream>
@@ -142,6 +143,17 @@ int main() {
                   static_cast<unsigned long long>(n.tx_bytes_per_s),
                   static_cast<unsigned>(n.context_availability), static_cast<unsigned>(n.coverage),
                   static_cast<unsigned>(n.channel));
+    } else {
+      std::printf("-");
+    }
+    std::printf(" cores=");
+    if (state.cores.has_data) {
+      const auto& cores = state.cores;
+      std::printf("%u/", static_cast<unsigned>(cores.availability));
+      for (size_t i = 0; i < cores.count; ++i) std::printf("%02x", cores.load[i]);
+      std::printf("/");
+      for (size_t i = 0; i < cores.count; ++i)
+        std::printf("%02x", static_cast<unsigned>(cores.kind[i]));
     } else {
       std::printf("-");
     }

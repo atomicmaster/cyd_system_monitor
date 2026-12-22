@@ -726,3 +726,78 @@ write("network-snapshot-v1-unknown-too-deep.hex",
 write("network-snapshot-v1-duplicate-group.hex",
       frame(envelope(4, with_network(ram_group(NET), extra_body=[(9, ram_group(NET))]))),
       "Network group present twice in the snapshot body: malformed")
+
+# CPU cores group (W12), key 10: 0 availability, 1 source age ms, 2 the load of
+# each logical processor in the system's order (byte string of 1-64 bytes, each
+# 0-100 percent), 3 its core's kind (same length; 0 fastest, 1 efficient, 2 low
+# power). Both strings are empty when the availability is not 0.
+def with_cores(group, extra_body=(), groups=()):
+    items = [(0, u(0)), (1, u(723)), (2, u(1000)), (3, u(0)), (4, u(4))]
+    items += list(groups) + [(10, group)] + list(extra_body)
+    return uint(5, len(items)) + kv(items)
+
+
+# A Core Ultra 7 155U: 2 P with two threads, the first before the 8 E and the
+# second after them, then 2 low-power E.
+CORES = [(0, u(0)), (1, u(20)),
+         (2, bstr(bytes([91, 12, 40, 3, 0, 7, 66, 5, 0, 1, 100, 35, 2, 0]))),
+         (3, bstr(bytes([0] * 2 + [1] * 8 + [0] * 2 + [2] * 2)))]
+
+
+def cores_frame(items, **kw):
+    return frame(envelope(4, with_cores(ram_group(items), **kw)))
+
+
+def cores_with(**fields):
+    return [(key, fields.get(f"k{key}", value)) for key, value in CORES]
+
+
+write("cores-snapshot-v1.hex", cores_frame(CORES),
+      "CPU plus CPU cores group: 14 logical processors of three kinds in mixed order (age 20 ms)")
+write("cores-snapshot-v1-one.hex", cores_frame(cores_with(k2=bstr(b"\x00"), k3=bstr(b"\x00"))),
+      "CPU cores group with a single idle processor")
+write("cores-snapshot-v1-unsupported.hex",
+      cores_frame([(0, u(1)), (1, u(0)), (2, bstr(b"")), (3, bstr(b""))]),
+      "CPU cores unsupported (more than 64 processors): no processors, never zeros")
+write("cores-snapshot-v1-max.hex",
+      cores_frame([(0, u(0)), (1, u(0xffffffff)), (2, bstr(bytes([100] * 64))), (3, bstr(bytes([2] * 64)))]),
+      "CPU cores at every maximum: 64 processors, the largest group (144 bytes)")
+write("cores-snapshot-v1-with-groups.hex",
+      cores_frame(CORES, groups=[(5, ram_group(RAM)), (6, ram_group(STORAGE)), (7, ram_group(BATTERY)),
+                                 (8, ram_group(AGENTS)), (9, ram_group(NET))]),
+      "CPU plus the RAM, Storage, Battery, Agents, Network and CPU cores (10) groups")
+write("cores-snapshot-v1-sixteen-body-keys.hex",
+      cores_frame(CORES, groups=[(5, ram_group(RAM)), (6, ram_group(STORAGE)), (7, ram_group(BATTERY)),
+                                 (8, ram_group(AGENTS)), (9, ram_group(NET))],
+                  extra_body=[(k, u(0)) for k in range(11, 16)]),
+      "a snapshot body of 16 keys, five of them unknown: at the limit, snapshot applies")
+write("cores-snapshot-v1-seventeen-body-keys.hex",
+      cores_frame(CORES, groups=[(5, ram_group(RAM)), (6, ram_group(STORAGE)), (7, ram_group(BATTERY)),
+                                 (8, ram_group(AGENTS)), (9, ram_group(NET))],
+                  extra_body=[(k, u(0)) for k in range(11, 17)]),
+      "a snapshot body of 17 keys: over the limit, malformed")
+bad = {
+    "bad-availability": (cores_with(k0=u(5)), "availability 5 is not defined"),
+    "load-over-100": (cores_with(k2=bstr(b"\x65" + bytes(13))), "a load of 101 percent"),
+    "bad-kind": (cores_with(k3=bstr(b"\x03" + bytes(13))), "core kind 3 is not defined"),
+    "length-mismatch": (cores_with(k3=bstr(bytes(13))), "14 loads with 13 kinds"),
+    "oversize": (cores_with(k2=bstr(bytes(65)), k3=bstr(bytes(65))), "65 processors, over the bound of 64"),
+    "available-empty": (cores_with(k2=bstr(b""), k3=bstr(b"")), "available with no processors"),
+    "loads-when-unavailable": (cores_with(k0=u(3)), "loads while unavailable"),
+    "age-overflow": (cores_with(k1=u(1 << 32)), "source age above 32 bits"),
+    "loads-as-uint": (cores_with(k2=u(5)), "loads encoded as an integer, not a byte string"),
+    "missing-field": (CORES[:3], "CPU cores group without the kinds (key 3)"),
+    "duplicate-key": (CORES + [CORES[3]], "CPU cores key 3 twice"),
+    "noncanonical": (cores_with(k1=b"\x18\x05"), "source age encoded with a needless extra byte"),
+    "unknown-too-deep": (CORES + [(4, nest(4))], "unknown CPU cores field nested four arrays deep"),
+}
+for name, (items, note) in bad.items():
+    write(f"cores-snapshot-v1-{name}.hex", cores_frame(items), f"{note}: malformed")
+write("cores-snapshot-v1-not-a-map.hex",
+      frame(envelope(4, with_cores(uint(2, 3) + b"\x01\x02\x03"))),
+      "CPU cores group is a byte string, not a field map: malformed")
+write("cores-snapshot-v1-unknown-field.hex", cores_frame(CORES + [(4, uint(4, 2) + u(1) + u(2))]),
+      "unknown optional CPU cores field 4 holding [1, 2]: skipped, snapshot applies")
+write("cores-snapshot-v1-duplicate-group.hex",
+      cores_frame(CORES, extra_body=[(10, ram_group(CORES))]),
+      "CPU cores group present twice in the snapshot body: malformed")

@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <vector>
 
+#include "firmware/domain/card_registry.hpp"
 #include "firmware/domain/cpu_view.hpp"
 #include "firmware/domain/host_state.hpp"
 
@@ -340,6 +341,54 @@ int main() {
     if (booted.state().network.traffic_freshness != proto::Freshness::kStale ||
         booted.state().network.context_freshness != proto::Freshness::kStale)
       return 67;
+  }
+  {
+    namespace proto = cyd::protocol;
+    using firmware::domain::Cards;
+    using firmware::domain::HostStateReducer;
+    // CPU cores: stale 3 s after the source sample; the card shows bars in the
+    // Host's order only beside a CPU value, and never zeros for missing data.
+    const auto snapshot = [](uint32_t age, proto::Availability cpu, bool with_cores) {
+      proto::Envelope env{{1, 0}, proto::MessageType::kSnapshot, {}, 1};
+      proto::CpuSnapshot c{cpu, 0, 0, proto::Freshness::kFresh, 0};
+      proto::SnapshotGroups groups;
+      if (with_cores) {
+        proto::CoresSnapshot g;
+        g.availability = proto::Availability::kAvailable;
+        g.source_age_ms = age;
+        g.count = 3;
+        g.load = {5, 100, 40};
+        g.kind = {proto::CoreKind::kEfficient, proto::CoreKind::kFastest,
+                  proto::CoreKind::kLowPower};
+        groups.cores = g;
+      }
+      std::vector<uint8_t> frame;
+      proto::EncodeSnapshot(env, c, groups, &frame);
+      proto::Decoded decoded;
+      if (proto::Decode(frame, &decoded) != proto::Error::kNone) std::abort();
+      return decoded;
+    };
+    const auto live = proto::Availability::kAvailable;
+    const auto make_cpu = Cards().front().make;
+    HostStateReducer reducer(1);
+    reducer.ApplySnapshot(snapshot(0, live, false), 100'000, 0);
+    if (!make_cpu(reducer.state(), 100'000).cores.empty()) return 70;
+    reducer.ApplySnapshot(snapshot(500, live, true), 101'000, 0);
+    const auto card = make_cpu(reducer.state(), 101'000);
+    if (card.cores.size() != 3 || card.cores[1].load_percent != 100 ||
+        card.cores[2].kind != proto::CoreKind::kLowPower)
+      return 71;
+    // The total still arrives but the cores stopped: no bars.
+    reducer.ApplySnapshot(snapshot(0, live, false), 103'600, 0);
+    reducer.Advance(103'600);
+    if (!make_cpu(reducer.state(), 103'600).cores.empty()) return 72;
+    // Everything stopped: the retained card keeps them.
+    reducer.ApplySnapshot(snapshot(0, live, true), 104'000, 0);
+    reducer.Advance(107'000);
+    const auto retained = make_cpu(reducer.state(), 107'000);
+    if (!retained.dimmed || retained.cores.size() != 3) return 73;
+    reducer.ApplySnapshot(snapshot(0, proto::Availability::kError, true), 108'000, 0);
+    if (!make_cpu(reducer.state(), 108'000).cores.empty()) return 74;
   }
   std::puts("firmware_domain_host_state_tests: ok");
   return 0;
