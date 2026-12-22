@@ -14,7 +14,7 @@
           {
             "type": "command",
             "command": "C:\\Windows\\System32\\cmd.exe /d /c call \"C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe\" agent-event codex busy",
-            "timeout": 5
+            "timeout": 3
           }
         ]
       }
@@ -33,7 +33,7 @@
           {
             "type": "command",
             "command": "C:\\Windows\\System32\\cmd.exe /d /c call \"C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe\" agent-event codex idle",
-            "timeout": 5
+            "timeout": 3
           }
         ]
       }
@@ -44,7 +44,7 @@
           {
             "type": "command",
             "command": "C:\\Windows\\System32\\cmd.exe /d /c call \"C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe\" agent-event codex busy",
-            "timeout": 5
+            "timeout": 3
           }
         ]
       }
@@ -55,7 +55,7 @@
           {
             "type": "command",
             "command": "C:\\Windows\\System32\\cmd.exe /d /c call \"C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe\" agent-event codex busy",
-            "timeout": 5
+            "timeout": 3
           }
         ]
       }
@@ -66,7 +66,7 @@
           {
             "type": "command",
             "command": "C:\\Windows\\System32\\cmd.exe /d /c call \"C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe\" agent-event codex idle",
-            "timeout": 5
+            "timeout": 3
           }
         ]
       }
@@ -77,7 +77,7 @@
           {
             "type": "command",
             "command": "C:\\Windows\\System32\\cmd.exe /d /c call \"C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe\" agent-event codex idle",
-            "timeout": 5
+            "timeout": 3
           }
         ]
       }
@@ -88,7 +88,7 @@
           {
             "type": "command",
             "command": "C:\\Windows\\System32\\cmd.exe /d /c call \"C:\\Users\\Zoë O'Brien\\My Tools\\cyd-host.exe\" agent-event codex idle",
-            "timeout": 5
+            "timeout": 3
           }
         ]
       }

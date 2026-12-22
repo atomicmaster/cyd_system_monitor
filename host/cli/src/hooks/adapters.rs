@@ -125,7 +125,8 @@ pub const ADAPTERS: &[Adapter] = &[
         format: Format::Json {
             key: "hooks",
             scope: Scope::Shared,
-            timeout: Some(5),
+            // Codex caps `SessionEnd` and `Interrupt` at 3 s and warns above it.
+            timeout: Some(3),
         },
         events: &[
             group("UserPromptSubmit", Busy, None),
@@ -1353,6 +1354,18 @@ mod tests {
             assert!(install(a, Some(foreign), BIN).is_err(), "install {foreign}");
             assert!(remove(a, Some(foreign)).is_err(), "remove {foreign}");
         }
+    }
+
+    #[test]
+    fn codex_timeout_stays_within_its_cap_for_interrupt_and_session_end() {
+        let codex = ADAPTERS.iter().find(|a| a.slug() == "codex").unwrap();
+        assert!(matches!(
+            codex.format,
+            Format::Json {
+                timeout: Some(1..=3),
+                ..
+            }
+        ));
     }
 
     #[test]
