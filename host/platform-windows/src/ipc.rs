@@ -25,23 +25,20 @@ use windows_sys::Win32::Foundation::{
     INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::SE_KERNEL_OBJECT;
-use windows_sys::Win32::Security::{RevertToSelf, TOKEN_QUERY};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
     OPEN_EXISTING, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
 };
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
-    GetNamedPipeServerProcessId, ImpersonateNamedPipeClient, WaitNamedPipeW, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    GetNamedPipeServerProcessId, WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
-use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentThread, OpenThreadToken, WaitForSingleObject, INFINITE,
-};
+use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 use crate::files::{directory_security, private_dir, Descriptor, Security};
-use crate::user::{owned, process_user, raw, token_user, UserId};
+use crate::user::{owned, process_user, raw, UserId};
 
 /// Byte stream, and nobody from another computer.
 const PIPE_MODE: u32 = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
@@ -182,12 +179,20 @@ impl Operation {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Connect {
+    /// Not listening: the last try to failed.
+    Idle,
+    /// In the system's hands, and `Waiting::connect` must outlive it.
+    Pending,
+    Done,
+}
+
 /// The instance that waits for the next client.
 struct Waiting {
     pipe: OwnedHandle,
     connect: Operation,
-    /// A connect is in the system's hands and `connect` must outlive it.
-    pending: bool,
+    state: Connect,
 }
 
 impl Waiting {
@@ -218,7 +223,7 @@ impl Waiting {
         let mut waiting = Waiting {
             pipe: owned(pipe)?,
             connect: Operation::new()?,
-            pending: false,
+            state: Connect::Idle,
         };
         waiting.listen()?;
         Ok(waiting)
@@ -228,18 +233,18 @@ impl Waiting {
     fn listen(&mut self) -> io::Result<()> {
         let overlapped = self.connect.prepare();
         // SAFETY: a pipe opened for overlapped I/O, and a structure that stays
-        // until the operation is over (`pending`).
+        // until the operation is over (`Connect::Pending`).
         if unsafe { ConnectNamedPipe(raw(&self.pipe), overlapped) } != 0 {
-            self.pending = false;
+            self.state = Connect::Done;
             return Ok(());
         }
         let error = io::Error::last_os_error();
         if is_code(&error, ERROR_IO_PENDING) {
-            self.pending = true;
+            self.state = Connect::Pending;
         } else if is_code(&error, ERROR_PIPE_CONNECTED) || is_code(&error, ERROR_NO_DATA) {
             // A client got there first; with NO_DATA it has left already, which
             // the reader will find out.
-            self.pending = false;
+            self.state = Connect::Done;
         } else {
             return Err(error);
         }
@@ -248,22 +253,27 @@ impl Waiting {
 
     /// Whether a client has connected, without waiting for one.
     fn connected(&mut self) -> io::Result<bool> {
-        if !self.pending {
+        if self.state == Connect::Idle {
+            self.listen()?;
+        }
+        if self.state == Connect::Done {
             return Ok(true);
         }
         if !self.connect.done_within(0)? {
             return Ok(false);
         }
-        self.pending = false;
         match self.connect.result(&self.pipe) {
-            Ok(_) => Ok(true),
-            Err(error) if is_code(&error, ERROR_NO_DATA) => Ok(true),
-            Err(error) => {
-                // Keep the instance (and so the name) and listen again.
+            Err(error) if !is_code(&error, ERROR_NO_DATA) => {
+                // Keep the instance (and so the name); the next look listens
+                // again.
+                self.state = Connect::Idle;
                 // SAFETY: our own server handle.
                 unsafe { DisconnectNamedPipe(raw(&self.pipe)) };
-                self.listen()?;
                 Err(error)
+            }
+            _ => {
+                self.state = Connect::Done;
+                Ok(true)
             }
         }
     }
@@ -271,7 +281,7 @@ impl Waiting {
 
 impl Drop for Waiting {
     fn drop(&mut self) {
-        if self.pending {
+        if self.state == Connect::Pending {
             let _ = self.connect.cancel(&self.pipe);
         }
     }
@@ -334,7 +344,7 @@ impl Listener {
         let next = Waiting::new(&wide(&self.path), &self.security, false)?;
         let mut connected = std::mem::replace(&mut *waiting, next);
         let connect = std::mem::replace(&mut connected.connect, Operation::new()?);
-        // `connected` is not pending, so dropping it cancels nothing.
+        // `connected` is not `Pending`, so dropping it cancels nothing.
         Stream::new(connected.pipe.try_clone()?, connect, true)
     }
 }
@@ -396,29 +406,6 @@ fn open_client(path: &Path) -> io::Result<OwnedHandle> {
         // SAFETY: as above.
         unsafe { WaitNamedPipeW(name.as_ptr(), left) };
     }
-}
-
-/// The user of the client on a server end, from the client's own token. It can
-/// only be told once something has been read.
-fn impersonated(pipe: &OwnedHandle) -> Option<String> {
-    // SAFETY: our own server handle.
-    if unsafe { ImpersonateNamedPipeClient(raw(pipe)) } == 0 {
-        return None;
-    }
-    let mut token = std::ptr::null_mut();
-    // SAFETY: the pseudo handle of this thread and a valid out pointer; opened
-    // as the process, since the client's identity may open nothing.
-    let opened = unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) };
-    let user = (opened != 0)
-        .then(|| owned(token).ok())
-        .flatten()
-        .and_then(|token| token_user(&token));
-    // SAFETY: no arguments.
-    if unsafe { RevertToSelf() } == 0 {
-        // This thread would go on as somebody else; nothing is safe then.
-        std::process::abort();
-    }
-    user
 }
 
 fn denied(message: String) -> io::Error {
@@ -486,7 +473,10 @@ impl Stream {
         }
     }
 
-    /// The user the process at the other end runs as, if that can be told.
+    /// The user the process at the other end runs as, if that can be told. The
+    /// pid can be another process's by now, so this only adds to what the
+    /// pipe's DACL and label already refuse. (A client's own token can only be
+    /// asked for after a read, and nothing may be read before this check.)
     pub fn peer(&self) -> Option<UserId> {
         let mut pid = 0;
         // SAFETY: our own handle and a valid out pointer.
@@ -496,13 +486,10 @@ impl Stream {
                 false => GetNamedPipeServerProcessId(raw(&self.pipe), &mut pid),
             }
         };
-        let by_process = (known != 0).then(|| process_user(pid)).flatten();
-        let by_token = self.server.then(|| impersonated(&self.pipe)).flatten();
-        match (by_process, by_token) {
-            // A pid can be another process's by now: they must agree.
-            (Some(a), Some(b)) => (a == b).then(|| UserId::from_sid(a)),
-            (a, b) => a.or(b).map(UserId::from_sid),
-        }
+        (known != 0)
+            .then(|| process_user(pid))
+            .flatten()
+            .map(UserId::from_sid)
     }
 
     /// How long one read and one write may wait; after that they fail with
@@ -697,8 +684,24 @@ mod tests {
         assert_eq!((client.peer(), server.peer()), (me.clone(), me.clone()));
         client.write_all(b"x").unwrap();
         server.read_exact(&mut [0]).unwrap();
-        assert_eq!(impersonated(&server.pipe), me.map(|m| m.sid().into()));
-        assert_eq!(server.peer(), Some(UserId::current()));
+        assert_eq!(server.peer(), me);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_instance_that_could_not_listen_listens_again_before_it_is_handed_out() {
+        let dir = temp("again-listen");
+        let listener = Listener::bind(&dir, "t.sock").unwrap();
+        {
+            let mut waiting = listener.waiting.lock().unwrap();
+            let _ = waiting.connect.cancel(&waiting.pipe);
+            assert!(waiting.connected().is_err());
+            assert!(waiting.state == Connect::Idle);
+        }
+        let error = listener.accept().err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        let (client, server) = pair(&dir, &listener);
+        assert_eq!(server.peer(), client.peer());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

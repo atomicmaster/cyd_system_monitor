@@ -5,7 +5,7 @@
 //! that ends the daemon with its supervisor, and the lock and stop request
 //! that the supervisor and `cyd-host service` share in the run directory.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
@@ -294,9 +294,7 @@ impl SupervisorLock {
     /// `None` when another supervisor holds it.
     pub fn acquire(run_dir: &Path) -> io::Result<Option<SupervisorLock>> {
         files::private_dir(run_dir)?;
-        let mut options = OpenOptions::new();
-        options.read(true).write(true).create(true).truncate(false);
-        let mut file = files::open_private(&mut options, &run_dir.join(SUPERVISOR_LOCK))?;
+        let mut file = files::open_private(&run_dir.join(SUPERVISOR_LOCK), files::Open::ReadWrite)?;
         // A look at whether it is held takes a shared lock for a moment.
         for _ in 0..10 {
             if lock::try_exclusive(&file)? {
@@ -339,9 +337,7 @@ pub fn supervisor_running(run_dir: &Path) -> Option<Option<u32>> {
 /// also while no daemon runs to be asked.
 pub fn request_supervisor_stop(run_dir: &Path) -> io::Result<()> {
     files::private_dir(run_dir)?;
-    let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(false);
-    files::open_private(&mut options, &run_dir.join(STOP_REQUEST)).map(drop)
+    files::open_private(&run_dir.join(STOP_REQUEST), files::Open::ReadWrite).map(drop)
 }
 
 pub fn supervisor_stop_requested(run_dir: &Path) -> bool {

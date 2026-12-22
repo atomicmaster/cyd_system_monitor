@@ -122,10 +122,7 @@ fn create_temp(dir: &Path, agent: Agent, pid: i32) -> std::io::Result<(PathBuf, 
             hook_file_name(agent, pid),
             std::process::id()
         ));
-        match files::open_private(
-            std::fs::OpenOptions::new().write(true).create_new(true),
-            &temp,
-        ) {
+        match files::open_private(&temp, files::Open::New) {
             Ok(file) => return Ok((temp, file)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
             Err(e) => return Err(e),

@@ -7,7 +7,7 @@
 //! Only state changes are logged, never per-second metrics, radio payloads,
 //! prompts or personal data.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -29,10 +29,7 @@ pub struct RotatingLog {
 }
 
 fn open_file(dir: &Path) -> io::Result<File> {
-    files::open_private(
-        OpenOptions::new().create(true).append(true),
-        &dir.join(FILE),
-    )
+    files::open_private(&dir.join(FILE), files::Open::Append)
 }
 
 impl RotatingLog {

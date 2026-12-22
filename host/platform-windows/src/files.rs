@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_SHARING_VIOLATION, ERROR_SUCCESS,
-    GENERIC_READ, INVALID_HANDLE_VALUE,
+    GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SetSecurityInfo,
@@ -26,10 +26,11 @@ use windows_sys::Win32::Security::{
     SYSTEM_MANDATORY_LABEL_ACE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    OPEN_EXISTING, WRITE_DAC,
+    CreateDirectoryW, CreateFileW, GetFileInformationByHandle, ReOpenFile,
+    BY_HANDLE_FILE_INFORMATION, CREATE_NEW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_GENERIC_WRITE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA,
+    OPEN_ALWAYS, OPEN_EXISTING, WRITE_DAC,
 };
 use windows_sys::Win32::System::SystemServices::{
     ACCESS_ALLOWED_ACE_TYPE, ACCESS_ALLOWED_CALLBACK_ACE_TYPE, ACCESS_DENIED_ACE_TYPE,
@@ -44,6 +45,8 @@ const OWNER_STAND_INS: [&str; 2] = ["S-1-3-0", "S-1-3-4"];
 /// How long `replace` keeps trying, and how long it waits between tries.
 const REPLACE_FOR: Duration = Duration::from_secs(3);
 const REPLACE_STEP: Duration = Duration::from_millis(20);
+/// Others may use a file of ours while it is open, as std lets them.
+const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
 /// A security descriptor built from its text form (SDDL).
 pub(crate) struct Descriptor(Local);
@@ -102,11 +105,13 @@ fn directory_descriptor() -> io::Result<Descriptor> {
     ))
 }
 
-/// The same access for a single file.
+/// The same for a single file.
 fn file_descriptor() -> io::Result<Descriptor> {
     let user = UserId::current();
     let user = user.sid();
-    Descriptor::new(&format!("D:P(A;;FA;;;{user})(A;;FA;;;SY)(A;;FA;;;BA)"))
+    Descriptor::new(&format!(
+        "O:{user}D:P(A;;FA;;;{user})(A;;FA;;;SY)(A;;FA;;;BA)S:(ML;;NWNR;;;ME)"
+    ))
 }
 
 /// `path` as the system calls want it, in the long form when it needs it (std
@@ -119,19 +124,24 @@ fn wide(path: &Path) -> io::Result<Vec<u16>> {
             "a path with a NUL in it",
         ));
     }
-    let long = text.len() >= 240 && !text.starts_with(&[92, 92]);
-    let mut text = match long {
-        true => {
-            let full = std::path::absolute(path)?;
-            r"\\?\"
-                .encode_utf16()
-                .chain(full.as_os_str().encode_wide())
-                .collect()
-        }
-        false => text,
+    const SEPARATOR: u16 = b'\\' as u16;
+    // What counts is the length from the root, also for a short relative path.
+    let full: Vec<u16> = std::path::absolute(path)?
+        .as_os_str()
+        .encode_wide()
+        .collect();
+    let (prefix, rest) = match full.as_slice() {
+        short if short.len() < 240 => ("", short),
+        // Already in the long form, or a device.
+        [SEPARATOR, SEPARATOR, 0x3f | 0x2e, SEPARATOR, ..] => ("", full.as_slice()),
+        [SEPARATOR, SEPARATOR, share @ ..] => (r"\\?\UNC\", share),
+        drive => (r"\\?\", drive),
     };
-    text.push(0);
-    Ok(text)
+    Ok(prefix
+        .encode_utf16()
+        .chain(rest.iter().copied())
+        .chain([0])
+        .collect())
 }
 
 /// Opens the file or directory itself, never what a link points at.
@@ -142,7 +152,7 @@ fn open_object(path: &Path, access: u32) -> io::Result<OwnedHandle> {
         CreateFileW(
             path.as_ptr(),
             access,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            SHARE_ALL,
             std::ptr::null(),
             OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
@@ -209,11 +219,12 @@ impl Security {
         self.allowed.as_deref()
     }
 
-    /// Whether only `user`, the owner, SYSTEM and Administrators are let in.
+    /// Whether only `user`, SYSTEM and Administrators are let in. The owner can
+    /// always let itself in, so who that is needs `owned_by`.
     pub(crate) fn private_to(&self, user: &str) -> bool {
         self.allowed.as_ref().is_some_and(|allowed| {
             allowed.iter().all(|sid| {
-                [user, &self.owner, SYSTEM, ADMINISTRATORS].contains(&sid.as_str())
+                [user, SYSTEM, ADMINISTRATORS].contains(&sid.as_str())
                     || OWNER_STAND_INS.contains(&sid.as_str())
             })
         })
@@ -397,24 +408,74 @@ fn set_protected_dacl(object: &OwnedHandle, descriptor: &Descriptor) -> io::Resu
     }
 }
 
-/// Whether nobody but its owner (and the system itself) has access to `path`.
+/// Whether `path` is the current user's and nobody else (but the system itself)
+/// has access to it.
 pub fn is_private(path: &Path) -> io::Result<bool> {
     let object = open_object(path, GENERIC_READ)?;
     let security = Security::of(&object, SE_FILE_OBJECT)?;
-    Ok(security.private_to(UserId::current().sid()))
+    let user = UserId::current();
+    Ok(security.owned_by(&user) && security.private_to(user.sid()))
 }
 
-/// Opens `path`, private to the current user. A file in a directory of ours
-/// already is, by what it inherits. In any other directory (one the Operator
-/// chose, or one that lets others read) the file gets a protected DACL of its
-/// own, and the directory is left alone.
-pub fn open_private(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
-    let file = options.open(path)?;
-    if !is_private(path)? {
-        let object = open_object(path, GENERIC_READ | WRITE_DAC)?;
-        set_protected_dacl(&object, &file_descriptor()?)?;
+/// How [`open_private`] opens a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Open {
+    /// A new file to write; one that exists is `AlreadyExists`.
+    New,
+    /// Made if missing; every write goes to its end.
+    Append,
+    /// Made if missing; read and written, its content kept.
+    ReadWrite,
+}
+
+/// Opens `path`, private to the current user. A file this makes has its own
+/// protected DACL from the start, whatever its directory hands down. One that
+/// exists is tightened if others can reach it, and refused if it is another
+/// user's. The directory is left alone.
+pub fn open_private(path: &Path, how: Open) -> io::Result<File> {
+    let (access, disposition) = match how {
+        Open::New => (GENERIC_READ | GENERIC_WRITE, CREATE_NEW),
+        // Without FILE_WRITE_DATA every write is an append.
+        Open::Append => (FILE_GENERIC_WRITE & !FILE_WRITE_DATA, OPEN_ALWAYS),
+        Open::ReadWrite => (GENERIC_READ | GENERIC_WRITE, OPEN_ALWAYS),
+    };
+    let name = wide(path)?;
+    let descriptor = file_descriptor()?;
+    let attributes = descriptor.attributes();
+    // SAFETY: a NUL-terminated path and attributes that live across the call.
+    let handle = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            access,
+            SHARE_ALL,
+            &attributes,
+            disposition,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
     }
-    Ok(file)
+    let file = owned(handle)?;
+    // All about the open file itself: its name may lead elsewhere by now.
+    let security = Security::of(&file, SE_FILE_OBJECT)?;
+    let user = UserId::current();
+    if !security.owned_by(&user) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} belongs to another user", path.display()),
+        ));
+    }
+    if !security.private_to(user.sid()) {
+        // SAFETY: an open file and no pointers.
+        let again = unsafe { ReOpenFile(raw(&file), WRITE_DAC, SHARE_ALL, 0) };
+        if again == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        set_protected_dacl(&owned(again)?, &descriptor)?;
+    }
+    Ok(file.into())
 }
 
 /// Renames `from` over `to` in one step. Virus scanners and readers hold files
@@ -463,6 +524,7 @@ impl Access {
 mod tests {
     use super::*;
     use crate::user::at_low_integrity;
+    use std::io::{Read, Write};
     use std::os::windows::fs::OpenOptionsExt;
     use std::path::PathBuf;
     use windows_sys::Win32::Security::Authorization::{
@@ -553,7 +615,7 @@ mod tests {
             assert_eq!(sddl.matches("OICI").count(), 3, "inherited: {sddl}");
         }
         let file = dir.join("file");
-        open_private(OpenOptions::new().write(true).create_new(true), &file).unwrap();
+        open_private(&file, Open::New).unwrap();
         assert_eq!(entries(&dacl(&file)).len(), 3);
         assert!(is_private(&file).unwrap());
         assert!(directory_security(&dir).unwrap().unwrap().owned_by(&me));
@@ -566,13 +628,18 @@ mod tests {
         let dir = base.join("run");
         create_private_dirs(&dir).unwrap();
         let file = dir.join("file");
-        let mut open = OpenOptions::new();
-        drop(open_private(open.write(true).create_new(true), &file).unwrap());
+        drop(open_private(&file, Open::New).unwrap());
+        // In a directory that is not ours, too.
+        let alone = base.join("alone");
+        drop(open_private(&alone, Open::New).unwrap());
         fs::write(base.join("plain"), "x").unwrap();
-        let (plain, private) =
-            at_low_integrity(|| (File::open(base.join("plain")), File::open(&file)));
-        plain.expect("an ordinary file can be read");
-        assert_eq!(private.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        at_low_integrity(|| {
+            File::open(base.join("plain")).expect("an ordinary file can be read");
+            for private in [&file, &alone] {
+                let error = File::open(private).unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            }
+        });
         File::open(&file).unwrap();
         fs::remove_dir_all(&base).unwrap();
     }
@@ -600,9 +667,7 @@ mod tests {
         set_dacl(&base, "*S-1-1-0:(OI)(CI)F");
         let before = dacl(&base);
         let file = base.join("file");
-        let mut open = OpenOptions::new();
-        open.create(true).append(true);
-        open_private(&mut open, &file).unwrap();
+        open_private(&file, Open::Append).unwrap();
         assert!(is_private(&file).unwrap());
         assert_eq!(entries(&dacl(&file)).len(), 3);
         assert_eq!(dacl(&base), before);
@@ -610,8 +675,61 @@ mod tests {
         let moved = base.join("moved");
         replace(&file, &moved).unwrap();
         assert!(is_private(&moved).unwrap());
-        open_private(&mut open, &moved).unwrap();
+        open_private(&moved, Open::Append).unwrap();
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_exists_is_opened_as_asked_and_tightened() {
+        let base = temp("existing");
+        set_dacl(&base, "*S-1-1-0:(OI)(CI)F");
+        let path = base.join("file");
+        fs::write(&path, "one").unwrap();
+        assert!(!is_private(&path).unwrap());
+        let mut log = open_private(&path, Open::Append).unwrap();
+        assert!(is_private(&path).unwrap());
+        log.write_all(b" two").unwrap();
+        drop(log);
+        let mut file = open_private(&path, Open::ReadWrite).unwrap();
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "one two");
+        let error = open_private(&path, Open::New).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn an_owner_let_in_by_the_dacl_is_not_taken_for_the_user() {
+        let stranger = UserId::stranger().sid().to_owned();
+        let me = UserId::current();
+        let security = Security {
+            owner: stranger.clone(),
+            allowed: Some(vec![stranger, me.sid().to_owned()]),
+            integrity: None,
+        };
+        assert!(!security.owned_by(&me));
+        assert!(!security.private_to(me.sid()));
+    }
+
+    #[test]
+    fn long_paths_get_the_long_form_whatever_their_kind() {
+        let text = |path: &str| {
+            let mut units = wide(Path::new(path)).unwrap();
+            assert_eq!(units.pop(), Some(0));
+            String::from_utf16(&units).unwrap()
+        };
+        let long = "x".repeat(240);
+        assert_eq!(text(r"C:\short"), r"C:\short");
+        assert_eq!(text(&format!("C:/{long}")), format!(r"\\?\C:\{long}"));
+        assert_eq!(
+            text(&format!("//server/share/{long}")),
+            format!(r"\\?\UNC\server\share\{long}")
+        );
+        let done = format!(r"\\?\C:\{long}");
+        assert_eq!(text(&done), done);
+        assert!(text(&long).starts_with(r"\\?\"), "relative");
+        assert!(wide(Path::new("a\0b")).is_err());
     }
 
     #[test]

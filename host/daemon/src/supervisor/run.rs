@@ -5,7 +5,7 @@
 //! ends the supervisor, as does a stop request from `cyd-host service stop`.
 
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
@@ -65,7 +65,7 @@ impl Log {
         if fs::metadata(&path).is_ok_and(|m| m.len() >= self.max_bytes) {
             files::replace(&path, &self.dir.join(format!("{LOG_FILE}.1")))?;
         }
-        let mut file = files::open_private(OpenOptions::new().create(true).append(true), &path)?;
+        let mut file = files::open_private(&path, files::Open::Append)?;
         writeln!(file, "{} {text}", utc_ms())
     }
 }

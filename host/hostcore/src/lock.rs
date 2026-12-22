@@ -5,7 +5,7 @@
 //! so a crash never leaves a stale lock. Whoever wants to open the port (the
 //! daemon, or a foreground CLI run) holds it first.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 use std::path::Path;
 
@@ -60,9 +60,7 @@ pub struct InstanceLock {
 impl InstanceLock {
     pub fn acquire(run_dir: &Path) -> Result<InstanceLock, LockError> {
         files::private_dir(run_dir)?;
-        let mut options = OpenOptions::new();
-        options.read(true).write(true).create(true).truncate(false);
-        let mut file = files::open_private(&mut options, &run_dir.join(LOCK_NAME))?;
+        let mut file = files::open_private(&run_dir.join(LOCK_NAME), files::Open::ReadWrite)?;
         let mut looks = 0;
         while !lock::try_exclusive(&file)? {
             looks += 1;

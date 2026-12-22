@@ -41,8 +41,25 @@ pub fn is_private(path: &Path) -> io::Result<bool> {
     Ok(fs::symlink_metadata(path)?.mode() & 0o077 == 0)
 }
 
+/// How [`open_private`] opens a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Open {
+    /// A new file to write; one that exists is `AlreadyExists`.
+    New,
+    /// Made if missing; every write goes to its end.
+    Append,
+    /// Made if missing; read and written, its content kept.
+    ReadWrite,
+}
+
 /// Opens `path`; a file this creates is private to the current user (0600).
-pub fn open_private(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
+pub fn open_private(path: &Path, how: Open) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    match how {
+        Open::New => options.write(true).create_new(true),
+        Open::Append => options.append(true).create(true),
+        Open::ReadWrite => options.read(true).write(true).create(true).truncate(false),
+    };
     options.mode(0o600).open(path)
 }
 

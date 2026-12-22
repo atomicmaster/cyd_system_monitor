@@ -135,10 +135,7 @@ fn write_temporary(dir: &Path, identity: &Identity) -> io::Result<PathBuf> {
         .map_or(0, |d| d.as_nanos());
     let temporary = dir.join(format!(".{FILE}.{}.{nanos}.tmp", std::process::id()));
     let result = (|| {
-        let mut file = files::open_private(
-            fs::OpenOptions::new().write(true).create_new(true),
-            &temporary,
-        )?;
+        let mut file = files::open_private(&temporary, files::Open::New)?;
         file.write_all(contents(identity).as_bytes())?;
         file.sync_all()
     })();

@@ -56,6 +56,9 @@ not change ([ADR 0029](adr/0029-support-windows-behind-one-platform-crate.md),
   the pipe carries a medium integrity label against reading and writing from
   below, and a client refuses a pipe without one. A pipe is gone when its last
   handle closes, so nothing stale is left.
+- **Limit:** pipe names are shared by every user of the computer, so another
+  user could take ours first. Nothing is sent to such a pipe, but the daemon
+  then runs without its control channel, and says so in its log.
 - **Lock:** `daemon.lock` in the run directory holds the owner's pid, with a
   byte-range lock far beyond the text in place of `flock`.
 
