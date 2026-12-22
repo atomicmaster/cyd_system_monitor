@@ -5,8 +5,8 @@
 //!
 //! The process list comes from the platform crate, which looks only at
 //! processes of the current user and keeps only their resolved executable
-//! path: no command-line arguments, environment, working directory, open files
-//! or process names are read or stored. Classification is the pure
+//! path: no command-line arguments, environment, working directory or open
+//! files are read, and no process name is stored. Classification is the pure
 //! `metrics::agents` allowlist. Busy and idle come only from the agents' own
 //! hooks, never from CPU use: `cyd-host agent-event <agent> busy|idle`
 //! ([`record_hook_event`]) writes `busy`/`idle` to `<events dir>/<agent>-<pid>`
@@ -28,8 +28,8 @@
 use crate::files;
 use crate::os::agents as os;
 use metrics::agents::{
-    classify, classify_activity, hook_file_name, parse_hook_file, Agent, AgentState, HookActivity,
-    HookRecord, ProcessRecord, AGENT_COUNT,
+    classify, classify_activity, hook_file_name, parse_hook_file, Agent, AgentState, Allowlist,
+    HookActivity, HookRecord, ProcessRecord, AGENT_COUNT,
 };
 use metrics::cache::{RefreshPolicy, SampleCache};
 use metrics::{Collector, MetricAvailability, MetricSample};
@@ -210,7 +210,7 @@ pub struct AgentsReading {
 pub struct AgentsCollector {
     source: ProcessSource,
     uid: u32,
-    home: String,
+    allowlist: Box<dyn Allowlist>,
     presence: SampleCache<[AgentState; AGENT_COUNT]>,
     hooks: HookSource,
 }
@@ -221,8 +221,11 @@ impl AgentsCollector {
         let uid = os::current_uid();
         let home = os::resolved_home().unwrap_or_default();
         let scan_home = home.clone();
-        let mut collector =
-            Self::with_source(Box::new(move || os::scan(uid, &scan_home)), uid, home);
+        let mut collector = Self::with_allowlist(
+            Box::new(move || os::scan(uid, &scan_home)),
+            uid,
+            Box::new(home),
+        );
         collector.hooks = Box::new(move || read_hook_events(&events_dir));
         collector
     }
@@ -234,12 +237,17 @@ impl AgentsCollector {
     }
 
     /// A collector over any source; `uid` and `home` (the current user's
-    /// resolved home directory) are handed to the classifier.
+    /// resolved home directory) are handed to the classifier, which applies
+    /// the macOS table.
     pub fn with_source(source: ProcessSource, uid: u32, home: String) -> Self {
+        Self::with_allowlist(source, uid, Box::new(home))
+    }
+
+    fn with_allowlist(source: ProcessSource, uid: u32, allowlist: Box<dyn Allowlist>) -> Self {
         Self {
             source,
             uid,
-            home,
+            allowlist,
             // Success or failure, the next scan is one refresh away: a failing
             // listing is not retried on every one-second tick.
             presence: SampleCache::new(RefreshPolicy {
@@ -255,9 +263,10 @@ impl Collector for AgentsCollector {
     type Reading = AgentsReading;
 
     fn collect(&mut self, now_ms: u64) -> MetricSample<AgentsReading> {
-        let (source, uid, home, hooks) = (&mut self.source, self.uid, &self.home, &mut self.hooks);
+        let (source, uid, hooks) = (&mut self.source, self.uid, &mut self.hooks);
+        let allowlist = self.allowlist.as_ref();
         self.presence.refresh_with(now_ms, || {
-            source().map(|records| classify_activity(&records, uid, home, &hooks()))
+            source().map(|records| classify_activity(&records, uid, allowlist, &hooks()))
         });
         let failing_since = self.presence.failing_since_ms();
         match self.presence.get(now_ms) {
