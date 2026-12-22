@@ -27,6 +27,14 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(lvgl)
 
+if(MSVC)
+  # LVGL lists its ARM assembly (Helium, NEON) on every platform. It is empty on
+  # a desktop, and cl cannot assemble it at all.
+  get_target_property(lvgl_sources lvgl SOURCES)
+  list(FILTER lvgl_sources EXCLUDE REGEX "\\.S$")
+  set_target_properties(lvgl PROPERTIES SOURCES "${lvgl_sources}")
+endif()
+
 # lv_conf_internal.h looks for "lv_conf.h" unless LV_CONF_PATH names one
 # explicitly; point every lvgl translation unit (and anything linking it)
 # at firmware/ui's shared minimal config via a PUBLIC definition.
