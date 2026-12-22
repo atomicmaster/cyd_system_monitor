@@ -239,6 +239,7 @@ impl HostClient {
                 pairing_identity: self.host,
                 intended_peer_identity: intended,
                 matching_code: self.code,
+                name: String::new(),
             }),
         )
         .ok()

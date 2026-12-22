@@ -27,18 +27,16 @@ struct Clock : MonotonicClock {
 
 struct Store : PairingStore {
   Identity device{};
-  std::optional<Identity> host;
-  bool can_clear = true;
+  PairedHosts hosts;
+  bool can_save = true;
+  int saves = 0;
   Store() { device.fill(0xD0); }
   Identity DeviceIdentity() override { return device; }
-  std::optional<Identity> PairedHost() override { return host; }
-  bool SavePairedHost(const Identity& h) override {
-    host = h;
-    return true;
-  }
-  bool ClearPairedHost() override {
-    if (!can_clear) return false;
-    host.reset();
+  PairedHosts LoadPairedHosts() override { return hosts; }
+  bool SavePairedHosts(const PairedHosts& next) override {
+    if (!can_save) return false;
+    ++saves;
+    hosts = next;
     return true;
   }
 };
@@ -64,13 +62,15 @@ std::vector<uint8_t> Hello(uint8_t major = 1, uint8_t minor = 0, std::optional<u
 }
 
 std::vector<uint8_t> Pair(const Identity& session, const Identity& host, const Identity& intended,
-                          uint32_t code) {
+                          uint32_t code, const std::string& name = {}) {
   proto::Envelope e;
   e.type = proto::MessageType::kPair;
   e.session = session;
   e.sequence = 2;
-  e.pair = proto::PairBody{
-      .sender_identity = host, .intended_peer_identity = intended, .matching_code = code};
+  e.pair = proto::PairBody{.sender_identity = host,
+                           .intended_peer_identity = intended,
+                           .matching_code = code,
+                           .name = name};
   return Frame(e);
 }
 
@@ -129,10 +129,25 @@ uint8_t ErrorCode(const proto::Decoded& d) {
 }
 
 // Brings a fresh link to an open session for host H with session S.
-void Pairing(HostLink& link, const Identity& s, const Identity& h) {
+void Pairing(HostLink& link, const Identity& s, const Identity& h, const std::string& name = {}) {
   link.Push(Hello());
   link.TakeOutgoing();
-  link.Push(Pair(s, h, Id(0), 123456));
+  link.Push(Pair(s, h, Id(0), 123456, name));
+}
+
+// The touch decision on whatever request is shown.
+void Answer(HostLink& link, bool accepted, std::optional<Identity> remove = {}) {
+  CHECK(link.pending() != nullptr);
+  if (link.pending() != nullptr) link.AnswerPairing(link.pending()->id, accepted, remove);
+}
+
+// The listed computers' labels, comma separated, the connected one with a star.
+std::string Computers(const HostLink& link) {
+  std::string text;
+  for (const auto& row : MakeLinkView(link).computers) {
+    text += (text.empty() ? "" : ",") + row.label + (row.connected ? "*" : "");
+  }
+  return text;
 }
 
 // The About rows as "Key=value" pairs, space separated.
@@ -160,7 +175,7 @@ int main() {
     CHECK(!link.state().has_seen_host);
   }
 
-  {  // Hello negotiates version, adopts Host UTC, and replies.
+  {  // Hello negotiates version and replies; its time counts once paired.
     Clock clock;
     Store store;
     HostLink link(clock, store, 1);
@@ -171,7 +186,14 @@ int main() {
     CHECK(link.phase() == LinkPhase::kNegotiated);
     CHECK(link.diagnostics().host_minor == 3);
     CHECK(link.diagnostics().negotiated_minor == 0);
-    CHECK(link.state().utc_anchor_ms == 1'700'000'000'000ULL);
+    CHECK(!link.state().time_available);  // not before the computer has a session
+    clock.now += 40'000;                  // the Operator takes a while
+    link.Push(Pair(S1, H, Id(0), 123456));
+    Answer(link, false);
+    CHECK(!link.state().time_available);
+    link.Push(Pair(S1, H, Id(0), 123456));
+    Answer(link, true);
+    CHECK(link.state().utc_anchor_ms == 1'700'000'040'000ULL);
   }
 
   {  // First pairing needs touch confirmation; then live data flows.
@@ -180,19 +202,19 @@ int main() {
     HostLink link(clock, store, 1);
     Pairing(link, S1, H);
     CHECK(link.phase() == LinkPhase::kAwaitingConfirmation);
-    CHECK(link.pending_code() == 123456u);
-    CHECK(!store.host);
+    CHECK(link.pending() && link.pending()->code == 123456u);
+    CHECK(store.hosts.empty());
     CHECK(link.TakeOutgoing().empty());
     link.Push(Snapshot(S1, 1, 500));  // not yet
     CHECK(!link.state().has_seen_host);
-    link.ConfirmPairing(true);
+    Answer(link, true);
     auto pair = Out(link);
     CHECK(pair.envelope.type == proto::MessageType::kPair);
     CHECK(pair.envelope.session == S1);
     CHECK(pair.envelope.pair && pair.envelope.pair->sender_identity == store.device);
     CHECK(pair.envelope.pair->intended_peer_identity == H);
     CHECK(pair.envelope.pair->matching_code == 123456u);
-    CHECK(store.host == H);
+    CHECK(store.hosts == PairedHosts{{H}});
     CHECK(link.phase() == LinkPhase::kSessionOpen);
     link.Push(Snapshot(S1, 1, 500));
     CHECK(link.state().has_seen_host && link.state().cpu.value_per_mille == 500);
@@ -205,20 +227,20 @@ int main() {
     Store store;
     HostLink link(clock, store, 1);
     Pairing(link, S1, H);
-    link.ConfirmPairing(false);
+    Answer(link, false);
     CHECK(ErrorCode(Out(link)) == 3);
-    CHECK(!store.host && link.diagnostics().fault == LinkFault::kDeclined);
+    CHECK(store.hosts.empty() && link.diagnostics().fault == LinkFault::kDeclined);
     Pairing(link, S1, H);
     clock.now += kPairingConfirmTimeoutMs;
     link.Tick();
     CHECK(ErrorCode(Out(link)) == 3);
-    CHECK(!store.host && link.phase() == LinkPhase::kNegotiated);
+    CHECK(store.hosts.empty() && link.phase() == LinkPhase::kNegotiated);
   }
 
   {  // A paired Host reconnects without touch and gets a fresh session.
     Clock clock;
     Store store;
-    store.host = H;
+    store.hosts = {{H}};
     HostLink link(clock, store, 1);
     Pairing(link, S1, H);
     CHECK(link.phase() == LinkPhase::kSessionOpen);
@@ -234,56 +256,153 @@ int main() {
     CHECK(link.state().cpu.value_per_mille == 700);
   }
 
-  {  // One-to-one: a different Host that expects to be known is refused.
+  {  // A computer it does not know that expects to be known is refused.
     Clock clock;
     Store store;
-    store.host = H;
+    store.hosts = {{H}};
     HostLink link(clock, store, 1);
     link.Push(Hello());
     link.TakeOutgoing();
     link.Push(Pair(S1, H2, store.device, 123456));
     CHECK(ErrorCode(Out(link)) == 2);
-    CHECK(!link.pending_code() && store.host == H);
+    CHECK(!link.pending() && store.hosts == PairedHosts{{H}});
     CHECK(link.diagnostics().fault == LinkFault::kNotPairedWithHost);
     link.Push(Snapshot(S1, 1, 100));
     CHECK(!link.state().has_seen_host);
   }
 
-  {  // A different Host asking to pair replaces the paired one only by touch.
+  {  // Up to five computers are remembered; each comes back without a touch.
     Clock clock;
     Store store;
-    store.host = H;
+    HostLink link(clock, store, 1);
+    const char* names[] = {"mac", "nabla", "", "nabla", "build box"};
+    for (uint8_t i = 0; i < 5; ++i) {
+      Pairing(link, Id(0x30 + i), Id(0xB0 + i), names[i]);
+      CHECK(link.pending() && !MakeLinkView(link).prompt->full);
+      Answer(link, true);
+      CHECK(link.phase() == LinkPhase::kSessionOpen);
+    }
+    CHECK(Computers(link) == "build box*,nabla (b3b3),Computer b2b2b2b2,nabla (b1b1),mac");
+    CHECK(link.full() && store.saves == 5);
+    link.Push(RamSnapshot(Id(0x34), 1));
+    link.TakeOutgoing();
+    // One it knows: no touch, and it moves to the front. No name keeps the old one.
+    link.Push(Hello());
+    link.Push(Pair(S1, Id(0xB0), store.device, 123456));
+    CHECK(link.phase() == LinkPhase::kSessionOpen && !link.state().ram.has_data);
+    CHECK(Computers(link) == "mac*,build box,nabla (b3b3),Computer b2b2b2b2,nabla (b1b1)");
+    CHECK(store.saves == 6);
+    Pairing(link, S2, Id(0xB0), "mac");  // nothing new: nothing written
+    CHECK(store.saves == 6 && link.phase() == LinkPhase::kSessionOpen);
+    Pairing(link, S1, Id(0xB0), "studio");  // renamed
+    CHECK(store.saves == 7 && store.hosts.front().name == "studio");
+    // The list survives a restart.
+    HostLink again(clock, store, 2);
+    CHECK(Computers(again) == "studio,build box,nabla (b3b3),Computer b2b2b2b2,nabla (b1b1)");
+    // A failed write of the order or name does not keep a known computer out.
+    store.can_save = false;
+    Pairing(link, S2, Id(0xB1), "nabla");
+    CHECK(link.phase() == LinkPhase::kSessionOpen && store.saves == 7);
+  }
+
+  {  // A sixth needs a computer to remove, and until the touch nothing changes.
+    Clock clock;
+    Store store;
+    for (uint8_t i = 0; i < 5; ++i) store.hosts.push_back({Id(0xB0 + i), "pc"});
+    const auto before = store.hosts;
+    HostLink link(clock, store, 1);
+    Pairing(link, S1, Id(0xB0));
+    link.Push(RamSnapshot(S1, 1));
+    link.TakeOutgoing();
+    Pairing(link, S2, H2, "pc");
+    CHECK(MakeLinkView(link).prompt->full && MakeLinkView(link).prompt->label == "pc (a2a2)");
+    link.Push(Snapshot(S2, 1, 900));
+    link.Push(Snapshot(S1, 2, 900));
+    CHECK(link.state().cpu.value_per_mille == 100);  // no data before the touch
+    Answer(link, true);                              // no computer chosen
+    Answer(link, true, Id(0xEE));                    // not one of them
+    CHECK(link.pending() && link.TakeOutgoing().empty() && store.hosts == before);
+    Answer(link, false);
+    CHECK(ErrorCode(Out(link)) == 3 && store.hosts == before);
+    Pairing(link, S2, H2, "pc");
+    clock.now += kPairingConfirmTimeoutMs;
+    link.Tick();
+    CHECK(ErrorCode(Out(link)) == 3 && store.hosts == before);
+    Pairing(link, S2, H2, "pc");
+    store.can_save = false;
+    Answer(link, true, Id(0xB3));
+    CHECK(ErrorCode(Out(link)) == 3 && store.hosts == before && link.hosts() == before);
+    CHECK(link.diagnostics().fault == LinkFault::kNotSaved);
+    store.can_save = true;
+    Pairing(link, S2, H2, "new");
+    Answer(link, true, Id(0xB3));
+    CHECK(Out(link).envelope.type == proto::MessageType::kPair);
+    CHECK(Computers(link) == "new*,pc (b0b0),pc (b1b1),pc (b2b2),pc (b4b4)");
+    CHECK(!link.state().ram.has_data);
+    link.Push(Hello());
+    link.TakeOutgoing();
+    link.Push(Pair(S1, Id(0xB3), store.device, 123456));  // the removed one is a stranger
+    CHECK(ErrorCode(Out(link)) == 2);
+  }
+
+  {  // An answer reaches only the request it was given for.
+    Clock clock;
+    Store store;
+    HostLink link(clock, store, 1);
+    Pairing(link, S1, H);
+    const uint32_t shown = link.pending()->id;
+    link.Push(Pair(S2, H2, Id(0), 654321));  // another one takes its place
+    link.AnswerPairing(shown, true);
+    CHECK(link.pending() && link.pending()->code == 654321u && store.hosts.empty());
+    link.AnswerPairing(shown, false);
+    CHECK(link.pending() && link.TakeOutgoing().empty());
+    Answer(link, true);
+    CHECK(store.hosts == PairedHosts{{H2}});
+  }
+
+  {  // Removing a computer by touch tells it, ends its session and clears its readings.
+    Clock clock;
+    Store store;
+    store.hosts = {{H, "mac"}, {H2, "pc"}};
     HostLink link(clock, store, 1);
     Pairing(link, S1, H);
     link.Push(RamSnapshot(S1, 1));
     link.TakeOutgoing();
-    Pairing(link, S2, H2);
-    CHECK(link.pending_code() == 123456u && link.pending_replaces_host());
-    CHECK(MakeLinkView(link, link.paired()).replaces_host);
-    CHECK(link.TakeOutgoing().empty() && store.host == H);
-    link.Push(Snapshot(S2, 1, 900));  // no data before the touch
-    CHECK(link.state().cpu.value_per_mille == 100);
-    link.ConfirmPairing(false);
-    CHECK(ErrorCode(Out(link)) == 3 && store.host == H);
-    Pairing(link, S2, H2);
-    clock.now += kPairingConfirmTimeoutMs;
-    link.Tick();
-    CHECK(ErrorCode(Out(link)) == 3 && store.host == H);
-    Pairing(link, S1, H);  // still paired: no touch
-    CHECK(link.phase() == LinkPhase::kSessionOpen && !link.pending_replaces_host());
-    Pairing(link, S2, H2);
-    link.TakeOutgoing();
-    link.ConfirmPairing(true);
-    CHECK(Out(link).envelope.type == proto::MessageType::kPair);
-    CHECK(store.host == H2 && link.phase() == LinkPhase::kSessionOpen);
-    CHECK(!link.state().ram.has_data);  // the old one's readings are gone
-    link.Push(Hello());
-    link.TakeOutgoing();
-    link.Push(Pair(S1, H, store.device, 123456));  // the old one expects to be known
-    CHECK(ErrorCode(Out(link)) == 2);
-    link.Unpair();
-    Pairing(link, S1, H);
-    CHECK(link.pending_code() && !link.pending_replaces_host());
+    CHECK(link.Forget(H2));  // not connected: nothing else changes
+    CHECK(link.TakeOutgoing().empty() && link.state().ram.has_data && Computers(link) == "mac*");
+    store.can_save = false;
+    CHECK(!link.Forget(H) && link.phase() == LinkPhase::kSessionOpen);
+    CHECK(link.state().ram.has_data && Computers(link) == "mac*");
+    store.can_save = true;
+    CHECK(link.Forget(H));
+    const auto told = Out(link);
+    CHECK(ErrorCode(told) == 2 && told.envelope.session == S1);
+    CHECK(link.phase() == LinkPhase::kNegotiated && store.hosts.empty());
+    CHECK(!link.state().ram.has_data && !link.state().has_seen_host);
+    link.Push(Snapshot(S1, 2, 900));
+    CHECK(!link.state().has_seen_host);
+  }
+
+  {  // The stored list: exact round trip, anything else is refused.
+    const PairedHosts hosts = {{H, "nabla"}, {H2, ""}, {S1, std::string(24, '~')}};
+    const auto bytes = EncodePairedHosts(hosts);
+    CHECK(DecodePairedHosts(bytes) == hosts);
+    CHECK(DecodePairedHosts(EncodePairedHosts({})) == PairedHosts{});
+    for (size_t n = 0; n < bytes.size(); ++n) {
+      CHECK(!DecodePairedHosts(std::span(bytes).first(n)));
+    }
+    const auto changed = [&](size_t at, uint8_t value) {
+      auto copy = bytes;
+      copy[at] = value;
+      return copy;
+    };
+    CHECK(!DecodePairedHosts(changed(0, 2)));     // another version
+    CHECK(!DecodePairedHosts(changed(1, 6)));     // too many
+    CHECK(!DecodePairedHosts(changed(1, 2)));     // bytes left over
+    CHECK(!DecodePairedHosts(changed(18, 255)));  // a name past the end
+    CHECK(!DecodePairedHosts(changed(19, '\n')));
+    CHECK(!DecodePairedHosts(EncodePairedHosts({{H, "a"}, {H, "b"}})));
+    CHECK(!DecodePairedHosts(EncodePairedHosts({{H, std::string(25, 'n')}})));
   }
 
   {  // Incompatible versions: visible cause, nothing applied.
@@ -327,7 +446,7 @@ int main() {
   {  // Commands are idempotent per session and identity.
     Clock clock;
     Store store;
-    store.host = H;
+    store.hosts = {{H}};
     HostLink link(clock, store, 1);
     int resets = 0;
     link.SetCalibrationResetHandler([&] {
@@ -345,7 +464,7 @@ int main() {
     CHECK(link.TakeOutgoing().empty() && resets == 1);
     link.Push(Command(S1, 6, 80, 1));  // unpair
     CHECK(Out(link).envelope.command->result == 0);
-    CHECK(!store.host && link.phase() == LinkPhase::kNegotiated);
+    CHECK(store.hosts.empty() && link.phase() == LinkPhase::kNegotiated);
     link.Push(Command(S1, 7, 80, 1));  // retry after the session closed
     CHECK(Out(link).envelope.command->result == 1);
     link.Push(Snapshot(S1, 8, 100));
@@ -355,7 +474,7 @@ int main() {
   {  // A repeated Pair for the open session is answered again and changes nothing.
     Clock clock;
     Store store;
-    store.host = H;
+    store.hosts = {{H}};
     HostLink link(clock, store, 1);
     Pairing(link, S1, H);
     CHECK(Out(link).envelope.type == proto::MessageType::kPair);
@@ -377,7 +496,7 @@ int main() {
     Pairing(link, S1, H);
     clock.now += kPairingConfirmTimeoutMs - 1;
     link.Push(Pair(S1, H, Id(0), 123456));
-    CHECK(link.pending_code() == 123456u && link.TakeOutgoing().empty());
+    CHECK(link.pending() && link.TakeOutgoing().empty());
     clock.now += 1;
     link.Tick();
     CHECK(ErrorCode(Out(link)) == 3);
@@ -386,7 +505,7 @@ int main() {
   {  // Commands share the session's sequence with snapshots.
     Clock clock;
     Store store;
-    store.host = H;
+    store.hosts = {{H}};
     HostLink link(clock, store, 1);
     int resets = 0;
     link.SetCalibrationResetHandler([&] {
@@ -406,23 +525,23 @@ int main() {
     CHECK(link.state().cpu.value_per_mille == 200);
     link.Push(Command(S1, 22, 77, 1));  // same identity, another operation: not a retry
     CHECK(Out(link).envelope.command->result == 0);
-    CHECK(!store.host);
+    CHECK(store.hosts.empty());
   }
 
   {  // Success is reported only once it is stored; a failure can be retried.
     Clock clock;
     Store store;
-    store.host = H;
+    store.hosts = {{H}};
     HostLink link(clock, store, 1);
     bool resettable = false;
     link.SetCalibrationResetHandler([&] { return resettable; });
     Pairing(link, S1, H);
     link.TakeOutgoing();
-    store.can_clear = false;
+    store.can_save = false;
     link.Push(Command(S1, 1, 80, 1));
     CHECK(Out(link).envelope.command->result == 2);
-    CHECK(store.host == H && link.phase() == LinkPhase::kSessionOpen);
-    store.can_clear = true;
+    CHECK(!store.hosts.empty() && link.phase() == LinkPhase::kSessionOpen);
+    store.can_save = true;
     link.Push(Command(S1, 2, 81, 2));
     CHECK(Out(link).envelope.command->result == 2);
     resettable = true;
@@ -430,63 +549,66 @@ int main() {
     CHECK(Out(link).envelope.command->result == 0);
     link.Push(Command(S1, 4, 80, 1));
     CHECK(Out(link).envelope.command->result == 0);
-    CHECK(!store.host && link.phase() == LinkPhase::kNegotiated);
+    CHECK(store.hosts.empty() && link.phase() == LinkPhase::kNegotiated);
   }
 
-  {  // Another Mac never inherits the last one's readings; the same Mac keeps them.
+  {  // Another computer never inherits the last one's readings; the same one keeps them.
     Clock clock;
     Store store;
-    store.host = H;
+    store.hosts = {{H}};
     HostLink link(clock, store, 1);
     Pairing(link, S1, H);
     link.Push(RamSnapshot(S1, 1));
-    Pairing(link, S2, H);  // the same Mac reconnects
+    Pairing(link, S2, H);  // the same one reconnects
     CHECK(link.state().ram.has_data);
-    link.Unpair();
-    CHECK(link.state().ram.has_data);  // still the last readings, not yet replaced
     link.Push(Hello(1, 0, 1'700'000'000'000ULL));
     link.Push(Pair(S1, H2, Id(0), 222222));
-    link.ConfirmPairing(true);
+    Answer(link, true);
     CHECK(!link.state().ram.has_data && !link.state().has_seen_host);
-    CHECK(link.state().utc_anchor_ms == 1'700'000'000'000ULL);  // the new Mac's time stays
+    CHECK(link.state().utc_anchor_ms == 1'700'000'000'000ULL);  // the new one's time stays
     link.Push(Snapshot(S1, 1, 500));
     CHECK(!link.state().ram.has_data && link.state().cpu.value_per_mille == 500);
   }
 
-  {  // Retained state survives unpair; a stale display stays truthful.
+  {  // Readings stay after a disconnect and go stale; unpairing clears them.
     Clock clock;
     Store store;
-    store.host = H;
+    store.hosts = {{H}};
     HostLink link(clock, store, 1);
     Pairing(link, S1, H);
     link.Push(Snapshot(S1, 1, 420));
-    link.Unpair();
-    CHECK(!store.host && link.state().cpu.value_per_mille == 420);
+    link.Push(Hello());
+    CHECK(link.state().cpu.value_per_mille == 420);
     clock.now += 4000;
     link.Tick();
     CHECK(link.state().connection == ConnectionState::kStale);
+    link.Push(Pair(S2, H, Id(0), 123456));
+    link.TakeOutgoing();
+    link.Push(Command(S2, 1, 7, 1));
+    CHECK(Out(link).envelope.command->result == 0);
+    CHECK(store.hosts.empty() && !link.state().has_seen_host);
   }
 
-  {  // The About view shows versions, pairing status, and refusal causes.
+  {  // The Host link view shows versions, the prompt, and refusal causes.
     Clock clock;
     Store store;
     HostLink link(clock, store, 1);
-    auto view = MakeLinkView(link, link.paired());
-    CHECK(Details(view) == "Supported=1.0 Host=none Negotiated=none Pairing=Not paired");
-    CHECK(!view.prompt_visible && view.fault.empty());
+    auto view = MakeLinkView(link);
+    CHECK(Details(view) == "Supported=1.0 Host=none Negotiated=none");
+    CHECK(!view.prompt && view.computers.empty() && view.fault.empty());
     Pairing(link, S1, H);
-    view = MakeLinkView(link, link.paired());
-    CHECK(view.prompt_visible && view.code == "123456");
+    view = MakeLinkView(link);
+    CHECK(view.prompt && view.prompt->code == "123456" && !view.prompt->full);
+    CHECK(view.prompt->label == "Computer a1a1a1a1");
     CHECK(Details(view).find("Host=1.0") != std::string::npos);
-    link.ConfirmPairing(true);
-    view = MakeLinkView(link, link.paired());
-    CHECK(!view.prompt_visible && view.code.empty() &&
-          Details(view).find("Pairing=Paired") != std::string::npos);
+    Answer(link, true);
+    view = MakeLinkView(link);
+    CHECK(!view.prompt && Computers(link) == "Computer a1a1a1a1*");
     Clock c2;
     Store s2;
     HostLink bad(c2, s2, 1);
     bad.Push(Hello(2, 0));
-    view = MakeLinkView(bad, false);
+    view = MakeLinkView(bad);
     CHECK(view.fault == "Incompatible protocol: Host data rejected");
     CHECK(Details(view).find("Host=2.0") != std::string::npos);
   }
@@ -501,9 +623,9 @@ int main() {
     hello.local_offset_minutes = -300;
     hello.hello = proto::HelloBody{.supported_major = 1, .utc_ms = 1'700'000'000'000ULL};
     link.Push(Frame(hello));
+    link.Push(Pair(S1, H, Id(0), 123456));
+    Answer(link, true);
     CHECK(MakeCpuView(link.state(), clock.now).clock == "17:13");
-    Pairing(link, S1, H);
-    link.ConfirmPairing(true);
     proto::Envelope snap;
     snap.type = proto::MessageType::kSnapshot;
     snap.session = S1;

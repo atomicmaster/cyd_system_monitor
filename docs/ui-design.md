@@ -39,7 +39,7 @@ The gear is the last item: `LV_SYMBOL_SETTINGS` in the text colour (never an Ale
 
 The worst case, "Disconnected" plus the whole tray with its flags shown plus "Time unavailable" plus the gear, measures 306 px of the 312 px (84 + 95 + 101 + 26), leaving the centre free; the simulator's `system-screen` scenario checks it. The clock has no zone suffix; when the zone is unknown it still says `UTC`, so it can never pass as local time.
 
-Tapping the connection text opens the Host link sheet (versions, pairing, and any link fault, as label/value rows built only while it is open); tapping a radio slot opens the settings sheet at its Radios section, and the gear or the clock at its Clock section.
+Tapping the connection text opens the Host link sheet (versions, the paired computers, and any link fault, as rows built only while it is open); tapping a radio slot opens the settings sheet at its Radios section, and the gear or the clock at its Clock section.
 
 A sheet closes with its Done pill or with a tap anywhere outside it, the status bar included. While a sheet is open a transparent full-screen scrim sits between the Overview and the sheet and takes every outside touch, so a tap on the bar or the gear only dismisses and never also opens something else. The scrim is created when the sheet opens and deleted when it closes, so a closed sheet holds no pool memory for it. This applies to both the settings sheet and the Host link sheet; the pairing prompt has no scrim (it is a decision, not a sheet).
 
@@ -99,6 +99,19 @@ If Host and firmware cannot negotiate a protocol, About and firmware diagnostics
 
 ## Pairing and time
 
-The first valid USB handshake shows the Host label and a short matching code on both sides; the display shows the code large, in spaced cyan digits, with Confirm and Decline as text actions. Touch confirmation binds random Pairing Identities; unpairing stops Host exchange and returns immediately to standalone monitoring without deleting history. MVP supports one Host per Monitor and one Monitor per Host.
+The first valid USB handshake shows a short matching code on both sides; the display shows it with the Host Name, large, in spaced cyan digits, with Confirm and Decline as text actions. Touch confirmation binds random Pairing Identities; unpairing stops Host exchange and returns immediately to standalone monitoring without deleting history. A Host pairs with one Monitor, and a Monitor remembers up to five Hosts ([ADR 0030](adr/0030-remember-up-to-five-computers.md)).
+
+The screens, with `<name>` standing for the computer's label:
+
+| Screen | Title | Content | Actions |
+| --- | --- | --- | --- |
+| Pairing, a place is free | `Pair with this computer?` | `<name>`, the code, `The computer shows the same code` | `Decline` `Confirm` |
+| Pairing, all five taken | `Replace a computer?` | `<name>`, the code, `All 5 places are used` | `Decline` `Choose` |
+| Choosing | `Remove which computer?` | five rows, last connected first | `Back`, or a tap on a row |
+| Confirming | `Replace this computer?` | `Remove <old>`, `Add <new>`, the code | `Back` `Replace` |
+| `Computers`, from the Host link sheet | `Computers` | one row each, last connected first, `Connected` on the current one; `No computers yet` when empty | `Done`, or a tap on a row |
+| Removing | `Remove this computer?` | `<name>`, `It must pair again to come back` | `Cancel` `Remove` |
+
+No single tap removes a computer, and the button that does is not where the row was. A new pairing request returns to the first screen. The rows of a screen exist only while it is shown, because the LVGL pool has no room to keep them.
 
 The Host supplies UTC, timezone, and uncertainty during handshake and periodically afterward. Alert ordering uses monotonic device time within a boot and durable ordering across boot identities. Significant corrections create a Time Discontinuity and never rewrite retained timestamps. Retained Host-impact evidence displays timing uncertainty; MVP has no Extreme escalation. Future Extreme timing limits require validation.

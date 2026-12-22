@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#include <array>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -9,27 +8,34 @@
 #include <vector>
 
 #include "firmware/domain/host_feed.hpp"
+#include "firmware/domain/paired_hosts.hpp"
 #include "protocol.hpp"
 
 namespace firmware::domain {
 
-using Identity = std::array<uint8_t, protocol::kSessionIdBytes>;
-
-// Persistent one-to-one Host pairing (NVS on the board, in memory in tests).
-// Identities are confirmation data, not secrets.
+// The computers this display is paired with, kept across restarts (NVS on the
+// board, in memory in tests). Identities are confirmation data, not secrets.
 class PairingStore {
  public:
   virtual ~PairingStore() = default;
   virtual Identity DeviceIdentity() = 0;
-  virtual std::optional<Identity> PairedHost() = 0;
-  virtual bool SavePairedHost(const Identity& host) = 0;
-  virtual bool ClearPairedHost() = 0;
+  // Read once, when the link starts.
+  virtual PairedHosts LoadPairedHosts() = 0;
+  // Replaces the whole list in one step: after a failure or a power cut the old
+  // one is still there.
+  virtual bool SavePairedHosts(const PairedHosts& hosts) = 0;
 };
 
 enum class LinkPhase { kIdle, kNegotiated, kAwaitingConfirmation, kSessionOpen, kIncompatible };
 
 // Why the link refused the Host; surfaced on the About/diagnostics screen.
-enum class LinkFault : uint8_t { kNone, kIncompatibleMajor, kNotPairedWithHost, kDeclined };
+enum class LinkFault : uint8_t {
+  kNone,
+  kIncompatibleMajor,
+  kNotPairedWithHost,
+  kDeclined,
+  kNotSaved,
+};
 
 // Wire values of the one-byte Error body (see CORE_PROTOCOL.md).
 enum class LinkErrorCode : uint8_t {
@@ -50,6 +56,13 @@ struct LinkDiagnostics {
   LinkFault fault = LinkFault::kNone;
 };
 
+// A computer waiting for the touch that pairs it.
+struct PairingRequest {
+  uint32_t id = 0;  // new for every request, so an answer cannot reach another one
+  PairedHost host;
+  uint32_t code = 0;
+};
+
 // Device side of the negotiated link: Hello/HelloReply, Pair with touch
 // confirmation, session start, and the bounded unpair/calibration-reset
 // commands. Owns the HostFeed so snapshots are only applied inside a
@@ -63,11 +76,14 @@ class HostLink {
   // Frames to write to the Host, oldest first.
   std::vector<std::vector<uint8_t>> TakeOutgoing();
 
-  // Touch confirmation of the pending code.
-  void ConfirmPairing(bool accepted);
-  // Local explicit unpair (touch UI); retained state is untouched. False, with
-  // the session still open, when the store could not forget the Host.
-  bool Unpair();
+  // The touch decision on the request shown. An answer to an older request does
+  // nothing. When `full()`, accepting needs the computer to `remove`; without a
+  // stored one nothing happens and the request keeps waiting.
+  void AnswerPairing(uint32_t request, bool accepted, std::optional<Identity> remove = {});
+  // Forgets a computer by touch: its readings leave the display and, if it is
+  // connected, it is told and its session ends. False, with nothing changed, when
+  // the store could not forget it.
+  bool Forget(const Identity& host);
   // Runs when a Host asks for a calibration reset; returns whether it applied
   // durably. A refusal is not cached, so the Host may ask again.
   void SetCalibrationResetHandler(std::function<bool()> handler) {
@@ -75,14 +91,15 @@ class HostLink {
   }
 
   LinkPhase phase() const { return phase_; }
-  std::optional<uint32_t> pending_code() const {
-    return phase_ == LinkPhase::kAwaitingConfirmation ? std::optional(pending_code_) : std::nullopt;
+  const PairingRequest* pending() const {
+    return phase_ == LinkPhase::kAwaitingConfirmation ? &pending_ : nullptr;
   }
-  // The pending code comes from a computer that would replace the paired one.
-  bool pending_replaces_host() const {
-    return phase_ == LinkPhase::kAwaitingConfirmation && pending_replaces_;
+  const PairedHosts& hosts() const { return hosts_; }
+  bool full() const { return hosts_.size() >= kMaxPairedHosts; }
+  // The computer whose session is open.
+  const Identity* connected_host() const {
+    return phase_ == LinkPhase::kSessionOpen ? &host_ : nullptr;
   }
-  bool paired() { return store_.PairedHost().has_value(); }
   const LinkDiagnostics& diagnostics() const { return diagnostics_; }
   const HostFeed& feed() const { return feed_; }
   const HostState& state() const { return feed_.state(); }
@@ -90,17 +107,24 @@ class HostLink {
  private:
   const MonotonicClock& clock_;
   PairingStore& store_;
+  PairedHosts hosts_;
   HostFeed feed_;
   LinkPhase phase_ = LinkPhase::kIdle;
   LinkDiagnostics diagnostics_;
   std::vector<std::vector<uint8_t>> outgoing_;
   uint32_t tx_sequence_ = 0;
 
-  Identity pending_host_{};
+  PairingRequest pending_;
   Identity pending_session_{};
-  uint32_t pending_code_ = 0;
   uint64_t pending_since_ms_ = 0;
-  bool pending_replaces_ = false;
+
+  // The clock of the last Hello, applied only once its computer has a session.
+  struct HelloTime {
+    uint64_t utc_ms;
+    std::optional<int16_t> offset_minutes;
+    uint64_t received_ms;
+  };
+  std::optional<HelloTime> hello_time_;
 
   Identity session_{};
   Identity host_{};
@@ -123,7 +147,10 @@ class HostLink {
   void OpenSession(const Identity& session, const Identity& host, uint32_t code);
   void SendPairReply();
   void CloseSession();
-  void SendError(LinkErrorCode code);
+  // Puts a computer first in the stored list, in place of `remove` if given.
+  bool Remember(PairedHost host, std::optional<Identity> remove = {});
+  bool Erase(const Identity& host);
+  void SendError(LinkErrorCode code, const Identity& session = {});
   void Send(protocol::Envelope envelope);
 };
 

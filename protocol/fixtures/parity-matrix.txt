@@ -46,6 +46,14 @@ cpu-bytes-body|cpu-snapshot-v1-bytes-body.hex|cpu|malformed
 any-bytes-body|cpu-snapshot-v1-bytes-body.hex|any|malformed
 hello-unknown-body-field|hello-v1-unknown-body-field.hex|control|none
 pair-unknown-body-field|pair-v1-unknown-body-field.hex|control|none
+pair-name|pair-v1-name.hex|control|none
+pair-name-max|pair-v1-name-max.hex|control|none
+pair-name-too-long|pair-v1-name-too-long.hex|control|malformed
+pair-name-empty|pair-v1-name-empty.hex|control|malformed
+pair-name-control|pair-v1-name-control.hex|control|malformed
+pair-name-delete|pair-v1-name-delete.hex|control|malformed
+pair-name-high-byte|pair-v1-name-high-byte.hex|control|malformed
+pair-name-as-text|pair-v1-name-as-text.hex|control|malformed
 command-unknown-body-field|command-v1-unknown-body-field.hex|control|none
 command-reply-unknown-body-field|command-reply-v1-unknown-body-field.hex|control|none
 cpu-unknown-body-nested|cpu-snapshot-v1-unknown-body-nested.hex|cpu|none

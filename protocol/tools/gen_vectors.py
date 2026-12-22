@@ -48,7 +48,8 @@ nest = lambda d: b"\x81" * d + b"\x00"
 
 
 def write(name, data, note):
-    (OUT / name).write_text(f"# SPDX-License-Identifier: CC0-1.0\n# {note}\n{data.hex()}\n")
+    (OUT / name).write_text(f"# SPDX-License-Identifier: CC0-1.0\n# {note}\n{data.hex()}\n",
+                           newline="\n")
 
 
 snap = frame(envelope(4, CPU))
@@ -129,8 +130,28 @@ write("hello-v1-unknown-body-field.hex",
       frame(envelope(1, with_unknown(HELLO, 9, ARRAY))),
       "Hello with unknown optional body key 9 holding an array: skipped")
 write("pair-v1-unknown-body-field.hex",
-      frame(envelope(3, with_unknown(PAIR, 3, ARRAY))),
-      "Pair with unknown optional body key 3 holding an array: skipped")
+      frame(envelope(3, with_unknown(PAIR, 4, ARRAY))),
+      "Pair with unknown optional body key 4 holding an array: skipped")
+def pair_name(value):
+    return frame(envelope(3, with_unknown(PAIR, 3, value)))
+def name_bytes(value):
+    return uint(2, len(value)) + value
+write("pair-v1-name.hex", pair_name(name_bytes(b"DESKTOP-7F3K2")),
+      "Pair with the Host's name in key 3")
+write("pair-v1-name-max.hex", pair_name(name_bytes(b" ~" + b"n" * 22)),
+      "Pair with a 24-byte name holding both ends of printable ASCII: valid")
+write("pair-v1-name-too-long.hex", pair_name(name_bytes(b"n" * 25)),
+      "Pair with a 25-byte name: malformed")
+write("pair-v1-name-empty.hex", pair_name(name_bytes(b"")),
+      "Pair with an empty name: malformed, a Host without one leaves key 3 out")
+write("pair-v1-name-control.hex", pair_name(name_bytes(b"desk\ntop")),
+      "Pair with a control byte in the name: malformed")
+write("pair-v1-name-delete.hex", pair_name(name_bytes(b"desk\x7f")),
+      "Pair with DEL in the name: malformed")
+write("pair-v1-name-high-byte.hex", pair_name(name_bytes("b\u00fcro".encode())),
+      "Pair with a non-ASCII name: malformed")
+write("pair-v1-name-as-text.hex", pair_name(uint(3, 4) + b"desk"),
+      "Pair with the name as a text string instead of bytes: malformed")
 CMD = uint(5, 2) + kv([(0, u(42)), (1, u(2))])
 CMD_REPLY = uint(5, 3) + kv([(0, u(42)), (1, u(2)), (2, u(1))])
 write("command-v1-unknown-body-field.hex",

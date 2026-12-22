@@ -107,6 +107,13 @@ bool ValidCommand(const CommandBody &body, bool reply) {
          (reply ? body.result.has_value() && *body.result <= 2
                 : !body.result.has_value());
 }
+// Pair key 3: 1-24 bytes of printable ASCII, so no control bytes, no markup from
+// a wider alphabet and nothing the display's fonts lack.
+bool ValidHostName(std::span<const uint8_t> name) {
+  return !name.empty() && name.size() <= kMaxHostNameBytes &&
+         std::all_of(name.begin(), name.end(),
+                     [](uint8_t c) { return c >= 0x20 && c <= 0x7e; });
+}
 Error EncodeControlBody(const Envelope &e, std::vector<uint8_t> *cbor) {
   switch (e.type) {
   case MessageType::kHello:
@@ -137,13 +144,22 @@ Error EncodeControlBody(const Envelope &e, std::vector<uint8_t> *cbor) {
     if (!e.pair || e.pair->matching_code < 100000 ||
         e.pair->matching_code > 999999)
       return Error::kMalformed;
-    Map(cbor, 3);
+    const std::span<const uint8_t> name(
+        reinterpret_cast<const uint8_t *>(e.pair->name.data()),
+        e.pair->name.size());
+    if (!name.empty() && !ValidHostName(name))
+      return Error::kMalformed;
+    Map(cbor, name.empty() ? 3 : 4);
     UInt(cbor, 0, 0);
     Bytes(cbor, e.pair->sender_identity);
     UInt(cbor, 0, 1);
     Bytes(cbor, e.pair->intended_peer_identity);
     UInt(cbor, 0, 2);
     UInt(cbor, 0, e.pair->matching_code);
+    if (!name.empty()) {
+      UInt(cbor, 0, 3);
+      Bytes(cbor, name);
+    }
     return Error::kNone;
   }
   case MessageType::kCommand:
@@ -384,9 +400,9 @@ bool ReadControlBody(std::span<const uint8_t> c, std::size_t *p, Envelope *e) {
   // Keys above a type's last known key are unknown optional fields.
   const uint64_t known_max =
       e->type == MessageType::kHello || e->type == MessageType::kHelloReply ? 5
-      : e->type == MessageType::kPair || e->type == MessageType::kCommandReply
-          ? 2
-          : 1;
+      : e->type == MessageType::kPair         ? 3
+      : e->type == MessageType::kCommandReply ? 2
+                                              : 1;
   uint64_t previous = UINT64_MAX;
   bool fields[6] = {};
   HelloBody hello;
@@ -410,6 +426,13 @@ bool ReadControlBody(std::span<const uint8_t> c, std::size_t *p, Envelope *e) {
       auto &destination =
           key == 0 ? pair.sender_identity : pair.intended_peer_identity;
       std::copy(identity.begin(), identity.end(), destination.begin());
+      continue;
+    }
+    if (e->type == MessageType::kPair && key == 3) {
+      std::vector<uint8_t> name;
+      if (!ReadBytes(c, p, &name) || !ValidHostName(name))
+        return false;
+      pair.name.assign(name.begin(), name.end());
       continue;
     }
     if (!ReadUInt(c, p, 0, &value))

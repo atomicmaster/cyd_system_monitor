@@ -118,7 +118,9 @@ std::string Body(const p::Decoded &d) {
   } else if (e.pair) {
     out << Hex(e.pair->sender_identity.data(), 16) << ','
         << Hex(e.pair->intended_peer_identity.data(), 16) << ','
-        << e.pair->matching_code;
+        << e.pair->matching_code << ','
+        << Hex(reinterpret_cast<const uint8_t *>(e.pair->name.data()),
+               e.pair->name.size());
   } else if (e.command) {
     out << e.command->command_identity << ','
         << static_cast<int>(e.command->operation) << ','

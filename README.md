@@ -15,7 +15,7 @@ Feasibility validation is done and a paired Mac drives the live display; [docs/t
 - complete one-second Host Metric snapshots over versioned CBOR on physical USB
 - passive scheduled 2.4 GHz WiFi and BLE observation with visible coverage
 - deterministic evidence-backed Low/Medium/High Alerts and device-owned Radio History
-- first-start touch calibration and one-to-one Host pairing, with a configurable WiFi Channel Plan available anytime in Settings
+- first-start touch calibration and Host pairing (the display remembers up to five computers), with a configurable WiFi Channel Plan available anytime in Settings
 - no background network traffic; explicit release checks and downloads use GitHub Releases
 
 The primary goal is a system dashboard with ambient radio awareness. The board cannot observe 5/6 GHz WiFi; Host-targeted radio correlation requires relevant captured evidence. Standalone radio monitoring continues without Host software or a data connection only while power remains available. GPU/ANE diagnostics and the privileged helper move to V2; Extreme Severity awaits the relevant detections and sufficient validation data, with no version assigned.
