@@ -36,6 +36,16 @@ proto::BatterySnapshot Snap(uint16_t charge, proto::BatteryState state, uint16_t
   return g;
 }
 
+proto::BatterySnapshot PowerSnap(proto::Availability cpu_avail, uint32_t cpu_mw,
+                                 proto::Availability gpu_avail, uint32_t gpu_mw,
+                                 uint32_t age_ms = 0) {
+  proto::BatterySnapshot g;
+  g.charge_availability = proto::Availability::kAbsent;
+  g.condition_availability = proto::Availability::kAbsent;
+  g.power = proto::BatteryPowerSnapshot{cpu_avail, cpu_mw, gpu_avail, gpu_mw, age_ms};
+  return g;
+}
+
 }  // namespace
 
 int RunBatteryCards() {
@@ -158,6 +168,96 @@ int RunBatteryCards() {
   view = at(300'000, "34 s without a frame: link stale, both halves retained and dimmed");
   result.Expect(view.dimmed && view.value.starts_with("Last ") && view.meter_caption == "Last",
                 "link loss retains both readings with Last and dims");
+
+  // --- Power draw on a batteryless host (W11) ---
+  // First snapshot before any power sample exists: stays in power mode with
+  // "--" and "Unavailable", never "No battery" and never 0 W.
+  push(310'000, ++seq,
+       PowerSnap(proto::Availability::kTemporarilyUnavailable, 0,
+                 proto::Availability::kTemporarilyUnavailable, 0));
+  view = at(310'000, "power: first snapshot before a sample exists");
+  result.Expect(view.power_mode && !view.has_value && view.value == "--" &&
+                    view.note == "Unavailable" && !view.dimmed && !view.show_bar,
+                "first power snapshot shows -- and Unavailable in power mode, never No battery");
+
+  // First PDH sample (CPU still baselining) while GPU is live: show GPU only,
+  // never labelled "CPU + GPU".
+  push(311'000, ++seq,
+       PowerSnap(proto::Availability::kTemporarilyUnavailable, 0, kOk, 34'560, 100));
+  view = at(311'000, "power: GPU live while CPU is temporarily unavailable");
+  result.Expect(view.power_mode && view.has_value && view.value == "35W" && view.detail == "GPU" &&
+                    view.meter_caption == "CPU Unavailable" && !view.dimmed,
+                "GPU-only reading during CPU gap names GPU and notes CPU Unavailable");
+
+  // Both CPU package and GPU live.
+  push(312'000, ++seq, PowerSnap(kOk, 25'313, kOk, 34'560, 200));
+  view = at(312'000, "power: CPU package and GPU both live");
+  result.Expect(view.power_mode && view.has_value && view.value == "60W" &&
+                    view.detail == "CPU + GPU" && view.cpu_watts == "25W" && view.gpu_watts == "35W" &&
+                    !view.dimmed && !view.show_bar,
+                "both sources live show summed watts, CPU + GPU, and breakdown with no bar");
+
+  // Transient gap (e.g. after wake): stays in power mode, never flips to No battery.
+  push(313'000, ++seq,
+       PowerSnap(proto::Availability::kTemporarilyUnavailable, 0, proto::Availability::kAbsent, 0));
+  view = at(313'000, "power: transient gap stays in power mode");
+  result.Expect(view.power_mode && !view.has_value && view.value == "--" &&
+                    view.note == "Unavailable",
+                "a transient gap keeps power mode rather than flipping to No battery");
+
+  // CPU package only (GPU absent, e.g. non-NVIDIA GPU).
+  push(314'000, ++seq, PowerSnap(kOk, 25'313, proto::Availability::kAbsent, 0, 100));
+  view = at(314'000, "power: CPU package only");
+  result.Expect(view.power_mode && view.has_value && view.value == "25W" &&
+                    view.detail == "CPU package" && view.meter_caption.empty(),
+                "CPU-only power names CPU package with no breakdown line");
+
+  // CPU live while GPU errored.
+  push(315'000, ++seq, PowerSnap(kOk, 25'313, proto::Availability::kError, 0, 100));
+  view = at(315'000, "power: CPU live while GPU read errored");
+  result.Expect(view.power_mode && view.has_value && view.value == "25W" &&
+                    view.detail == "CPU package" && view.meter_caption == "GPU Read error",
+                "GPU read error with live CPU names CPU package and GPU Read error");
+
+  // GPU only (CPU unsupported).
+  push(316'000, ++seq, PowerSnap(proto::Availability::kUnsupported, 0, kOk, 34'560, 100));
+  view = at(316'000, "power: GPU only");
+  result.Expect(view.power_mode && view.has_value && view.value == "35W" && view.detail == "GPU" &&
+                    view.meter_caption.empty(),
+                "GPU-only power names GPU with no breakdown line");
+
+  // Power sample goes stale (> 3 s source age): retained, dimmed, Last prefix.
+  push(317'000, ++seq, PowerSnap(kOk, 25'313, kOk, 34'560, 3'500));
+  view = at(317'000, "power: stale reading (age 3.5 s)");
+  result.Expect(view.power_mode && view.has_value && view.dimmed && view.value == "Last 60W" &&
+                    view.detail == "CPU + GPU" && view.cpu_watts == "25W" && view.gpu_watts == "35W",
+                "stale power sample is dimmed with Last prefix");
+
+  // Fresh power, then link lost: retained and dimmed.
+  push(318'000, ++seq, PowerSnap(kOk, 25'313, kOk, 34'560, 100));
+  view = at(325'000, "power: link lost retains Last watts");
+  result.Expect(view.power_mode && view.has_value && view.dimmed && view.value == "Last 60W",
+                "link loss retains power draw with Last and dims");
+
+  // Neither power source supported (e.g. batteryless Mac): falls back to No battery.
+  push(330'000, ++seq,
+       PowerSnap(proto::Availability::kUnsupported, 0, proto::Availability::kAbsent, 0));
+  view = at(330'000, "power: both sources unsupported/absent falls back to No battery");
+  result.Expect(!view.power_mode && !view.has_value && view.value == "--" &&
+                    view.note == "No battery" && !view.dimmed,
+                "both power sources unsupported/absent show No battery");
+
+  // Switching back to a battery host, then again to a batteryless power host.
+  push(331'000, ++seq, Snap(750, kDischarging, 120, 100, 1000));
+  view = at(331'000, "switched back to battery host");
+  result.Expect(!view.power_mode && view.has_value && view.value == "75%" &&
+                    view.detail == "2h00m left" && view.meter_caption == "Health",
+                "switching back to a battery host restores Battery mode cleanly");
+  push(332'000, ++seq, PowerSnap(kOk, 42'000, kOk, 180'000, 50));
+  view = at(332'000, "switched again to batteryless power host");
+  result.Expect(view.power_mode && view.has_value && view.value == "222W" &&
+                    view.detail == "CPU + GPU" && view.cpu_watts == "42W" && view.gpu_watts == "180W",
+                "switching back to a batteryless host restores Power mode cleanly");
 
   return scenario.Finish();
 }

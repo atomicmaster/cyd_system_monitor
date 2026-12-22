@@ -40,6 +40,10 @@ _Avoid_: System metric, Telemetry
 Total physical memory minus what the Host's own system calls free. macOS leaves reclaimable caches in the figure, Windows leaves them out, so it is a host-local headline rather than a cross-platform pressure comparison.
 _Avoid_: App memory, Memory pressure
 
+**Component Power Draw**:
+The sum of the Monitored Host's measured CPU package power and discrete GPU power, reported in watts on a batteryless host when at least one of those sources exists. It covers only the named sources (CPU package, GPU, or CPU + GPU) and is never whole-system or wall power.
+_Avoid_: System power, Total power, Wall power, PSU draw
+
 **Apple Activity Diagnostic**:
 A V2 source-specific estimate of GPU or Apple Neural Engine power, frequency, and duty or residency data reported by macOS; it is not a portable utilization percentage.
 _Avoid_: GPU utilization, NPU utilization

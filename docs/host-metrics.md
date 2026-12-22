@@ -19,6 +19,7 @@ The macOS adapter runs in the logged-in Operator's per-user LaunchAgent. Ordinar
 | Current WiFi BSS | Optional SSID/BSSID context when the Operator grants macOS Location Services access | Public CoreWLAN | 1 s or association change |
 | Battery charge/state | Current charge and charging state, or absent on hosts without a battery | Public IOPowerSources API | 30 s or power change |
 | Battery condition | Best-effort maximum capacity and condition with source age | Defensive parsing of `system_profiler SPPowerDataType -json` | 1 h |
+| Component Power Draw | CPU package and discrete GPU power in milliwatts on a batteryless host only (never whole-system or wall power); omitted when a battery is present | None (reported `unsupported`; private SMC interfaces are not used) | 1 s |
 | Agent Activity | Exact same-user resolved-binary-path matches for Codex, Claude, Grok Build, Gemini (`agy`), and OpenCode; activity remains unknown without an adapter signal | `libproc` (`proc_listallpids`, `proc_pidinfo`, `proc_pidpath`), plus the event files the agents' hooks write | 5 s |
 
 ## Windows sources
@@ -37,6 +38,7 @@ The metrics, cadences and availability rules above apply on Windows too ([ADR 00
 | Host WiFi band/channel, Current WiFi BSS | None yet | Unavailable until something implements the [provider](wifi-context-provider.md) on Windows |
 | Battery charge/state | `GetSystemPowerStatus` | No time to full while charging |
 | Battery condition | None | Unsupported with a battery, absent without one |
+| Component Power Draw | Collected only when battery charge is `Absent`, on one persistent background thread so `collect` never blocks. CPU package power from PDH `\Energy Meter(*)\Power` (`PdhAddEnglishCounterW`), summing only `RAPL_Package*_PKG` instances (never `_Total` or per-core counters), with first-sample and post-wake re-baselining (`TemporarilyUnavailable`). GPU power from `nvml.dll` loaded strictly from System32 (`LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_SYSTEM32`), summing all NVIDIA GPUs (`Absent` when no NVML/GPU) | Covers only the named CPU package and/or NVIDIA GPU sources, never whole-system or wall power; omitted on laptops so discrete GPUs are never woken |
 | Agent Activity | `CreateToolhelp32Snapshot`, the token's user, `QueryFullProcessImageNameW` | Its own [allowlist](agent-integrations.md#windows) |
 
 Sample ages use `QueryInterruptTime`, which keeps counting while the computer sleeps.

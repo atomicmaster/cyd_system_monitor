@@ -424,6 +424,21 @@ int RunPreview(const std::string& dir) {
     advance_and_save("13-gemini-busy-f2", 180);
     advance_and_save("13-gemini-busy-f3", 180);
   }
+  {
+    // Batteryless desktop showing live CPU package + GPU power draw (W11).
+    Preview preview(screen);
+    auto groups = LiveGroups({});
+    proto::BatterySnapshot power;
+    power.charge_availability = proto::Availability::kAbsent;
+    power.condition_availability = proto::Availability::kAbsent;
+    power.power = proto::BatteryPowerSnapshot{proto::Availability::kAvailable, 25'313,
+                                              proto::Availability::kAvailable, 34'560, 100};
+    groups.battery = power;
+    preview.PushGroups(2000, 1, groups);
+    preview.Render(2000, Coverage(RadioState::kObserving, RadioState::kObserving, Radio::kWifi, 6),
+                   "10:42 PM");
+    save("14-power-draw");
+  }
   return failures == 0 ? 0 : 1;
 }
 

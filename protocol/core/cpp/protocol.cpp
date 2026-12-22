@@ -301,8 +301,19 @@ Error EncodeBody(const Envelope &e, const CpuSnapshot *cpu,
           battery->state > BatteryState::kAcIdle ||
           battery->condition > BatteryCondition::kPoor)
         return Error::kMalformed;
+      if (battery->power) {
+        const auto &pw = *battery->power;
+        if (static_cast<uint8_t>(pw.cpu_availability) >
+                static_cast<uint8_t>(Availability::kError) ||
+            static_cast<uint8_t>(pw.gpu_availability) >
+                static_cast<uint8_t>(Availability::kError) ||
+            (pw.cpu_availability != Availability::kAvailable &&
+             pw.cpu_mw != 0) ||
+            (pw.gpu_availability != Availability::kAvailable && pw.gpu_mw != 0))
+          return Error::kMalformed;
+      }
       UInt(cbor, 0, 7);
-      Map(cbor, 10);
+      Map(cbor, battery->power ? 15 : 10);
       const uint64_t values[10] = {
           static_cast<uint8_t>(battery->charge_availability),
           battery->charge_per_mille,
@@ -317,6 +328,17 @@ Error EncodeBody(const Envelope &e, const CpuSnapshot *cpu,
       for (uint64_t key = 0; key < 10; ++key) {
         UInt(cbor, 0, key);
         UInt(cbor, 0, values[key]);
+      }
+      if (battery->power) {
+        const auto &pw = *battery->power;
+        const uint64_t power_values[5] = {
+            static_cast<uint8_t>(pw.cpu_availability), pw.cpu_mw,
+            static_cast<uint8_t>(pw.gpu_availability), pw.gpu_mw,
+            pw.source_age_ms};
+        for (uint64_t i = 0; i < 5; ++i) {
+          UInt(cbor, 0, 10 + i);
+          UInt(cbor, 0, power_values[i]);
+        }
       }
     }
     if (agents) {
@@ -609,19 +631,20 @@ bool ReadStorageGroup(std::span<const uint8_t> c, std::size_t *p,
   storage->io_age_ms = static_cast<uint32_t>(value[7]);
   return true;
 }
-// The Battery group: ten required fields, unknown extra keys skipped.
+// The Battery group: ten required fields and five optional power-draw fields
+// (keys 10-14, all five or none), unknown extra keys skipped.
 bool ReadBatteryGroup(std::span<const uint8_t> c, std::size_t *p,
                       BatterySnapshot *battery) {
   uint64_t count;
   if (!ReadUInt(c, p, 5, &count) || count > 16)
     return false;
-  bool seen[10] = {};
-  uint64_t value[10] = {};
+  bool seen[15] = {};
+  uint64_t value[15] = {};
   for (uint64_t i = 0; i < count; ++i) {
     uint64_t key;
     if (!ReadUInt(c, p, 0, &key))
       return false;
-    if (key > 9) {
+    if (key > 14) {
       if (!Skip(c, p))
         return false;
       continue;
@@ -630,10 +653,15 @@ bool ReadBatteryGroup(std::span<const uint8_t> c, std::size_t *p,
       return false;
     seen[key] = true;
   }
-  for (bool present : seen) {
-    if (!present)
+  for (int key = 0; key < 10; ++key) {
+    if (!seen[key])
       return false;
   }
+  int power_seen = 0;
+  for (int key = 10; key < 15; ++key)
+    power_seen += seen[key] ? 1 : 0;
+  if (power_seen != 0 && power_seen != 5)
+    return false;
   const uint64_t max_availability = static_cast<uint8_t>(Availability::kError);
   if (value[0] > max_availability || value[5] > max_availability ||
       value[1] > 1000 ||
@@ -642,6 +670,15 @@ bool ReadBatteryGroup(std::span<const uint8_t> c, std::size_t *p,
       value[7] > static_cast<uint8_t>(BatteryCondition::kPoor) ||
       value[8] > UINT16_MAX || value[9] > UINT32_MAX)
     return false;
+  if (power_seen == 5) {
+    if (value[10] > max_availability || value[11] > UINT32_MAX ||
+        value[12] > max_availability || value[13] > UINT32_MAX ||
+        value[14] > UINT32_MAX)
+      return false;
+    if ((value[10] != 0 && value[11] != 0) ||
+        (value[12] != 0 && value[13] != 0))
+      return false;
+  }
   battery->charge_availability = static_cast<Availability>(value[0]);
   battery->charge_per_mille = static_cast<uint16_t>(value[1]);
   battery->state = static_cast<BatteryState>(value[2]);
@@ -652,6 +689,14 @@ bool ReadBatteryGroup(std::span<const uint8_t> c, std::size_t *p,
   battery->condition = static_cast<BatteryCondition>(value[7]);
   battery->cycle_count = static_cast<uint16_t>(value[8]);
   battery->condition_age_ms = static_cast<uint32_t>(value[9]);
+  if (power_seen == 5) {
+    battery->power = BatteryPowerSnapshot{
+        static_cast<Availability>(value[10]), static_cast<uint32_t>(value[11]),
+        static_cast<Availability>(value[12]), static_cast<uint32_t>(value[13]),
+        static_cast<uint32_t>(value[14])};
+  } else {
+    battery->power.reset();
+  }
   return true;
 }
 // The Agents group: seven required fields (availability, age, five agent

@@ -75,6 +75,23 @@ pub struct StorageSnapshot {
     pub write_bytes_per_s: u64,
     pub io_age_ms: u32,
 }
+/// Optional CPU package and GPU power draw inside the Battery group (keys
+/// 10-14), sent when a host has no battery. All five keys or none; a value is
+/// 0 whenever its availability is not `Available`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatteryPowerSnapshot {
+    pub cpu_availability: Availability,
+    pub cpu_mw: u32,
+    pub gpu_availability: Availability,
+    pub gpu_mw: u32,
+    pub source_age_ms: u32,
+}
+impl BatteryPowerSnapshot {
+    pub fn is_valid(&self) -> bool {
+        (self.cpu_availability == Availability::Available || self.cpu_mw == 0)
+            && (self.gpu_availability == Availability::Available || self.gpu_mw == 0)
+    }
+}
 /// Battery group (TB06): charge/state and condition, independent availability
 /// and source ages, no freshness field (the device derives it from the ages).
 /// A half that is not available carries 0 (or the unknown sentinel) values.
@@ -94,6 +111,9 @@ pub struct BatterySnapshot {
     /// Charge cycles; `BATTERY_UNKNOWN_U16` when not reported.
     pub cycle_count: u16,
     pub condition_age_ms: u32,
+    /// Optional power-draw fields (keys 10-14), sent when a host has no
+    /// battery. `None` omits keys 10-14 on the wire.
+    pub power: Option<BatteryPowerSnapshot>,
 }
 pub const BATTERY_UNKNOWN_U16: u16 = 0xFFFF;
 /// Agent slots on the wire: codex, claude, grok, gemini, opencode.
@@ -469,6 +489,7 @@ pub fn encode_groups(envelope: &Envelope, snapshot: &Snapshot) -> Result<Vec<u8>
                 || b.max_capacity_per_mille > 1000
                 || b.state > 4
                 || b.condition > 3
+                || b.power.as_ref().is_some_and(|p| !p.is_valid())
         })
         || agents.is_some_and(|a| a.state.iter().any(|&s| s > 3))
         || network.is_some_and(|n| !n.is_valid())
@@ -544,7 +565,7 @@ pub fn encode_groups(envelope: &Envelope, snapshot: &Snapshot) -> Result<Vec<u8>
     }
     if let Some(battery) = battery {
         uint(&mut c, 0, 7);
-        c.push(0xaa);
+        c.push(if battery.power.is_some() { 0xaf } else { 0xaa });
         for (k, v) in [
             (0, battery.charge_availability as u64),
             (1, battery.charge_per_mille as u64),
@@ -559,6 +580,18 @@ pub fn encode_groups(envelope: &Envelope, snapshot: &Snapshot) -> Result<Vec<u8>
         ] {
             uint(&mut c, 0, k);
             uint(&mut c, 0, v)
+        }
+        if let Some(power) = &battery.power {
+            for (k, v) in [
+                (10, power.cpu_availability as u64),
+                (11, power.cpu_mw as u64),
+                (12, power.gpu_availability as u64),
+                (13, power.gpu_mw as u64),
+                (14, power.source_age_ms as u64),
+            ] {
+                uint(&mut c, 0, k);
+                uint(&mut c, 0, v)
+            }
         }
     }
     if let Some(agents) = agents {
@@ -910,17 +943,18 @@ fn decode_storage_group(input: &[u8], p: &mut usize) -> Result<StorageSnapshot, 
     })
 }
 
-/// The Battery group: ten required fields, unknown extra keys skipped
-/// (mirrors the C++ `ReadBatteryGroup`).
+/// The Battery group: ten required fields and five optional power-draw fields
+/// (keys 10-14, all five or none), unknown extra keys skipped (mirrors the C++
+/// `ReadBatteryGroup`).
 fn decode_battery_group(input: &[u8], p: &mut usize) -> Result<BatterySnapshot, Error> {
     let count = read_uint(input, p, 5).ok_or(Error::Malformed)?;
     if count > 16 {
         return Err(Error::Malformed);
     }
-    let mut value = [None; 10];
+    let mut value = [None; 15];
     for _ in 0..count {
         let key = read_uint(input, p, 0).ok_or(Error::Malformed)? as usize;
-        if key > 9 {
+        if key > 14 {
             skip_value(input, p, 0)?;
             continue;
         }
@@ -932,6 +966,10 @@ fn decode_battery_group(input: &[u8], p: &mut usize) -> Result<BatterySnapshot, 
     let all: Vec<u64> = (0..10)
         .map(|k| value[k].ok_or(Error::Malformed))
         .collect::<Result<_, _>>()?;
+    let power_seen = (10..15).filter(|&k| value[k].is_some()).count();
+    if power_seen != 0 && power_seen != 5 {
+        return Err(Error::Malformed);
+    }
     let max32 = u64::from(u32::MAX);
     let max16 = u64::from(u16::MAX);
     if all[1] > 1000
@@ -945,6 +983,27 @@ fn decode_battery_group(input: &[u8], p: &mut usize) -> Result<BatterySnapshot, 
     {
         return Err(Error::Malformed);
     }
+    let power = if power_seen == 5 {
+        let pw: Vec<u64> = (10..15)
+            .map(|k| value[k].ok_or(Error::Malformed))
+            .collect::<Result<_, _>>()?;
+        if pw[1] > max32 || pw[3] > max32 || pw[4] > max32 {
+            return Err(Error::Malformed);
+        }
+        let snapshot = BatteryPowerSnapshot {
+            cpu_availability: availability_from(pw[0])?,
+            cpu_mw: pw[1] as u32,
+            gpu_availability: availability_from(pw[2])?,
+            gpu_mw: pw[3] as u32,
+            source_age_ms: pw[4] as u32,
+        };
+        if !snapshot.is_valid() {
+            return Err(Error::Malformed);
+        }
+        Some(snapshot)
+    } else {
+        None
+    };
     Ok(BatterySnapshot {
         charge_availability: availability_from(all[0])?,
         charge_per_mille: all[1] as u16,
@@ -956,6 +1015,7 @@ fn decode_battery_group(input: &[u8], p: &mut usize) -> Result<BatterySnapshot, 
         condition: all[7] as u8,
         cycle_count: all[8] as u16,
         condition_age_ms: all[9] as u32,
+        power,
     })
 }
 
@@ -2033,12 +2093,31 @@ mod tests {
             .unwrap(),
             fixture("battery-snapshot-v1-with-groups.hex")
         );
-        // Batteryless host: explicitly absent, never a zero charge.
+        // Batteryless host without power keys (old 10-key shape): explicitly absent, never a zero charge.
         let (_, none) = decode_snapshot(&fixture("battery-snapshot-v1-absent.hex")).unwrap();
         let absent = none.battery.unwrap();
         assert_eq!(absent.charge_availability, Availability::Absent);
         assert_eq!(absent.condition_availability, Availability::Absent);
-        // The largest group: every value at its maximum, under the 64-byte budget.
+        assert_eq!(absent.power, None);
+        // Batteryless host with optional power keys (keys 10-14): round-trips byte for byte.
+        let (power_env, power_snap) =
+            decode_snapshot(&fixture("battery-snapshot-v1-power.hex")).unwrap();
+        let pw_group = power_snap.battery.clone().expect("battery power group");
+        assert_eq!(
+            pw_group.power,
+            Some(BatteryPowerSnapshot {
+                cpu_availability: Availability::Available,
+                cpu_mw: 25_313,
+                gpu_availability: Availability::Available,
+                gpu_mw: 34_560,
+                source_age_ms: 250,
+            })
+        );
+        assert_eq!(
+            encode_groups(&power_env, &power_snap).unwrap(),
+            fixture("battery-snapshot-v1-power.hex")
+        );
+        // The largest group without power (38 bytes) and with power (60 bytes, under the 64-byte budget).
         let max = fixture("battery-snapshot-v1-max.hex");
         assert!(max.len() < 2048);
         let (envelope, snap) = decode_snapshot(&max).unwrap();
@@ -2046,6 +2125,13 @@ mod tests {
         // key + map header + ten keys + 4 availability/state/condition bytes
         // + 4 x 3-byte (per-mille, sentinels) + 2 x 5-byte ages = 38 bytes
         assert_eq!(max.len() - without.len(), 38);
+        let max_power = fixture("battery-snapshot-v1-power-max.hex");
+        assert!(max_power.len() < 2048);
+        let (pw_max_env, pw_max_snap) = decode_snapshot(&max_power).unwrap();
+        let pw_without =
+            encode_groups(&pw_max_env, &Snapshot::new(pw_max_snap.cpu.clone())).unwrap();
+        // 38 bytes + 5 keys + 2 availabilities + 3 x 5-byte u32s = 60 bytes (<= 64-byte budget)
+        assert_eq!(max_power.len() - pw_without.len(), 60);
         let bad = BatterySnapshot {
             charge_per_mille: 1001,
             ..snap.battery.clone().unwrap()
@@ -2055,6 +2141,27 @@ mod tests {
                 &envelope,
                 &Snapshot {
                     battery: Some(bad.clone()),
+                    ..Snapshot::new(snap.cpu.clone())
+                }
+            ),
+            Err(Error::Malformed)
+        );
+        // Encoder rejects non-zero power mW when its availability is not Available.
+        let bad_power = BatterySnapshot {
+            power: Some(BatteryPowerSnapshot {
+                cpu_availability: Availability::TemporarilyUnavailable,
+                cpu_mw: 500,
+                gpu_availability: Availability::Absent,
+                gpu_mw: 0,
+                source_age_ms: 0,
+            }),
+            ..absent
+        };
+        assert_eq!(
+            encode_groups(
+                &envelope,
+                &Snapshot {
+                    battery: Some(bad_power),
                     ..Snapshot::new(snap.cpu.clone())
                 }
             ),

@@ -152,6 +152,28 @@ pub fn read_condition() -> Result<PowerProfile, ProfileFailure> {
     parse_power_profile(&output).map_err(ProfileFailure::Profile)
 }
 
+/// macOS has no public, non-privileged CPU/GPU power API; private SMC
+/// interfaces are not used, so power draw is reported as unsupported.
+pub const POWER_SUPPORTED: bool = false;
+
+#[derive(Default)]
+pub struct PowerSource;
+
+impl PowerSource {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn read(&mut self) -> metrics::battery::PowerReading {
+        metrics::battery::PowerReading {
+            cpu: metrics::MetricSample::unavailable(metrics::MetricAvailability::Unsupported),
+            gpu: metrics::MetricSample::unavailable(metrics::MetricAvailability::Unsupported),
+        }
+    }
+
+    pub fn on_wake(&mut self) {}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

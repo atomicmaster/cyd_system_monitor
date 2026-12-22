@@ -7,6 +7,8 @@
 use metrics::battery::{charge_reading, ChargeProbe, PowerProfile, ProfileError, ProfileFailure};
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 
+pub use crate::power::{PowerSource, POWER_SUPPORTED};
+
 // `SYSTEM_POWER_STATUS` values from the Win32 documentation.
 const AC_OFFLINE: u8 = 0;
 const AC_ONLINE: u8 = 1;

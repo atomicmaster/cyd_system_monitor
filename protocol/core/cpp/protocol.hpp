@@ -95,6 +95,13 @@ enum class BatteryCondition : uint8_t {
   kServiceRecommended,
   kPoor // poor or replace
 };
+struct BatteryPowerSnapshot {
+  Availability cpu_availability = Availability::kTemporarilyUnavailable;
+  uint32_t cpu_mw = 0;
+  Availability gpu_availability = Availability::kTemporarilyUnavailable;
+  uint32_t gpu_mw = 0;
+  uint32_t source_age_ms = 0;
+};
 struct BatterySnapshot {
   Availability charge_availability = Availability::kTemporarilyUnavailable;
   uint16_t charge_per_mille = 0;
@@ -106,6 +113,10 @@ struct BatterySnapshot {
   BatteryCondition condition = BatteryCondition::kUnknown;
   uint16_t cycle_count = kBatteryUnknownU16;
   uint32_t condition_age_ms = 0;
+  // Optional CPU package and GPU power draw (keys 10-14), sent when a host
+  // has no battery. All five keys or none; a value is 0 when its availability
+  // is not kAvailable.
+  std::optional<BatteryPowerSnapshot> power;
 };
 // Agents (TB07): exact same-user process presence for the five supported
 // agents, in fixed slot order [codex, claude, grok, gemini, opencode]; gemini

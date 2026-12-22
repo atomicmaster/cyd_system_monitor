@@ -228,6 +228,22 @@ int RunSystemScreen() {
 
   render(1000);
   result.Expect(ui.card_count() == domain::Cards().size(), "one card widget per registered card");
+  // The lowest pixel of each dial's title is above the top of its ring.
+  for (int i = 0; i < 3; ++i) {
+    lv_obj_t* title = ui.card(i).title_label();
+    lv_obj_update_layout(title);
+    const lv_font_t* font = lv_obj_get_style_text_font(title, 0);
+    int32_t lowest = 0;
+    for (const char* c = lv_label_get_text(title); *c != '\0'; ++c) {
+      lv_font_glyph_dsc_t glyph;
+      if (lv_font_get_glyph_dsc(font, &glyph, static_cast<uint8_t>(*c), 0))
+        lowest = std::max<int32_t>(lowest, font->line_height - font->base_line - glyph.ofs_y);
+    }
+    lv_area_t title_area, ring_area;
+    lv_obj_get_coords(title, &title_area);
+    lv_obj_get_coords(ui.card(i).arc(), &ring_area);
+    result.Expect(title_area.y1 + lowest < ring_area.y1, "a dial's title clears its ring");
+  }
   result.Expect(Has(ui.card(0).title_label(), "CPU") && Has(ui.card(1).title_label(), "RAM"),
                 "cards appear in registry order: CPU, RAM");
   result.Expect(ui.card(0).dial() && ui.card(1).dial() && overview.Card("storage").dial() &&
@@ -659,6 +675,103 @@ int RunSystemScreen() {
     }
     result.Expect(sweep.variants() == 120 && sweep.fits(),
                   "every Battery value and note variant fits (fresh and Last)");
+
+    // Power mode (batteryless host): every combination of source availability,
+    // watt magnitudes up to the u32 mW wire maximum, fresh and Last, fits the
+    // panel; switching between Battery and Power hides old widgets and leaks
+    // nothing in the LVGL pool.
+    FitSweep power_sweep(overview, "battery");
+    const proto::Availability avails[] = {
+        proto::Availability::kAvailable, proto::Availability::kUnsupported,
+        proto::Availability::kAbsent, proto::Availability::kTemporarilyUnavailable,
+        proto::Availability::kError};
+    const uint32_t watt_mws[] = {0u,          25'313u,     650'000u,   999'000u,
+                                 1'250'000u,  9'940'000u,  12'500'000u, UINT32_MAX};
+    for (const auto cpu_a : avails) {
+      for (const auto gpu_a : avails) {
+        for (const uint32_t age : {0u, 4'000u}) {
+          const bool both_ok =
+              cpu_a == proto::Availability::kAvailable && gpu_a == proto::Availability::kAvailable;
+          const std::vector<uint32_t> samples =
+              (cpu_a == proto::Availability::kAvailable || gpu_a == proto::Availability::kAvailable)
+                  ? std::vector<uint32_t>(std::begin(watt_mws), std::end(watt_mws))
+                  : std::vector<uint32_t>{0u};
+          for (const uint32_t mw : samples) {
+            proto::BatterySnapshot g;
+            g.charge_availability = proto::Availability::kAbsent;
+            g.condition_availability = proto::Availability::kAbsent;
+            g.power = proto::BatteryPowerSnapshot{
+                cpu_a, cpu_a == proto::Availability::kAvailable ? mw : 0u,
+                gpu_a, gpu_a == proto::Availability::kAvailable ? mw : 0u, age};
+            power_sweep.Check(1'100'000, {.battery = g});
+            if (both_ok && age == 4'000u && mw == 9'940'000u) {
+              const MetricCard& card = overview.Card("battery");
+              std::printf(
+                  "Power panel worst case: value \"%s\" %d px in %d px, detail \"%s\" %d px, "
+                  "watts \"%s\" %d px in %d px\n",
+                  lv_label_get_text(card.value_label()),
+                  TextWidth(card.value_label(), lv_label_get_text(card.value_label())),
+                  lv_obj_get_content_width(card.value_label()),
+                  lv_label_get_text(card.note_label()),
+                  TextWidth(card.note_label(), lv_label_get_text(card.note_label())),
+                  lv_label_get_text(card.gpu_value()),
+                  TextWidth(card.gpu_value(), lv_label_get_text(card.gpu_value())),
+                  lv_obj_get_content_width(card.gpu_value()));
+            }
+          }
+        }
+      }
+    }
+    result.Expect(power_sweep.variants() > 100 && power_sweep.fits(),
+                  "every Power panel text variant fits (fresh, Last, single-source, unavailable)");
+
+    // Runtime switch between Battery and Power mode: widgets toggle cleanly
+    // with no leftover visuals and no LVGL heap growth.
+    const MetricCard& panel = overview.Card("battery");
+    proto::BatterySnapshot bat;
+    bat.charge_availability = proto::Availability::kAvailable;
+    bat.charge_per_mille = 870;
+    bat.state = proto::BatteryState::kCharging;
+    bat.condition_availability = proto::Availability::kAvailable;
+    bat.max_capacity_per_mille = 910;
+    bat.condition = proto::BatteryCondition::kNormal;
+    proto::BatterySnapshot pwr;
+    pwr.charge_availability = proto::Availability::kAbsent;
+    pwr.condition_availability = proto::Availability::kAbsent;
+    pwr.power = proto::BatteryPowerSnapshot{proto::Availability::kAvailable, 25'313,
+                                            proto::Availability::kAvailable, 34'560, 100};
+    overview.Push(1'200'000, {.battery = bat});
+    overview.Render(1'200'000);
+    result.Expect(!lv_obj_has_flag(panel.cell(), LV_OBJ_FLAG_HIDDEN) &&
+                      lv_obj_has_flag(panel.power_icon(), LV_OBJ_FLAG_HIDDEN) &&
+                      lv_obj_has_flag(panel.gpu_name(), LV_OBJ_FLAG_HIDDEN) &&
+                      lv_obj_has_flag(panel.gpu_value(), LV_OBJ_FLAG_HIDDEN) &&
+                      !lv_obj_has_flag(panel.bar(), LV_OBJ_FLAG_HIDDEN) &&
+                      !lv_obj_has_flag(panel.meter(), LV_OBJ_FLAG_HIDDEN),
+                  "Battery mode shows cell, fill bar and health meter and hides power icon");
+    lv_mem_monitor_t before_switch, after_switch;
+    lv_mem_monitor(&before_switch);
+    for (int i = 0; i < 20; ++i) {
+      overview.Push(1'201'000 + i * 2000, {.battery = pwr});
+      overview.Render(1'201'000 + i * 2000);
+      overview.Push(1'202'000 + i * 2000, {.battery = bat});
+      overview.Render(1'202'000 + i * 2000);
+    }
+    lv_mem_monitor(&after_switch);
+    result.Expect(after_switch.free_size + 256 >= before_switch.free_size,
+                  "repeated Battery <-> Power mode switches do not leak LVGL memory");
+    overview.Push(1'250'000, {.battery = pwr});
+    overview.Render(1'250'000);
+    result.Expect(lv_obj_has_flag(panel.cell(), LV_OBJ_FLAG_HIDDEN) &&
+                      lv_obj_has_flag(panel.bar(), LV_OBJ_FLAG_HIDDEN) &&
+                      lv_obj_has_flag(panel.bolt(), LV_OBJ_FLAG_HIDDEN) &&
+                      lv_obj_has_flag(panel.meter(), LV_OBJ_FLAG_HIDDEN) &&
+                      !lv_obj_has_flag(panel.gpu_value(), LV_OBJ_FLAG_HIDDEN) &&
+                      !lv_obj_has_flag(panel.power_icon(), LV_OBJ_FLAG_HIDDEN) &&
+                      Has(panel.value_label(), "60W") && Has(panel.note_label(), "CPU + GPU") &&
+                      Has(panel.meter_caption(), "CPU") && Has(panel.meter_value(), "25W") &&
+                      Has(panel.gpu_name(), "GPU") && Has(panel.gpu_value(), "35W"),
+                  "Power mode shows power icon, watts and breakdown with no battery widgets");
   }
 
   // Network: each route kind (tunnel or not), coverage and channel up to the

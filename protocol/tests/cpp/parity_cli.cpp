@@ -77,7 +77,15 @@ std::string Body(const p::Decoded &d) {
           << g.time_remaining_min << ',' << g.charge_age_ms << ','
           << static_cast<int>(g.condition_availability) << ','
           << g.max_capacity_per_mille << ',' << static_cast<int>(g.condition)
-          << ',' << g.cycle_count << ',' << g.condition_age_ms;
+          << ',' << g.cycle_count << ',' << g.condition_age_ms << ',';
+      if (g.power) {
+        const auto &pw = *g.power;
+        out << static_cast<int>(pw.cpu_availability) << ',' << pw.cpu_mw << ','
+            << static_cast<int>(pw.gpu_availability) << ',' << pw.gpu_mw << ','
+            << pw.source_age_ms;
+      } else {
+        out << '-';
+      }
     }
     if (d.groups.agents) {
       const auto &g = *d.groups.agents;
