@@ -23,7 +23,8 @@ Commands:
   check <target>    Run formatting/lint/tests for the target.
   run <target>      Run the target (arguments after -- are passed through).
 
-Targets: firmware, simulator, host, macos, protocol, all
+Targets: firmware, simulator, host, macos, protocol, all,
+         hardware (the attached board, see docs/development.md)
 
 Examples:
   ./dev doctor
