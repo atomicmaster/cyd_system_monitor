@@ -7,18 +7,26 @@ _lanes() { echo firmware simulator host macos protocol; }
 _for_each_lane() {
   export CYD_IN_ALL=1
   local command="$1"
-  local lane script failed=0
+  local lane script status failed=0
   for lane in $(_lanes); do
     script="$(dirname "${BASH_SOURCE[0]}")/$lane.sh"
     echo "=== $command $lane ==="
+    # Bash ignores `set -e` in anything on the left of `||` or in an `if`, so a
+    # lane run that way would carry on past a failed step and pass. Run it as a
+    # plain command and read its status instead.
+    set +e
     (
+      set -e
       # shellcheck source=/dev/null
       source "$script"
       "$command"
-    ) || {
+    )
+    status=$?
+    set -e
+    if [[ $status -ne 0 ]]; then
       echo "!!! $command $lane failed" >&2
       failed=1
-    }
+    fi
   done
   return $failed
 }

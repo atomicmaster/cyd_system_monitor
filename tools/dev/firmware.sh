@@ -51,23 +51,14 @@ check() {
   require_tool ninja "brew install ninja" || return 1
   require_tool python3 "install Python 3" || return 1
   python3 "$(dev_root)/tools/dev/tests/test_sdkconfig_drift.py"
+  python3 "$(dev_root)/tools/dev/tests/test_check_all.py"
   _check_format
   python3 "$(_firmware_dir)/tools/test_generate_profile_header.py"
   local test_dir="$(_firmware_dir)/domain/tests"
   cmake -S "$test_dir" -B "$test_dir/build" -G Ninja
   cmake --build "$test_dir/build"
-  "$test_dir/build/firmware_domain_tests"
-  "$test_dir/build/firmware_domain_calibration_tests"
-  "$test_dir/build/firmware_domain_diagnostic_tests"
-  "$test_dir/build/firmware_domain_feasibility_tests"
-  "$test_dir/build/firmware_domain_capacity_tests"
-  "$test_dir/build/firmware_domain_host_state_tests"
-  "$test_dir/build/firmware_domain_host_link_tests"
-  "$test_dir/build/firmware_domain_display_settings_tests"
-  "$test_dir/build/firmware_domain_coverage_tests"
-  "$test_dir/build/firmware_domain_event_ring_tests"
-  "$test_dir/build/firmware_domain_radio_runner_tests"
-  "$test_dir/build/firmware_domain_hci_tests"
+  # Every test registered in CMake, so a new one cannot be built and never run.
+  ctest --test-dir "$test_dir/build" --output-on-failure
   run_parity_gate firmware
 }
 
