@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""The council's three replacements for the ble-churn/1 known-set, on the same traffic.
+"""The council's replacements for the ble-churn/1 known-set, on the same traffic.
 
 Companion to alert_rule_faults.py (same bucket model: one step is 1 s of BLE
 Observed Time). Built by the runner from each member's written rule text.
@@ -49,6 +49,34 @@ class LowerBoundBloom:
 
     def flags(self):  # (opening suspended, quiet withheld)
         return False, any(f.ones > 8192 for f in self.f)
+
+
+class ThreeFilters:
+    """Fable's rule with Astra's third filter: remembers 10 to 15 min, not 5 to 10."""
+
+    BYTES = 2048
+
+    def __init__(self):
+        self.f = [self.empty() for _ in range(3)]
+
+    def empty(self):
+        return Filter(self.BYTES * 8, 4)
+
+    def begin(self, now, warm):
+        if now % 300 == 1 and now > 1:
+            self.f = [self.empty(), *self.f[:2]]
+
+    def sight(self, a, now):
+        known = any(f.has(a) for f in self.f)
+        self.f[0].add(a)
+        return (not known, not known)
+
+    def flags(self):
+        return False, any(f.ones > self.BYTES * 4 for f in self.f)
+
+
+class ThreeSmallFilters(ThreeFilters):
+    BYTES = 1360
 
 
 class GuardedBloom:
@@ -147,7 +175,7 @@ def run(make, sightings, seconds, warm):
         held = held + 1 if L >= LOW else 0
         if state == "Low" and L >= MEDIUM and held >= HOLD:
             state = "Medium"
-            log.append(f"Medium {now}" + ("" if T >= MEDIUM * 0.9 else f" FALSE (true {T})"))
+            log.append(f"Medium {now}" + ("" if T >= MEDIUM else f" FALSE (true {T})"))
         if U >= RECOVER:
             quiet = paused = 0
         elif withheld:
@@ -212,8 +240,11 @@ SCENARIOS = {
     "boot burst repeated every 300 s, 200 a minute": (
         mix(*[flood(30000, 200 + 300 * i, 210 + 300 * i, tag=f"b{i}_") for i in range(12)], flood(200, 301)), 3600, 300),
     "slow pool 99 a minute, then 200 a minute": (mix(pool(99, 240), flood(200, 3000)), 4200, 0),
+    "1,000 devices, each heard every 450 s": (crowd(1000, 450), 3600, 0),
+    "400 phones, 200 a minute from 900 to 1500": (mix(phones(400, 20, 900), flood(200, 900, 1500)), 5400, 300),
 }
-DESIGNS = [("Astra", TwoBounds), ("Neon", GuardedBloom), ("Fable", LowerBoundBloom)]
+DESIGNS = [("Astra", TwoBounds), ("Neon", GuardedBloom), ("Fable", LowerBoundBloom),
+           ("3x2048", ThreeFilters), ("3x1360", ThreeSmallFilters)]
 
 
 def job(k):
