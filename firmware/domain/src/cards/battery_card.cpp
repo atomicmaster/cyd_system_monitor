@@ -112,12 +112,13 @@ MetricCardView MakePowerCard(const HostState& state, const BatteryMetricState& b
   view.dimmed = retained;
   const std::string prefix = retained ? "Last " : "";
 
+  if (cpu_ok) view.cpu_watts = FormatWatts(cpu_w);
+  if (gpu_ok) view.gpu_watts = FormatWatts(gpu_w);
   if (cpu_ok && gpu_ok) {
     // Sum the rounded component watts so the headline and breakdown never
     // disagree by 1 W on the same card.
     view.value = prefix + FormatWatts(cpu_w + gpu_w);
     view.detail = "CPU + GPU";
-    view.meter_caption = "CPU " + FormatWatts(cpu_w) + "  GPU " + FormatWatts(gpu_w);
   } else if (cpu_ok) {
     view.value = prefix + FormatWatts(cpu_w);
     view.detail = "CPU package";

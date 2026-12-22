@@ -52,6 +52,10 @@ class MetricCard {
   lv_obj_t* bolt() const { return bolt_; }
   lv_obj_t* cell() const { return cell_; }
   lv_obj_t* power_icon() const { return power_icon_; }
+  // Power: the second reading's name and watts; the first uses the meter
+  // line's caption and value.
+  lv_obj_t* gpu_name() const { return gpu_name_; }
+  lv_obj_t* gpu_value() const { return gpu_value_; }
   // Dial rate slots and rates rows: index 0 is the first rate, 1 the second.
   lv_obj_t* rate_value(int index) const { return rate_value_[index]; }
   lv_obj_t* rate_meter(int index) const { return rate_meter_[index]; }
@@ -84,6 +88,8 @@ class MetricCard {
   lv_obj_t* cell_ = nullptr;
   lv_obj_t* nub_ = nullptr;
   lv_obj_t* power_icon_ = nullptr;
+  lv_obj_t* gpu_name_ = nullptr;
+  lv_obj_t* gpu_value_ = nullptr;
   lv_obj_t* rate_slots_ = nullptr;  // dial: the container of the two slots
   lv_obj_t* rate_value_[2] = {};
   lv_obj_t* rate_meter_[2] = {};

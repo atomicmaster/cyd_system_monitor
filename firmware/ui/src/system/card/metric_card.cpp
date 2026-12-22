@@ -14,11 +14,18 @@ using firmware::domain::CardLayout;
 constexpr uint32_t kDimAnimationMs = 300;
 constexpr uint32_t kDecayAnimationMs = 800;
 constexpr int32_t kDialSize = 64;
-constexpr int32_t kDialTop = 13;
+constexpr int32_t kDialTop = 17;
+// Less than the other cards' 3, so the "g" of "Storage" clears the ring.
+constexpr int32_t kDialPadTop = 1;
 constexpr int32_t kDialWidth = 6;
 // Battery and rates panels: a 146x66 content area (154x74 card, 3 px padding,
 // 1 px border).
 constexpr int32_t kTextLeft = 56;  // battery value and detail, right of the cell
+// The power breakdown's fixed slots, so the line does not shift with the watts.
+constexpr int32_t kCpuValueX = 31;
+constexpr int32_t kGpuNameX = 74;
+constexpr int32_t kGpuValueX = 106;
+constexpr int32_t kPowerValueWidth = 40;
 constexpr int32_t kRowValueX = 18;
 constexpr int32_t kRowMeterX = 70;
 constexpr int32_t kLinkSlotWidth = 18;  // one link icon and its gap
@@ -144,6 +151,11 @@ lv_obj_t* Box(lv_obj_t* parent) {
   return box;
 }
 
+// Numbers are white so they read easily; words (causes, states) stay quiet.
+void SetNumberColor(lv_obj_t* label, bool number) {
+  lv_obj_set_style_text_color(label, theme::Color(number ? theme::kText : theme::kMuted), 0);
+}
+
 void SetMeter(lv_obj_t* meter, int32_t per_mille, bool decay) {
   lv_bar_set_value(meter, per_mille, decay ? LV_ANIM_ON : LV_ANIM_OFF);
 }
@@ -177,6 +189,7 @@ MetricCard::MetricCard(lv_obj_t* parent, int32_t width, int32_t height, Layout l
 void MetricCard::BuildDial(lv_color_t accent) {
   title_label_ = Line(root_);
   theme::StyleCaption(title_label_);
+  lv_obj_set_style_pad_top(root_, kDialPadTop, 0);
   // A 270-degree arc open at the bottom, like a gauge; the value sits in its
   // centre and the note (or the rate slots) in the opening below.
   lv_obj_t* holder = Box(root_);
@@ -201,7 +214,7 @@ void MetricCard::BuildDial(lv_color_t accent) {
   // "Last 62%" wraps onto two lines inside the ring rather than clipping.
   lv_label_set_long_mode(value_label_, LV_LABEL_LONG_WRAP);
   lv_obj_set_style_text_align(value_label_, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_set_style_text_color(value_label_, accent, 0);
+  lv_obj_set_style_text_color(value_label_, theme::Color(theme::kText), 0);
   lv_obj_center(value_label_);
 
   note_label_ = Line(root_);
@@ -223,7 +236,7 @@ void MetricCard::BuildDial(lv_color_t accent) {
   for (int i = 0; i < 2; ++i) {
     lv_label_set_text(Placed(rate_slots_, &lv_font_montserrat_12, colors[i], kLetterX[i], 0),
                       letters[i]);
-    rate_value_[i] = Placed(rate_slots_, &lv_font_montserrat_12, theme::kMuted, kValueX[i], 0, 32);
+    rate_value_[i] = Placed(rate_slots_, &lv_font_montserrat_12, theme::kText, kValueX[i], 0, 32);
   }
 }
 
@@ -286,6 +299,12 @@ void MetricCard::BuildBattery(lv_color_t accent) {
   meter_ = Meter(root_, 52, 53, 56, 5, theme::Color(theme::kViolet));
   meter_value_ = Placed(root_, &lv_font_montserrat_12, theme::kText, 110, 48, 36);
   lv_obj_set_style_text_align(meter_value_, LV_TEXT_ALIGN_RIGHT, 0);
+  // The power breakdown's second half; its first half is the meter line's
+  // caption and value, moved into fixed slots by UpdateBattery.
+  gpu_name_ = Placed(root_, &lv_font_montserrat_12, theme::kPowerGpu, kGpuNameX, 48);
+  lv_label_set_text_static(gpu_name_, "GPU");
+  gpu_value_ =
+      Placed(root_, &lv_font_montserrat_12, theme::kText, kGpuValueX, 48, kPowerValueWidth);
 }
 
 void MetricCard::BuildRates() {
@@ -355,6 +374,7 @@ void MetricCard::Update(const firmware::domain::MetricCardView& view) {
 void MetricCard::UpdateDial(const firmware::domain::MetricCardView& view, bool dim_changed) {
   lv_label_set_text(value_label_, view.value.c_str());
   lv_label_set_text(note_label_, view.note.c_str());
+  SetNumberColor(note_label_, view.has_value);
   const bool rates = view.rates.has_value();
   SetHidden(rate_slots_, !rates);
   SetHidden(note_label_, rates);
@@ -401,20 +421,45 @@ void MetricCard::UpdateBattery(const firmware::domain::MetricCardView& view, boo
                                small ? &lv_font_montserrat_14 : &lv_font_montserrat_18, 0);
     lv_obj_set_y(value_label_, small ? 3 : 0);
 
-    const bool line = !view.meter_caption.empty();
-    SetHidden(meter_caption_, !line);
+    // With both readings, each name in its colour before its watts; with one,
+    // the name is the detail line and the bottom line says why the other is
+    // missing.
+    const bool cpu = !view.cpu_watts.empty();
+    const bool gpu = !view.gpu_watts.empty();
+    const bool both = cpu && gpu;
+    const uint32_t name = cpu ? theme::kPowerCpu : theme::kPowerGpu;
+    lv_obj_set_style_text_color(note_label_, theme::Color(cpu != gpu ? name : theme::kMuted), 0);
+    SetHidden(meter_caption_, !both && view.meter_caption.empty());
     SetHidden(meter_, true);
-    SetHidden(meter_value_, true);
-    lv_label_set_text(meter_caption_, view.meter_caption.c_str());
-    lv_obj_set_width(meter_caption_, 146);
+    SetHidden(meter_value_, !both);
+    SetHidden(gpu_name_, !both);
+    SetHidden(gpu_value_, !both);
+    lv_label_set_text(meter_caption_, both ? "CPU" : view.meter_caption.c_str());
+    lv_obj_set_style_text_color(meter_caption_,
+                                theme::Color(both ? theme::kPowerCpu : theme::kMuted), 0);
+    lv_obj_set_width(meter_caption_, both ? kCpuValueX : 146);
+    lv_label_set_text(meter_value_, view.cpu_watts.c_str());
+    lv_obj_set_x(meter_value_, kCpuValueX);
+    lv_obj_set_width(meter_value_, kPowerValueWidth);
+    lv_obj_set_style_text_align(meter_value_, LV_TEXT_ALIGN_LEFT, 0);
+    lv_label_set_text(gpu_value_, view.gpu_watts.c_str());
     return;
   }
 
-  // Battery mode: restore the cell and 18 pt headline in case the panel
-  // previously showed power draw.
+  // Battery mode: restore the cell, the 18 pt headline and the meter line in
+  // case the panel previously showed power draw.
   SetHidden(cell_, false);
   SetHidden(nub_, false);
   SetHidden(power_icon_, true);
+  SetHidden(gpu_name_, true);
+  SetHidden(gpu_value_, true);
+  // A time left ("5h12m left") is a number; a state ("On AC") is not.
+  SetNumberColor(note_label_, view.has_value && !view.detail.empty() && view.detail[0] >= '0' &&
+                                  view.detail[0] <= '9');
+  SetNumberColor(meter_caption_, false);
+  lv_obj_set_x(meter_value_, 110);
+  lv_obj_set_width(meter_value_, 36);
+  lv_obj_set_style_text_align(meter_value_, LV_TEXT_ALIGN_RIGHT, 0);
   lv_obj_set_style_text_font(value_label_, &lv_font_montserrat_18, 0);
   lv_obj_set_y(value_label_, 0);
   // No value: an empty, faded outline and no fill, never a flat battery.

@@ -24,12 +24,17 @@ inline constexpr uint32_t kCyan = 0x22D3EE;
 inline constexpr uint32_t kViolet = 0xA78BFA;
 inline constexpr uint32_t kBlue = 0x60A5FA;
 inline constexpr uint32_t kTeal = 0x2DD4BF;
+inline constexpr uint32_t kGreen = 0x4ADE80;
 inline constexpr uint32_t kPink = 0xF472B6;
 inline constexpr uint32_t kMagenta = 0xE879F9;
 // The two rates of a pair: download and storage read first, upload and write
 // second (Network rows, Storage slots).
 inline constexpr uint32_t kRateFirst = kPink;
 inline constexpr uint32_t kRateSecond = kCyan;
+// The names of the two power readings. They tell CPU from GPU, not which
+// maker's part is fitted.
+inline constexpr uint32_t kPowerCpu = kBlue;
+inline constexpr uint32_t kPowerGpu = kGreen;
 // The agent mascots keep their own colours: Claude Code's terracotta crab
 // (the one deliberate orange outside Alerts, always with its shape) and the
 // monochrome Codex, Grok and OpenCode marks. Gemini is its own blue (not one

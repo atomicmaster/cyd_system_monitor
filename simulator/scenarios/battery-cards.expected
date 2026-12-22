@@ -41,24 +41,24 @@ last frame 2.9 s ago: still live
 power: first snapshot before a sample exists
   Power | -- | Unavailable | bar=0 | has_value=0 | dimmed=0 | power
 power: GPU live while CPU is temporarily unavailable
-  Power | 35W |  | bar=0 | has_value=1 | dimmed=0 | detail=GPU | power | meter=CPU Unavailable
+  Power | 35W |  | bar=0 | has_value=1 | dimmed=0 | detail=GPU | power | gpu=35W | meter=CPU Unavailable
 power: CPU package and GPU both live
-  Power | 60W |  | bar=0 | has_value=1 | dimmed=0 | detail=CPU + GPU | power | meter=CPU 25W  GPU 35W
+  Power | 60W |  | bar=0 | has_value=1 | dimmed=0 | detail=CPU + GPU | power | cpu=25W | gpu=35W
 power: transient gap stays in power mode
   Power | -- | Unavailable | bar=0 | has_value=0 | dimmed=0 | power
 power: CPU package only
-  Power | 25W |  | bar=0 | has_value=1 | dimmed=0 | detail=CPU package | power
+  Power | 25W |  | bar=0 | has_value=1 | dimmed=0 | detail=CPU package | power | cpu=25W
 power: CPU live while GPU read errored
-  Power | 25W |  | bar=0 | has_value=1 | dimmed=0 | detail=CPU package | power | meter=GPU Read error
+  Power | 25W |  | bar=0 | has_value=1 | dimmed=0 | detail=CPU package | power | cpu=25W | meter=GPU Read error
 power: GPU only
-  Power | 35W |  | bar=0 | has_value=1 | dimmed=0 | detail=GPU | power
+  Power | 35W |  | bar=0 | has_value=1 | dimmed=0 | detail=GPU | power | gpu=35W
 power: stale reading (age 3.5 s)
-  Power | Last 60W |  | bar=0 | has_value=1 | dimmed=1 | detail=CPU + GPU | power | meter=CPU 25W  GPU 35W
+  Power | Last 60W |  | bar=0 | has_value=1 | dimmed=1 | detail=CPU + GPU | power | cpu=25W | gpu=35W
 power: link lost retains Last watts
-  Power | Last 60W |  | bar=0 | has_value=1 | dimmed=1 | detail=CPU + GPU | power | meter=CPU 25W  GPU 35W
+  Power | Last 60W |  | bar=0 | has_value=1 | dimmed=1 | detail=CPU + GPU | power | cpu=25W | gpu=35W
 power: both sources unsupported/absent falls back to No battery
   Battery | -- | No battery | bar=0 | has_value=0 | dimmed=0
 switched back to battery host
   Battery | 75% |  | bar=750 | has_value=1 | dimmed=0 | detail=2h00m left | meter=Health 91% @910
 switched again to batteryless power host
-  Power | 222W |  | bar=0 | has_value=1 | dimmed=0 | detail=CPU + GPU | power | meter=CPU 42W  GPU 180W
+  Power | 222W |  | bar=0 | has_value=1 | dimmed=0 | detail=CPU + GPU | power | cpu=42W | gpu=180W
