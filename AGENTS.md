@@ -60,6 +60,6 @@ Run it only when a significant amount of change is complete, stable and passing 
 **Ask the owner before every run**, naming the scope and the models, so they can check there are enough credits. Start no reviewer until they agree.
 
 - **Look for:** instability (crashes, hangs, races, failed recovery), leaks (memory, handles, tasks, unbounded growth) and security vulnerabilities. Style is out of scope.
-- **OpenCode models:** `openrouter/moonshotai/kimi-k3.1-pro`, `openrouter/deepseek/deepseek-v4.1-flash-1214`, `zhipuai-coding-plan/glm-5.4`.
+- **OpenCode models:** `openrouter/moonshotai/kimi-k3.1-pro`, `openrouter/deepseek/deepseek-v4.1-flash-1214`, `openrouter/z-ai/glm-5.4`.
 - **How:** reviewers work read-only on the same commit, without seeing each other's findings. Each finding needs a location and a concrete way to trigger it.
 - **After:** the runner reproduces or traces each finding, fixes the real ones, and records in the ticket what stays open.
