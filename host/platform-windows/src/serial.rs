@@ -200,20 +200,25 @@ struct Transfer {
 
 /// An owned [`Transfer`] behind a raw pointer, because the kernel writes to it
 /// while an operation is pending and no Rust reference may claim it then. It
-/// stays put, and can be leaked if the driver never lets go of it.
-struct Slot(*mut Transfer);
+/// stays put, and is leaked if the driver never lets go of it.
+struct Slot {
+    /// Null once abandoned: that direction of the port is dead.
+    transfer: *mut Transfer,
+    /// An operation was started and its end not yet collected.
+    pending: bool,
+}
 
-// SAFETY: a slot owns its transfer. The raw pointers in OVERLAPPED are only used
-// by the kernel, between the start and the end of one operation, which both
-// happen within one `&mut` call. Nothing in it is tied to the thread that made
-// it.
+// SAFETY: a slot owns its transfer, and nothing in it is tied to the thread
+// that made it. The kernel cancels an operation whose thread ends, which reads
+// as one that finished empty.
 unsafe impl Send for Slot {}
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        if !self.0.is_null() {
+        // Leaked rather than freed under the kernel; `Io` ends operations first.
+        if !self.transfer.is_null() && !self.pending {
             // SAFETY: from `Box::into_raw`, freed once, with nothing pending.
-            drop(unsafe { Box::from_raw(self.0) });
+            drop(unsafe { Box::from_raw(self.transfer) });
         }
     }
 }
@@ -226,146 +231,47 @@ impl Slot {
         if event.is_null() {
             return Err(io::Error::last_os_error());
         }
-        Ok(Slot(Box::into_raw(Box::new(Transfer {
+        let transfer = Box::new(Transfer {
             overlapped: OVERLAPPED::default(),
             // SAFETY: a fresh, valid handle that nothing else owns.
             event: unsafe { OwnedHandle::from_raw_handle(event) },
             buffer: [0; CHUNK],
-        }))))
-    }
-
-    /// The transfer, or an error once it was abandoned: the port is dead.
-    fn get(&self) -> io::Result<*mut Transfer> {
-        if self.0.is_null() {
-            return Err(stuck());
-        }
-        Ok(self.0)
-    }
-
-    /// Leaks the transfer, for an operation the driver would not end.
-    fn abandon(&mut self) {
-        self.0 = null_mut();
-    }
-
-    /// The buffer, while nothing is pending.
-    fn buffer(&mut self) -> io::Result<&mut [u8; CHUNK]> {
-        let transfer = self.get()?;
-        // SAFETY: a live transfer; `Io::transfer` returns only when nothing is
-        // pending or after abandoning it.
-        Ok(unsafe { &mut (*transfer).buffer })
-    }
-}
-
-/// How an operation ended.
-enum End {
-    /// It finished, or was cancelled after moving this many bytes.
-    Done(usize),
-    /// The wait ran out and nothing was moved.
-    TimedOut,
-}
-
-#[derive(Clone, Copy)]
-enum Direction {
-    Read,
-    Write,
-}
-
-/// Bounded reads and writes on any handle opened for overlapped I/O: a serial
-/// port, or a named pipe in the tests.
-struct Io {
-    handle: OwnedHandle,
-    read: Slot,
-    write: Slot,
-}
-
-impl Io {
-    fn new(handle: OwnedHandle) -> io::Result<Io> {
-        Ok(Io {
-            handle,
-            read: Slot::new()?,
-            write: Slot::new()?,
+        });
+        Ok(Slot {
+            transfer: Box::into_raw(transfer),
+            pending: false,
         })
     }
 
-    fn handle(&self) -> HANDLE {
-        self.handle.as_raw_handle()
+    fn live(&self) -> io::Result<*mut Transfer> {
+        if self.transfer.is_null() {
+            return Err(stuck());
+        }
+        Ok(self.transfer)
     }
 
-    fn read_timeout(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        let want = buf.len().min(CHUNK);
-        let deadline = Instant::now() + timeout;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match self.transfer(Direction::Read, want, left)? {
-                End::TimedOut => return Ok(0),
-                End::Done(0) => {
-                    // Finished empty before the wait ran out: ask again.
-                    if left.is_zero() {
-                        return Ok(0);
-                    }
-                    std::thread::sleep(left.min(Duration::from_millis(1)));
-                }
-                End::Done(count) => {
-                    buf[..count].copy_from_slice(&self.read.buffer()?[..count]);
-                    return Ok(count);
-                }
-            }
-        }
+    /// The buffer, which is ours only while nothing is pending.
+    fn buffer(&mut self) -> io::Result<&mut [u8; CHUNK]> {
+        let transfer = self.live()?;
+        assert!(!self.pending, "the kernel is using this buffer");
+        // SAFETY: a live transfer that the kernel does not use now.
+        Ok(unsafe { &mut (*transfer).buffer })
     }
 
-    fn write_all(&mut self, mut bytes: &[u8], limit: Duration) -> io::Result<()> {
-        let deadline = Instant::now() + limit;
-        while !bytes.is_empty() {
-            let count = bytes.len().min(CHUNK);
-            self.write.buffer()?[..count].copy_from_slice(&bytes[..count]);
-            let left = deadline.saturating_duration_since(Instant::now());
-            let written = match self.transfer(Direction::Write, count, left)? {
-                End::Done(written) => written,
-                // Never sent again: the driver may have taken some of it.
-                End::TimedOut => return Err(write_timeout()),
-            };
-            bytes = &bytes[written..];
-            if !bytes.is_empty() && Instant::now() >= deadline {
-                return Err(write_timeout());
-            }
-            if written == 0 {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        }
-        Ok(())
-    }
-
-    /// Runs one operation on the first `length` bytes of its buffer and waits
-    /// at most `wait`. On return the kernel no longer uses the buffer, or it
-    /// has been leaked.
-    fn transfer(&mut self, direction: Direction, length: usize, wait: Duration) -> io::Result<End> {
-        let handle = self.handle();
-        let slot = match direction {
-            Direction::Read => &mut self.read,
-            Direction::Write => &mut self.write,
-        };
-        let transfer = slot.get()?;
-        // SAFETY: a live transfer with nothing pending yet. Only the raw
-        // pointers are used from here until the operation has ended.
-        let (event, overlapped, buffer) = unsafe {
-            let event = (*transfer).event.as_raw_handle();
+    /// Starts an operation on the first `length` bytes of the buffer.
+    fn start(&mut self, handle: HANDLE, direction: Direction, length: usize) -> io::Result<()> {
+        let transfer = self.live()?;
+        assert!(!self.pending && length <= CHUNK);
+        // SAFETY: a live transfer with nothing pending. Only raw pointers to it
+        // are used from here until the operation's end is collected. It stays
+        // where it is until then, and `length` fits the buffer.
+        let started = unsafe {
             (*transfer).overlapped = OVERLAPPED {
-                hEvent: event,
+                hEvent: (*transfer).event.as_raw_handle(),
                 ..Default::default()
             };
-            (
-                event,
-                &raw mut (*transfer).overlapped,
-                (&raw mut (*transfer).buffer).cast::<u8>(),
-            )
-        };
-        // SAFETY: `length` is at most the buffer's size. The buffer and the
-        // OVERLAPPED stay where they are, and this function does not let them
-        // go before the operation has ended.
-        let started = unsafe {
+            let overlapped = &raw mut (*transfer).overlapped;
+            let buffer = (&raw mut (*transfer).buffer).cast::<u8>();
             match direction {
                 Direction::Read => ReadFile(handle, buffer, length as u32, null_mut(), overlapped),
                 Direction::Write => {
@@ -380,48 +286,150 @@ impl Io {
                 return Err(io_error(error));
             }
         }
+        self.pending = true;
+        Ok(())
+    }
+
+    /// Waits at most `wait` for the pending operation. `None` leaves it
+    /// pending; otherwise the bytes it moved.
+    fn finish(&mut self, handle: HANDLE, wait: Duration) -> io::Result<Option<usize>> {
+        let transfer = self.live()?;
         // Rounded up, so a wait under a millisecond is not zero.
         let millis = wait.as_nanos().div_ceil(1_000_000);
         let millis = u32::try_from(millis).map_or(INFINITE - 1, |m| m.min(INFINITE - 1));
-        // SAFETY: `event` stays open while `transfer` lives.
-        let waited = unsafe { WaitForSingleObject(event, millis) };
-        let cancelled = waited != WAIT_OBJECT_0;
-        let wait_error = (cancelled && waited != WAIT_TIMEOUT).then(io::Error::last_os_error);
-        if cancelled {
-            // SAFETY: both are live. A failure means the operation has already
-            // ended, which the next wait sees.
-            unsafe { CancelIoEx(handle, overlapped) };
-            let grace = CANCEL_GRACE.as_millis() as u32;
-            // SAFETY: as above.
-            if unsafe { WaitForSingleObject(event, grace) } != WAIT_OBJECT_0 {
-                // The kernel may still write here at any later time.
-                slot.abandon();
-                return Err(stuck());
-            }
+        // SAFETY: the event is not written while an operation is pending, and
+        // stays open while the transfer lives.
+        match unsafe { WaitForSingleObject((*transfer).event.as_raw_handle(), millis) } {
+            WAIT_OBJECT_0 => {}
+            WAIT_TIMEOUT => return Ok(None),
+            _ => return Err(io::Error::last_os_error()),
         }
+        self.pending = false;
         let mut count = 0;
         // SAFETY: the operation has signalled its event, so this does not
         // block, and `count` is writable.
-        let ok = unsafe { GetOverlappedResult(handle, overlapped, &mut count, 0) };
-        // SAFETY: no preconditions; only used when the call above failed.
-        let error = if ok == 0 {
-            unsafe { GetLastError() }
-        } else {
-            0
-        };
-        if let Some(error) = wait_error {
-            return Err(error);
+        let ok =
+            unsafe { GetOverlappedResult(handle, &raw mut (*transfer).overlapped, &mut count, 0) };
+        if ok != 0 {
+            return Ok(Some((count as usize).min(CHUNK)));
         }
-        let count = (count as usize).min(length);
-        // Bytes that arrived between the timeout and the cancel are kept.
-        match ok {
-            0 if cancelled && error == ERROR_OPERATION_ABORTED => Ok(match count {
-                0 => End::TimedOut,
-                _ => End::Done(count),
-            }),
-            0 => Err(io_error(error)),
-            _ => Ok(End::Done(count)),
+        // SAFETY: no preconditions; read straight after the failed call.
+        match unsafe { GetLastError() } {
+            // Cancelled, by us or because its thread ended. A count is not to be
+            // trusted: no data is copied to the buffer of a failed read. On a
+            // removed device the next operation fails to start.
+            ERROR_OPERATION_ABORTED => Ok(Some(0)),
+            error => Err(io_error(error)),
         }
+    }
+
+    /// Ends a pending operation. If the driver will not let go, the transfer is
+    /// leaked, because the kernel may still write to it at any later time.
+    fn cancel(&mut self, handle: HANDLE) {
+        if !self.pending {
+            return;
+        }
+        // SAFETY: both are live. A failure means the operation has already
+        // ended, which the wait sees.
+        unsafe { CancelIoEx(handle, &raw mut (*self.transfer).overlapped) };
+        let _ = self.finish(handle, CANCEL_GRACE);
+        if self.pending {
+            self.transfer = null_mut();
+            self.pending = false;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Direction {
+    Read,
+    Write,
+}
+
+/// Bounded reads and writes on any handle opened for overlapped I/O: a serial
+/// port, or a named pipe in the tests.
+///
+/// A read that finds nothing in time stays pending, and the next call collects
+/// it: bytes cannot fall between a timeout and a cancel, and a quiet link does
+/// not cancel ten reads a second in a driver that may handle that badly.
+struct Io {
+    handle: OwnedHandle,
+    read: Slot,
+    /// What of the read buffer has arrived and not been handed out.
+    unread: std::ops::Range<usize>,
+    write: Slot,
+}
+
+impl Drop for Io {
+    fn drop(&mut self) {
+        let handle = self.handle();
+        self.read.cancel(handle);
+        self.write.cancel(handle);
+    }
+}
+
+impl Io {
+    fn new(handle: OwnedHandle) -> io::Result<Io> {
+        Ok(Io {
+            handle,
+            read: Slot::new()?,
+            unread: 0..0,
+            write: Slot::new()?,
+        })
+    }
+
+    fn handle(&self) -> HANDLE {
+        self.handle.as_raw_handle()
+    }
+
+    fn read_timeout(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let handle = self.handle();
+        let deadline = Instant::now() + timeout;
+        while self.unread.is_empty() {
+            if !self.read.pending {
+                self.read.start(handle, Direction::Read, CHUNK)?;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.read.finish(handle, left)? {
+                None => return Ok(0),
+                // Finished empty before the wait ran out: ask again.
+                Some(0) if left.is_zero() => return Ok(0),
+                Some(0) => std::thread::sleep(left.min(Duration::from_millis(1))),
+                Some(count) => self.unread = 0..count,
+            }
+        }
+        let count = buf.len().min(self.unread.len());
+        let from = self.unread.start;
+        buf[..count].copy_from_slice(&self.read.buffer()?[from..from + count]);
+        self.unread.start += count;
+        Ok(count)
+    }
+
+    fn write_all(&mut self, mut bytes: &[u8], limit: Duration) -> io::Result<()> {
+        let handle = self.handle();
+        let deadline = Instant::now() + limit;
+        while !bytes.is_empty() {
+            let count = bytes.len().min(CHUNK);
+            self.write.buffer()?[..count].copy_from_slice(&bytes[..count]);
+            self.write.start(handle, Direction::Write, count)?;
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Some(written) = self.write.finish(handle, left)? else {
+                // Never sent again: the driver may have taken some of it.
+                self.write.cancel(handle);
+                return Err(write_timeout());
+            };
+            bytes = &bytes[written.min(count)..];
+            if !bytes.is_empty() && Instant::now() >= deadline {
+                return Err(write_timeout());
+            }
+            if written == 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -516,7 +524,38 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_reads_lose_no_bytes() {
+    fn bytes_that_arrive_between_reads_are_kept_and_handed_out_in_order() {
+        let (mut io, mut peer) = pair(4096);
+        let mut buf = [0; 4];
+        assert_eq!(io.read_timeout(&mut buf, Duration::ZERO).unwrap(), 0);
+        peer.write_all(b"abcdef").unwrap();
+        let mut got = Vec::new();
+        while got.len() < 6 {
+            let n = io.read_timeout(&mut buf, Duration::from_secs(5)).unwrap();
+            assert!(n > 0);
+            got.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(got, b"abcdef");
+    }
+
+    #[test]
+    fn a_read_outlives_the_thread_that_started_it() {
+        // Windows cancels a thread's pending operations when it ends.
+        let (mut io, mut peer) = pair(4096);
+        let mut io = thread::spawn(move || {
+            assert_eq!(io.read_timeout(&mut [0; 4], Duration::ZERO).unwrap(), 0);
+            io
+        })
+        .join()
+        .unwrap();
+        peer.write_all(b"ok").unwrap();
+        let mut buf = [0; 4];
+        let n = io.read_timeout(&mut buf, Duration::from_secs(5)).unwrap();
+        assert_eq!(&buf[..n], b"ok");
+    }
+
+    #[test]
+    fn reads_that_time_out_lose_no_bytes() {
         const TOTAL: usize = 4000;
         let (mut io, mut peer) = pair(4096);
         let writer = thread::spawn(move || {

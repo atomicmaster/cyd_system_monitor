@@ -194,7 +194,12 @@ pub fn scan_counted(uid: u32, home: &str) -> Option<(Vec<ProcessRecord>, usize)>
         }
         same_user += 1;
         if let Some(path) = resolved_path(pid, home) {
-            records.push(ProcessRecord { uid, pid, path });
+            records.push(ProcessRecord {
+                uid,
+                pid,
+                path,
+                age_ms: None,
+            });
         }
     }
     Some((records, same_user))

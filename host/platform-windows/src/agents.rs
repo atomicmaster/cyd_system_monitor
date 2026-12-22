@@ -205,14 +205,17 @@ fn resolved_path(process: &OwnedHandle, roots: &WindowsRoots) -> Option<String> 
 /// process running from a slow volume cannot block the scan. Windows reports a
 /// program started through a junction by its real path (seen on the development
 /// PC), so a path that does not match as reported would not match once resolved
-/// either; Codex's junction spelling is a row too in case that ever differs.
+/// either, except one with short (8.3) names, which is resolved to find out;
+/// Codex's junction spelling is a row too in case that ever differs.
 fn resolve_candidate(
     raw: &str,
     roots: &WindowsRoots,
     resolve: impl FnOnce(&str) -> Option<String>,
 ) -> Option<String> {
-    roots.identify(raw)?;
-    resolve(raw)
+    if roots.identify(raw).is_none() && !raw.contains('~') {
+        return None;
+    }
+    resolve(raw).filter(|path| roots.identify(path).is_some())
 }
 
 /// One process of a snapshot.
@@ -283,7 +286,8 @@ fn walk(uid: u32, roots: &WindowsRoots, count_all: bool) -> Option<(Vec<ProcessR
         if started.elapsed() > budget {
             return None;
         }
-        let candidate = is_agent_file_name(&entry.name);
+        // A program started by its short (8.3) path is listed by its short name.
+        let candidate = is_agent_file_name(&entry.name) || entry.name.contains('~');
         if !candidate && !count_all {
             continue;
         }
@@ -299,7 +303,12 @@ fn walk(uid: u32, roots: &WindowsRoots, count_all: bool) -> Option<(Vec<ProcessR
         else {
             continue;
         };
-        records.push(ProcessRecord { uid, pid, path });
+        records.push(ProcessRecord {
+            uid,
+            pid,
+            path,
+            age_ms: created(process.as_raw_handle()).and_then(age_ms),
+        });
     }
     Some((records, same_user))
 }
@@ -315,6 +324,17 @@ fn created(process: HANDLE) -> Option<u64> {
     let ok = unsafe { GetProcessTimes(process, &mut creation, &mut exit, &mut kernel, &mut user) };
     (ok != 0)
         .then(|| (u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
+}
+
+/// How long ago `created` was, by the clock that also stamps files.
+fn age_ms(created: u64) -> Option<u64> {
+    // From 1601, where FILETIMEs start, to 1970.
+    const EPOCH_MS: u64 = 11_644_473_600_000;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    let now_ms = u64::try_from(now.as_millis()).ok()? + EPOCH_MS;
+    Some(now_ms.saturating_sub(created / 10_000))
 }
 
 /// Walks up from this process's parent, at most eight levels, to the first
@@ -542,6 +562,26 @@ mod tests {
             Some(claude.to_owned())
         );
         assert_eq!(resolve_candidate(claude, &roots, |_| None), None);
+        // A short path can be one of ours, or not.
+        let short = r"C:\Users\TESTER~1\LOCAL~1\bin\claude.exe";
+        let long = |to: &'static str| move |_: &str| Some(to.to_owned());
+        assert_eq!(
+            resolve_candidate(short, &roots, long(claude)),
+            Some(claude.to_owned())
+        );
+        assert_eq!(
+            resolve_candidate(short, &roots, long(r"C:\other\claude.exe")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_process_age_is_measured_from_its_creation() {
+        // SAFETY: a pseudo handle that needs no closing.
+        let created = created(unsafe { GetCurrentProcess() }).unwrap();
+        let age = age_ms(created).unwrap();
+        assert!(age < 10 * 60_000, "{age}");
+        assert!(age_ms(created - 50_000_000).unwrap() >= age + 5_000);
     }
 
     #[test]

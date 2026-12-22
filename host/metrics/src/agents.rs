@@ -79,6 +79,9 @@ pub struct ProcessRecord {
     pub uid: u32,
     pub pid: i32,
     pub path: String,
+    /// How long ago the process started, where the collector knows. Windows
+    /// soon gives a pid to another process, so there it must.
+    pub age_ms: Option<u64>,
 }
 
 /// Longest resolved path considered; anything longer is rejected, not truncated.
@@ -519,6 +522,10 @@ pub struct HookRecord {
 /// killed mid-turn) counts as idle. Tool calls refresh it.
 pub const HOOK_BUSY_TIMEOUT_MS: u64 = 15 * 60_000;
 
+/// The process list and the event files are read one after the other, so an
+/// event may look this much older than the process that wrote it.
+const HOOK_AGE_SLACK_MS: u64 = 1_000;
+
 /// The event file name for a process of `agent`: `<slug>-<pid>`, such as
 /// `claude-4242`.
 pub fn hook_file_name(agent: Agent, pid: i32) -> String {
@@ -575,13 +582,18 @@ fn from_hooks<A: Allowlist + ?Sized>(
     allowlist: &A,
     hooks: &[HookRecord],
 ) -> AgentState {
-    let running = |pid: i32| {
+    // An event older than its process is from an earlier one with the same pid.
+    let own = |hook: &HookRecord| {
         records.iter().any(|r| {
-            r.uid == current_uid && r.pid == pid && allowlist.identify(&r.path) == Some(agent)
+            r.uid == current_uid
+                && r.pid == hook.pid
+                && allowlist.identify(&r.path) == Some(agent)
+                && r.age_ms
+                    .is_none_or(|age| hook.age_ms <= age.saturating_add(HOOK_AGE_SLACK_MS))
         })
     };
     let mut reported = false;
-    for hook in hooks.iter().filter(|h| h.agent == agent && running(h.pid)) {
+    for hook in hooks.iter().filter(|h| h.agent == agent && own(h)) {
         reported = true;
         if hook.activity == HookActivity::Busy && hook.age_ms < HOOK_BUSY_TIMEOUT_MS {
             return AgentState::Busy;
@@ -606,6 +618,7 @@ mod tests {
             uid,
             pid: 1,
             path: path.to_string(),
+            age_ms: None,
         }
     }
 
@@ -620,6 +633,7 @@ mod tests {
             uid: UID,
             pid,
             path: path.to_string(),
+            age_ms: None,
         }
     }
 
@@ -689,6 +703,15 @@ mod tests {
             activity(&foreign, &[hook(Agent::Grok, 30, HookActivity::Busy, 0)]),
             [0, 0, 0, 0, 0]
         );
+        // A report from before the process started is another process's.
+        let young = [ProcessRecord {
+            age_ms: Some(5_000),
+            ..proc(40, CLAUDE)
+        }];
+        for (age, expected) in [(4_000, 2), (5_100, 2), (60_000, 1)] {
+            let report = hook(Agent::Claude, 40, HookActivity::Busy, age);
+            assert_eq!(activity(&young, &[report])[1], expected, "{age}");
+        }
         // Busy past the timeout is idle.
         assert_eq!(
             activity(

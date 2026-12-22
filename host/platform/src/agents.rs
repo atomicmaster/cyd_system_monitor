@@ -324,6 +324,7 @@ mod tests {
             uid: UID,
             pid: 1,
             path: path.to_string(),
+            age_ms: None,
         }
     }
 

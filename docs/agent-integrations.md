@@ -67,7 +67,7 @@ The allowlist is `host/metrics/src/agents/windows.rs`, rooted in the profile, Lo
 
 Not recognised: `node.exe` and npm's `.cmd` and `.ps1` launchers, the programs bundled with the VS Code extensions, a program an updater has renamed while it runs, and an agent run as administrator that the Host may not open.
 
-The scan limits are those of macOS. A scan takes about 3 ms on the development PC (about 290 processes). The hook's walk to its agent stops at a parent created after its child, because Windows reuses process numbers.
+The scan limits are those of macOS. A scan takes about 3 ms on the development PC (about 290 processes). The hook's walk to its agent stops at a parent created after its child, because Windows reuses process numbers. For the same reason an event file older than its process is ignored.
 
 ## Busy and idle: activity events (every agent)
 

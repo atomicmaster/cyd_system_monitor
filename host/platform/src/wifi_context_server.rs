@@ -418,9 +418,11 @@ mod tests {
         fn connect(dir: &Path) -> Self {
             let s = Stream::connect(dir, SOCKET_NAME).unwrap();
             let wait = Duration::from_secs(2);
-            // Fails on macOS (EINVAL) once the server has closed its end, as it
+            // macOS refuses (EINVAL) once the server has closed its end, as it
             // does at once for a stranger; reads then end without a timeout.
-            let _ = s.set_timeouts(wait, wait);
+            if let Err(e) = s.set_timeouts(wait, wait) {
+                assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{e}");
+            }
             Client(s)
         }
         fn read_line(&mut self) -> String {

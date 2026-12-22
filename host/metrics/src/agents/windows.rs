@@ -504,6 +504,7 @@ mod tests {
             uid: 1,
             pid: 4,
             path: format!(r"{PROFILE}\.local\bin\claude.exe"),
+            age_ms: None,
         };
         let records = [record];
         assert_eq!(classify(&records, 0, &roots()), [AgentState::NotRunning; 5]);
