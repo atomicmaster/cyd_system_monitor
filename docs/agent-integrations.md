@@ -48,6 +48,27 @@ Deliberately not recognised: `/opt/homebrew/bin/grok` and any other `grok` outsi
 
 Cost on the development Mac (437 same-user processes of about 700): a scan takes 6-17 ms (debug build), run inline on the `collect` call at most once every 5 s; the 1 s loop is otherwise a cache read.
 
+### Windows
+
+The collector `host/platform-windows/src/agents.rs` lists processes with `CreateToolhelp32Snapshot`, opens only those whose file name is on the allowlist (`PROCESS_QUERY_LIMITED_INFORMATION`), keeps those whose token belongs to the Host's user, and resolves the path from `QueryFullProcessImageNameW`. The file name only narrows the search; identity is the whole path. No command line, environment, working directory or window title is read, and a path on a network drive is never touched.
+
+The allowlist is `host/metrics/src/agents/windows.rs`, rooted in the profile, LocalAppData and RoamingAppData Known Folders. Matching ignores ASCII case, segment by segment; version segments are as strict as on macOS. "Verified" rows were found as files on a Windows 11 x86_64 PC; only Claude was also seen running.
+
+| Agent | Resolved path | Status |
+| --- | --- | --- |
+| Codex | `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe` | Verified: a junction into the next row |
+| Codex | `~\.codex\packages\{standalone,app-server-daemon}\releases\<semver>-x86_64-pc-windows-msvc\bin\codex.exe` | Verified; `-aarch64-` unverified |
+| Codex | `%APPDATA%\npm\node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe` | Verified: the native program that npm's launcher starts |
+| Claude | `~\.local\bin\claude.exe` | Verified, running |
+| Grok Build | `~\.grok\bin\grok.exe` | Verified |
+| Grok Build | `~\.grok\downloads\grok-<semver>-windows-x86_64` | Verified; with `.exe` unverified |
+| Gemini (`agy`) | `%LOCALAPPDATA%\agy\bin\agy.exe` | Verified |
+| OpenCode | `%APPDATA%\npm\node_modules\{@opencode\cli,opencode-ai}\bin\opencode.exe`, and the `windows-x64` and `windows-x64-baseline` platform packages nested in each | Verified |
+
+Not recognised: `node.exe` and npm's `.cmd` and `.ps1` launchers, the programs bundled with the VS Code extensions, a program an updater has renamed while it runs, and an agent run as administrator that the Host may not open.
+
+The scan limits are those of macOS. A scan takes about 3 ms on the development PC (about 290 processes). The hook's walk to its agent stops at a parent created after its child, because Windows reuses process numbers.
+
 ## Busy and idle: activity events (every agent)
 
 Busy and idle are never inferred from CPU use. An earlier CPU heuristic (busy at 1% of one core) could not tell an agent waiting on a slow tool or the network from an idle one, and Claude Code's idle CPU sat too close to its working CPU, so it was removed. Instead, each agent's own lifecycle hooks report its state through one shared channel:

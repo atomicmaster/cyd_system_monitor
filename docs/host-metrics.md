@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: CC-BY-SA-4.0 -->
 
-# Host Metric contract for macOS MVP
+# Host Metric contract
 
 The macOS adapter runs in the logged-in Operator's per-user LaunchAgent. Ordinary collection requires no root, Full Disk Access, Accessibility, or Screen Recording permission. Apple GPU/ANE Activity Diagnostics and the fixed-purpose privileged helper are deferred to V2 and are not MVP collection or installation requirements.
 
@@ -20,6 +20,26 @@ The macOS adapter runs in the logged-in Operator's per-user LaunchAgent. Ordinar
 | Battery charge/state | Current charge and charging state, or absent on hosts without a battery | Public IOPowerSources API | 30 s or power change |
 | Battery condition | Best-effort maximum capacity and condition with source age | Defensive parsing of `system_profiler SPPowerDataType -json` | 1 h |
 | Agent Activity | Exact same-user resolved-binary-path matches for Codex, Claude, Grok Build, Gemini (`agy`), and OpenCode; activity remains unknown without an adapter signal | `libproc` (`proc_listallpids`, `proc_pidinfo`, `proc_pidpath`), plus the event files the agents' hooks write | 5 s |
+
+## Windows sources
+
+The metrics, cadences and availability rules above apply on Windows too ([ADR 0029](adr/0029-support-windows-behind-one-platform-crate.md)). The sources are in `host/platform-windows`; none needs administrator rights.
+
+| Host Metric | Windows source | Difference from macOS |
+|---|---|---|
+| CPU use | `GetSystemTimes`; kernel time includes idle time, which is taken out | None |
+| Physical RAM Occupied | `GlobalMemoryStatusEx`: total minus available | "Available" includes the standby cache, so reclaimable cache is left out. The value is close to Task Manager's "In use", and lower than macOS would report for the same load |
+| Root disk capacity | `GetDiskFreeSpaceExW` on the volume that holds the Windows directory | None |
+| Disk read/write rate | `IOCTL_DISK_PERFORMANCE` of every physical disk | Disks on a virtual bus (mounted images, Storage Spaces) are left out because their traffic is counted on the disks below |
+| Interfaces and addresses | `GetIfTable2`, `GetIpForwardTable2`, `GetIpInterfaceTable` | Filter rows are dropped. Default routes are ordered by route plus interface metric; a pair of `/1` routes, which some VPNs add, ranks before them |
+| Network RX/TX rate | The 64-bit counters of `GetIfTable2` | A default route on a virtual switch, bridge or team with the MAC address of a connected adapter counts as that adapter |
+| Host Station Identity | The current address of the active WiFi interface in `GetIfTable2` | None |
+| Host WiFi band/channel, Current WiFi BSS | None yet | Unavailable until something implements the [provider](wifi-context-provider.md) on Windows |
+| Battery charge/state | `GetSystemPowerStatus` | No time to full while charging |
+| Battery condition | None | Unsupported with a battery, absent without one |
+| Agent Activity | `CreateToolhelp32Snapshot`, the token's user, `QueryFullProcessImageNameW` | Its own [allowlist](agent-integrations.md#windows) |
+
+Sample ages use `QueryInterruptTime`, which keeps counting while the computer sleeps.
 
 ## V2 Apple Activity Diagnostics
 
@@ -50,4 +70,7 @@ The daemon supplies Host Station Identity and link state without Location permis
 - [64-bit interface data](https://developer.apple.com/documentation/kernel/if_data64)
 - [IOPowerSources](https://developer.apple.com/documentation/iokit/iopowersources_h)
 - [Metal GPU counter scope](https://developer.apple.com/documentation/metal/gpu-counters-and-counter-sample-buffers)
+- [GetIfTable2](https://learn.microsoft.com/windows/win32/api/netioapi/nf-netioapi-getiftable2)
+- [MEMORYSTATUSEX](https://learn.microsoft.com/windows/win32/api/sysinfoapi/ns-sysinfoapi-memorystatusex)
+- [SYSTEM_POWER_STATUS](https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-system_power_status)
 - [Launch Agent model](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)
