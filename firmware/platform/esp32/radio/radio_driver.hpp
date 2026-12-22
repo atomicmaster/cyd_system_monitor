@@ -38,6 +38,7 @@ class Esp32RadioDriver final : public domain::RadioDriver {
   domain::DriverResult StopWifi() override;
   domain::DriverResult StartBle() override;
   domain::DriverResult StopBle() override;
+  domain::DriverResult TakeWindowFault() override;
   domain::WakeReason WaitUntilUs(uint64_t deadline_us) override;
   void Yield() override;
   void DrainEvents() override;

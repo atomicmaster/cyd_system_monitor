@@ -110,6 +110,22 @@ int main() {
     ledger.ClearFault(Radio::kWifi);
     Expect(MakeCoverageView(scheduler, ledger, 820).wifi.state == RadioState::kObserving,
            "clearing the fault restores the coverage state");
+
+    // Turning a radio off hides its faults, except that it would not turn off.
+    const ObservationConfig both_off{.wifi_enabled = false, .ble_enabled = false};
+    ledger.SetFault(Radio::kWifi, "start (-1)");
+    view = MakeCoverageView(both_off, ledger, 820);
+    Expect(view.wifi.state == RadioState::kOperatorDisabled && view.host_only,
+           "a disabled radio's ordinary fault is not shown");
+    ledger.SetFault(Radio::kWifi, "stop (-3)", true);
+    view = MakeCoverageView(both_off, ledger, 820);
+    Expect(view.wifi.state == RadioState::kFault && view.wifi.note == "stop (-3)",
+           "a receiver that will not stop is never shown as off");
+    Expect(!view.host_only, "a receiver stuck on means more than Host metrics is running");
+    ledger.ClearFault(Radio::kWifi);
+    view = MakeCoverageView(both_off, ledger, 820);
+    Expect(view.wifi.state == RadioState::kOperatorDisabled && view.host_only,
+           "once it stops, the radio is off");
   }
 
   // The status bar gives each radio its own slot. A slot's state distinguishes

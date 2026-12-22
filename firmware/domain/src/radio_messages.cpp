@@ -51,10 +51,10 @@ RadioMessage RadioMessage::WindowReported(const WindowReport& report) {
   return message;
 }
 
-RadioMessage RadioMessage::Fault(Radio radio, FaultOp op, int32_t code) {
+RadioMessage RadioMessage::Fault(Radio radio, FaultOp op, int32_t code, bool receiver_on) {
   RadioMessage message;
   message.kind = RadioMessageKind::kFault;
-  message.fault = {radio, op, code};
+  message.fault = {radio, op, code, receiver_on};
   return message;
 }
 

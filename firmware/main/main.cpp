@@ -428,7 +428,8 @@ void PumpRadio() {
         break;
       case domain::RadioMessageKind::kFault:
         g_radio.ledger.SetFault(message.fault.radio,
-                                domain::FaultText(message.fault.op, message.fault.code));
+                                domain::FaultText(message.fault.op, message.fault.code),
+                                message.fault.receiver_on);
         break;
       case domain::RadioMessageKind::kFaultCleared:
         g_radio.ledger.ClearFault(message.cleared_radio);

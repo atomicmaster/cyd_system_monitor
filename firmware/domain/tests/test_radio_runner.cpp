@@ -109,6 +109,12 @@ class FakeDriver : public RadioDriver {
   DriverResult StopWifi() override { return Stop(0); }
   DriverResult StartBle() override { return Start(1, start_ble_cost_us); }
   DriverResult StopBle() override { return Stop(1); }
+  DriverResult TakeWindowFault() override {
+    if (window_faults.empty()) return {};
+    const DriverResult fault = window_faults.front();
+    window_faults.pop_front();
+    return fault;
+  }
 
   WakeReason WaitUntilUs(uint64_t deadline_us) override {
     waits.push_back(deadline_us);
@@ -166,6 +172,7 @@ class FakeDriver : public RadioDriver {
   int spurious_control_wakes = 0;
   std::deque<ScriptedStart> start_results[2];
   std::deque<DriverResult> stop_results[2];
+  std::deque<DriverResult> window_faults;  // one per window that stopped
   std::map<uint32_t, uint32_t> drops;
   uint32_t unattributed = 0;
   std::optional<std::pair<uint64_t, ControlRequest>> scheduled;
@@ -845,9 +852,37 @@ int main() {
     rig.Steps(1);  // the control applies; the retried stop fails again
     Expect(rig.sink.Count(RadioMessageKind::kFaultCleared) == 0 && rig.driver.starts[1] == 0,
            "disabling a radio whose receiver is stuck on keeps its fault");
+    const size_t stuck = rig.sink.IndexOf(RadioMessageKind::kFault);
+    Expect(rig.sink.messages[stuck].fault.receiver_on, "its fault says the receiver is on");
     rig.Steps(1);  // the retry works
     Expect(rig.sink.Count(RadioMessageKind::kFaultCleared) == 1,
            "the stuck radio's fault clears once its stop succeeds");
+  }
+
+  // A receiver that broke during its dwell and was then stopped: it is off, so
+  // the next window runs, but this one proves nothing.
+  {
+    Rig rig({.wifi_enabled = false});
+    rig.driver.window_faults = {{}, {false, FaultOp::kHardwareError, 5}, {}};
+    rig.Steps(3);
+    const auto reports = rig.sink.Reports();
+    Expect(reports.size() == 3 && reports[0].end == WindowEnd::kCompleted &&
+               EligibleForQuiet(reports[0]),
+           "a healthy window is evidence");
+    Expect(reports.size() == 3 && reports[1].end == WindowEnd::kDriverFault &&
+               reports[1].observed_ms == 0 && !EligibleForQuiet(reports[1]),
+           "a window whose receiver broke is a fault with no observed time");
+    const size_t fault = rig.sink.IndexOf(RadioMessageKind::kFault);
+    Expect(rig.sink.Count(RadioMessageKind::kFault) == 1 &&
+               rig.sink.messages[fault].fault.op == FaultOp::kHardwareError &&
+               rig.sink.messages[fault].fault.code == 5 &&
+               !rig.sink.messages[fault].fault.receiver_on,
+           "the fault is reported, with the receiver off");
+    Expect(rig.driver.starts[1] == 3 && rig.driver.stops[1] == 3,
+           "the next window starts at once: the receiver is not treated as stuck");
+    Expect(reports.size() == 3 && reports[2].end == WindowEnd::kCompleted &&
+               rig.sink.Count(RadioMessageKind::kFaultCleared) == 1,
+           "a clean window clears the fault");
   }
 
   // A step cannot spin forever on wakes that do not move the clock.

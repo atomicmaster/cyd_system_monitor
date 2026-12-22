@@ -183,11 +183,13 @@ class CoverageLedger {
   static constexpr size_t kMaxGaps = 16;
   void Record(const WindowReport& report);
   // A radio's driver failed to initialise or run; surfaced for later
-  // Operational Alert integration. Cleared by ClearFault.
-  void SetFault(Radio radio, std::string reason);
+  // Operational Alert integration. Cleared by ClearFault. `receiver_on` says
+  // the receiver would not stop, which outranks an operator's "off".
+  void SetFault(Radio radio, std::string reason, bool receiver_on = false);
   void ClearFault(Radio radio);
   const RadioTotals& totals(Radio radio) const { return totals_[Index(radio)]; }
   const std::string& fault(Radio radio) const { return faults_[Index(radio)]; }
+  bool receiver_stuck_on(Radio radio) const { return stuck_on_[Index(radio)]; }
   const std::deque<CoverageGap>& gaps() const { return gaps_; }
   // Total observed time across every reported window, gap windows' partial
   // time included. Display only: observed-quiet recovery must consume eligible
@@ -200,6 +202,7 @@ class CoverageLedger {
   static size_t Index(Radio radio) { return radio == Radio::kWifi ? 0 : 1; }
   std::array<RadioTotals, 2> totals_;
   std::array<std::string, 2> faults_;
+  std::array<bool, 2> stuck_on_{};
   std::deque<CoverageGap> gaps_;
 };
 
@@ -225,7 +228,7 @@ struct CoverageView {
   // The radio whose Observation Window is current or most recently reported
   // (fresh reports only); nullopt when neither radio has one.
   std::optional<Radio> current;
-  // Both radios disabled: only Host metrics are monitored.
+  // Both radios disabled, and really off: only Host metrics are monitored.
   bool host_only = false;
   uint32_t wifi_revisit_ms = 0;
 };

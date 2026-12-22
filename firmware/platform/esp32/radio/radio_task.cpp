@@ -99,7 +99,10 @@ class QueueRadioSink final : public domain::RadioSink {
       const auto radio = i == 0 ? domain::Radio::kWifi : domain::Radio::kBle;
       const auto code =
           static_cast<int32_t>(std::min<uint32_t>(lost_[i], std::numeric_limits<int32_t>::max()));
-      if (!Send(domain::RadioMessage::Fault(radio, domain::FaultOp::kReportQueueOverflow, code))) {
+      // Losing reports does not turn off a receiver the runner could not stop.
+      const bool receiver_on = runner_fault_active_[i] && runner_fault_[i].fault.receiver_on;
+      if (!Send(domain::RadioMessage::Fault(radio, domain::FaultOp::kReportQueueOverflow, code,
+                                            receiver_on))) {
         return;
       }
       lost_[i] = 0;

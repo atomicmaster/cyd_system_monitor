@@ -99,21 +99,25 @@ DriverResult RadioRunner::StopReceiver(Radio radio) {
   return result;
 }
 
-void RadioRunner::NoteFault(Radio radio, const DriverResult& result) {
+void RadioRunner::NoteFault(Radio radio, const DriverResult& result, bool receiver_on) {
   const size_t i = Index(radio);
   clean_windows_[i] = 0;
-  if (fault_active_[i] && fault_op_[i] == result.op && fault_code_[i] == result.code) return;
+  if (fault_active_[i] && fault_op_[i] == result.op && fault_code_[i] == result.code &&
+      fault_receiver_on_[i] == receiver_on) {
+    return;
+  }
   fault_active_[i] = true;
   fault_op_[i] = result.op;
   fault_code_[i] = result.code;
-  sink_.Emit(RadioMessage::Fault(radio, result.op, result.code));
+  fault_receiver_on_[i] = receiver_on;
+  sink_.Emit(RadioMessage::Fault(radio, result.op, result.code, receiver_on));
 }
 
 void RadioRunner::NoteStopFailure(Radio radio, const DriverResult& result) {
   stuck_ = radio;
   stop_retry_at_us_ = SaturatingAdd(driver_.NowUs(), kStopRetryBackoffUs);
   next_start_us_.reset();
-  NoteFault(radio, result);
+  NoteFault(radio, result, /*receiver_on=*/true);
 }
 
 void RadioRunner::ClearFault(Radio radio) {
@@ -261,6 +265,7 @@ void RadioRunner::FinishWindow(OpenWindow& open, std::optional<ControlRequest> p
   const uint64_t rx_start_us = open.rx_start_us;
   const bool started = open.started;
   bool faulted = open.faulted;
+  bool trusted = true;  // the receiver worked, as far as anyone knows, all window
   const size_t self = Index(window.radio);
   // The measured interval closes before the stop is issued.
   const uint64_t rx_end_us = driver_.NowUs();
@@ -268,17 +273,22 @@ void RadioRunner::FinishWindow(OpenWindow& open, std::optional<ControlRequest> p
   if (started) {
     driver_.EndWindow();
     const DriverResult stopped = StopReceiver(window.radio);
+    const DriverResult health = stopped.ok ? driver_.TakeWindowFault() : DriverResult{};
     driver_.DrainEvents();
     if (!stopped.ok) {
       NoteStopFailure(window.radio, stopped);
       faulted = true;
+    } else if (!health.ok) {
+      NoteFault(window.radio, health);
+      faulted = true;
+      trusted = false;
     }
   }
   report.dropped_events = SaturatingAdd32(
       SaturatingAdd32(driver_.TakeDrops(report.window_id), driver_.TakeUnattributed()),
       std::exchange(carried_drops_, 0));
 
-  if (started) {
+  if (started && trusted) {
     const uint64_t begin = std::max(rx_start_us, start_us);
     const uint64_t end = std::min(rx_end_us, deadline_us);
     if (end > begin) {

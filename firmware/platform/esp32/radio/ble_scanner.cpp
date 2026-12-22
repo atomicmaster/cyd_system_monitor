@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "ble_scanner.hpp"
 
+#include <utility>
+
 namespace firmware::platform::esp32::radio {
 
 namespace {
@@ -77,19 +79,23 @@ DriverResult BleScanner::SetScan(bool enable) {
     } else if (result.code == CommandResult::Code::kRejected &&
                result.detail == kHciCommandDisallowed) {
       // Disabling a scan that is not running: it is off, which is what was asked.
+      // Nobody else turns it off, so it did not scan for all of the window.
       stop_already_off_.fetch_add(1, std::memory_order_relaxed);
       scanning_ = false;
+      window_fault_ = Map(result, FaultOp::kStop);
       return {};
     }
   }
   if (result.code == CommandResult::Code::kNeedsReset) {
     // The window is lost either way; recovering now leaves the next one clean.
     RecoverController();
+    if (!enable) window_fault_ = Map(result, FaultOp::kStop);
   }
   return Map(result, enable ? FaultOp::kStart : FaultOp::kStop);
 }
 
 DriverResult BleScanner::Start() {
+  window_fault_ = {};
   if (!init_result_.ok) return init_result_;
   uint8_t hardware_error = 0;
   if (transport_.TakeHardwareError(&hardware_error)) {
@@ -110,8 +116,21 @@ DriverResult BleScanner::Stop() {
   const DriverResult disabled = SetScan(false);
   if (!scanning_) return {};
   RecoverController();
-  if (!scanning_) return {};
+  if (!scanning_) {
+    window_fault_ = disabled.ok ? Failed(FaultOp::kStop, kCodeControllerReset) : disabled;
+    return {};
+  }
   return disabled.ok ? Failed(FaultOp::kStop, kCodeControllerReset) : disabled;
+}
+
+DriverResult BleScanner::TakeWindowFault() {
+  uint8_t hardware_error = 0;
+  if (transport_.TakeHardwareError(&hardware_error)) {
+    // Even if stopping already took a reset: which came first is not known.
+    RecoverController();
+    window_fault_ = Failed(FaultOp::kHardwareError, hardware_error);
+  }
+  return std::exchange(window_fault_, {});
 }
 
 void BleScanner::OnReport(const domain::hci::Report& report, uint64_t arrival_us, void* context) {

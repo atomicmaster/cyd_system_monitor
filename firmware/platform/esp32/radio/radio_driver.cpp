@@ -44,6 +44,11 @@ domain::DriverResult Esp32RadioDriver::StartBle() {
 
 domain::DriverResult Esp32RadioDriver::StopBle() { return ble_.Stop(); }
 
+domain::DriverResult Esp32RadioDriver::TakeWindowFault() {
+  // Only the Bluetooth controller reports breaking on its own.
+  return window_radio_ == domain::Radio::kBle ? ble_.TakeWindowFault() : domain::DriverResult{};
+}
+
 domain::WakeReason Esp32RadioDriver::WaitUntilUs(uint64_t deadline_us) {
   TickType_t ticks = portMAX_DELAY;
   if (deadline_us != std::numeric_limits<uint64_t>::max()) {

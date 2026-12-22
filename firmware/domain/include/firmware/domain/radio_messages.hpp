@@ -56,6 +56,8 @@ struct FaultMessage {
   Radio radio = Radio::kWifi;
   FaultOp op = FaultOp::kStart;
   int32_t code = 0;  // driver-specific error code
+  // The receiver would not stop: it may be on even if the operator turned it off.
+  bool receiver_on = false;
 };
 
 // The effective configuration the radio task applied, as plain data.
@@ -81,7 +83,7 @@ struct RadioMessage {
 
   static RadioMessage WindowStarted(const WindowStartedMessage& started);
   static RadioMessage WindowReported(const WindowReport& report);
-  static RadioMessage Fault(Radio radio, FaultOp op, int32_t code);
+  static RadioMessage Fault(Radio radio, FaultOp op, int32_t code, bool receiver_on = false);
   static RadioMessage FaultCleared(Radio radio);
   static RadioMessage ConfigApplied(const ConfigAppliedMessage& config);
 };

@@ -126,18 +126,23 @@ void CoverageLedger::Record(const WindowReport& report) {
   }
 }
 
-void CoverageLedger::SetFault(Radio radio, std::string reason) {
+void CoverageLedger::SetFault(Radio radio, std::string reason, bool receiver_on) {
   faults_[Index(radio)] = std::move(reason);
+  stuck_on_[Index(radio)] = receiver_on;
 }
 
-void CoverageLedger::ClearFault(Radio radio) { faults_[Index(radio)].clear(); }
+void CoverageLedger::ClearFault(Radio radio) {
+  faults_[Index(radio)].clear();
+  stuck_on_[Index(radio)] = false;
+}
 
 namespace {
 
 RadioCoverageView MakeRadioView(bool enabled, const RadioTotals& totals, const std::string& fault,
-                                uint32_t revisit_ms, uint64_t now_ms) {
+                                bool stuck_on, uint32_t revisit_ms, uint64_t now_ms) {
   RadioCoverageView view;
-  if (!enabled) {
+  // "Off" is a claim about the receiver, not about the setting.
+  if (!enabled && !stuck_on) {
     view.state = RadioState::kOperatorDisabled;
     return view;
   }
@@ -174,7 +179,9 @@ CoverageView MakeCoverageView(const ObservationConfig& given, const CoverageLedg
                               uint64_t now_ms, std::optional<ActiveWindow> active) {
   const ObservationConfig config = NormalizeConfig(given);
   CoverageView view;
-  view.host_only = !config.wifi_enabled && !config.ble_enabled;
+  view.host_only = !config.wifi_enabled && !config.ble_enabled &&
+                   !ledger.receiver_stuck_on(Radio::kWifi) &&
+                   !ledger.receiver_stuck_on(Radio::kBle);
   view.wifi_revisit_ms = WifiRevisitFor(config);
   // A radio's own window repeats every wifi revisit / channels; BLE's window
   // comes round once per WiFi dwell when both are on.
@@ -182,10 +189,12 @@ CoverageView MakeCoverageView(const ObservationConfig& given, const CoverageLedg
       std::min<uint64_t>(config.wifi_enabled ? uint64_t{config.wifi_dwell_ms} + config.ble_window_ms
                                              : config.ble_window_ms,
                          UINT32_MAX));
-  view.wifi = MakeRadioView(config.wifi_enabled, ledger.totals(Radio::kWifi),
-                            ledger.fault(Radio::kWifi), view.wifi_revisit_ms, now_ms);
-  view.ble = MakeRadioView(config.ble_enabled, ledger.totals(Radio::kBle),
-                           ledger.fault(Radio::kBle), ble_revisit, now_ms);
+  view.wifi =
+      MakeRadioView(config.wifi_enabled, ledger.totals(Radio::kWifi), ledger.fault(Radio::kWifi),
+                    ledger.receiver_stuck_on(Radio::kWifi), view.wifi_revisit_ms, now_ms);
+  view.ble =
+      MakeRadioView(config.ble_enabled, ledger.totals(Radio::kBle), ledger.fault(Radio::kBle),
+                    ledger.receiver_stuck_on(Radio::kBle), ble_revisit, now_ms);
   if (active) {
     // A later report supersedes this window. An overdue unreported window
     // still supplies the newest channel, but is no longer current.

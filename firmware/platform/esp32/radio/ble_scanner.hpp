@@ -32,6 +32,10 @@ class BleScanner {
 
   domain::DriverResult Start();
   domain::DriverResult Stop();
+  // Why the window Stop just closed cannot be trusted: the controller raised a
+  // Hardware Error, had to be reset to stop, or was found not scanning. Resets a
+  // controller that raised an error, so the next window starts clean.
+  domain::DriverResult TakeWindowFault();
 
   // Scan disables the controller refused with Command Disallowed (0x0C): the scan
   // was already off, which counts as stopped. Read by the console.
@@ -57,6 +61,7 @@ class BleScanner {
   // A scan enable reached the controller and neither a completed disable nor a
   // controller cycle has happened since.
   bool scanning_ = false;
+  domain::DriverResult window_fault_;  // what Stop found; ok when nothing
   std::atomic<uint32_t> stop_already_off_{0};
 };
 

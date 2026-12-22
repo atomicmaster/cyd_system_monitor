@@ -35,9 +35,9 @@ struct DriverResult {
 // Start is followed by a Stop for the same radio, as it may have enabled
 // receive), then, only if Start succeeded, BeginWindow; WaitUntilUs; EndWindow
 // at the moment the measured interval closes, BEFORE it issues Stop; Stop;
-// DrainEvents; TakeDrops and TakeUnattributed. The platform's receive callback
-// must push an event only while a window is open and only if its timestamp lies
-// in [start_us, deadline_us] of that window; anything else (no open window, or a
+// TakeWindowFault if that Stop succeeded; DrainEvents; TakeDrops and TakeUnattributed. The
+// platform's receive callback must push an event only while a window is open and only if its
+// timestamp lies in [start_us, deadline_us] of that window; anything else (no open window, or a
 // timestamp outside the interval) is an outside-window arrival: it is counted
 // by the platform if it likes and never pushed. In particular, frames that
 // arrive after EndWindow, such as while a failed Stop is being retried, are
@@ -64,6 +64,11 @@ class RadioDriver {
   virtual DriverResult StopWifi() = 0;
   virtual DriverResult StartBle() = 0;
   virtual DriverResult StopBle() = 0;
+  // Whether the receiver worked for the whole window that Stop just closed.
+  // Stop only says that it is off now: a controller that broke during the dwell
+  // and was reset to stop it is off, but what it heard proves nothing. Such a
+  // window is reported as a fault with no observed time. Clears the fault.
+  virtual DriverResult TakeWindowFault() { return {}; }
   // Blocks until `deadline_us` (returning at once if it has passed), or until
   // the control source has something. UINT64_MAX waits for control only. The
   // runner re-checks NowUs() after kDeadline and waits again if the deadline
@@ -170,8 +175,8 @@ class RadioRunner {
   void RetryStop();
   DriverResult StopReceiver(Radio radio);
   // Records a fault, and tells the app loop when it first appears or its
-  // (op, code) changes.
-  void NoteFault(Radio radio, const DriverResult& result);
+  // (op, code, receiver_on) changes.
+  void NoteFault(Radio radio, const DriverResult& result, bool receiver_on = false);
   // A receiver that would not stop: fail closed until it does.
   void NoteStopFailure(Radio radio, const DriverResult& result);
   // Ends a fault the app loop was told about.
@@ -191,6 +196,7 @@ class RadioRunner {
   std::array<bool, 2> fault_active_{};
   std::array<FaultOp, 2> fault_op_{};
   std::array<int32_t, 2> fault_code_{};
+  std::array<bool, 2> fault_receiver_on_{};
   // Consecutive clean windows since the radio's last fault; WiFi's fault clears
   // after one clean pass over the channel plan, BLE's after one window.
   std::array<uint32_t, 2> clean_windows_{};
