@@ -17,11 +17,12 @@ use hostcore::control::{request, simple_request};
 use hostcore::daemon::{Clock, Daemon, DaemonConfig, PortDiscovery, PortOpener, StartError};
 use hostcore::hooks::{HookReport, HooksProbe};
 use hostcore::identity::Identity;
-use hostcore::link::{Channel, ConnectOptions, Link, Progress};
+use hostcore::link::{Channel, ConnectOptions, Link, LinkError, Progress};
 use hostcore::logging::Logger;
 use platform::ipc::Stream;
 use protocol::{decode, Message, MessageType};
 use protocol::{CommandOperation, CommandResult};
+use transport::client::Refusal;
 
 const PORT: &str = "/dev/cu.usbserial-FAKE";
 
@@ -42,6 +43,8 @@ struct DeviceProcess {
     paired: bool,
     seen: bool,
     phase: u32,
+    /// The `hosts=` field: the remembered computers' labels, in hex.
+    hosts: String,
     pushes: u64,
     /// The board's UART: `false` is the ASCII dev console (frames are text
     /// to it), `true` once it has seen a `CYD:LINK` line, until a reset.
@@ -90,6 +93,7 @@ impl DeviceProcess {
                 self.paired = field("paired") == "1";
                 self.seen = field("seen") == "1";
                 self.phase = field("phase").parse().unwrap();
+                self.hosts = field("hosts").into();
                 return;
             }
         }
@@ -191,6 +195,7 @@ impl FakeDevice {
                 paired: false,
                 seen: false,
                 phase: 0,
+                hosts: String::new(),
                 pushes: 0,
                 link_mode: false,
                 line: Vec::new(),
@@ -254,6 +259,15 @@ impl FakeDevice {
             .lock()
             .unwrap()
             .command(&format!("CONFIRM {}", u8::from(accept)));
+    }
+
+    /// The Operator removes the last connected computer by touch.
+    fn forget_latest(&self) {
+        self.process.lock().unwrap().command("FORGET 0");
+    }
+
+    fn hosts(&self) -> String {
+        self.process.lock().unwrap().hosts.clone()
     }
 
     fn state(&self) -> (bool, bool, u64) {
@@ -990,24 +1004,13 @@ fn a_declined_pairing_is_an_explicit_refusal_and_parks_the_port() {
     assert_eq!(number(&rig.status(), "sessions"), 1, "not retried");
 }
 
-/// One display moves from computer A to B and back, each time by asking on the
-/// new computer and confirming on the display.
+/// One display moves from computer A to B by a touch, and back to A without one.
 #[test]
-fn a_display_switches_between_computers_by_touch() {
+fn a_display_moves_back_to_a_computer_it_remembers_without_a_touch() {
     let mut a = Rig::new("switch-a");
     a.pair();
     a.daemon.take().unwrap().shutdown();
 
-    let ask_and_confirm = |rig: &Rig| {
-        assert!(rig
-            .ask(&simple_request("pair_start"))
-            .contains("\"ok\":true"));
-        rig.wait_status("a matching code", |s| field(s, "pairing_code") != "null");
-        rig.device.confirm(true);
-        rig.wait_status("paired_connected", |s| {
-            field(s, "state") == "paired_connected" && field(s, "snapshots") != "0"
-        });
-    };
     let start = |name: &str, dir: &Path| Rig {
         dir: dir.to_owned(),
         device: a.device.clone(),
@@ -1017,16 +1020,66 @@ fn a_display_switches_between_computers_by_touch() {
 
     let b_dir = temp_dir("switch-b");
     let mut b = start("daemon b", &b_dir);
-    b.wait_status("pairing_required", |s| {
-        field(s, "state") == "pairing_required"
-    });
-    ask_and_confirm(&b);
+    b.pair();
     b.daemon.take().unwrap().shutdown();
+    assert_eq!(a.device.hosts().split(',').count(), 2);
 
-    // A still knows the display, which no longer knows A.
     let back = start("daemon a again", &a.dir);
-    back.wait_status("the refusal", |s| detail(s).contains("another computer"));
-    ask_and_confirm(&back);
+    let status = back.wait_status("A without a touch", |s| {
+        field(s, "state") == "paired_connected" && field(s, "snapshots") != "0"
+    });
+    assert_eq!(field(&status, "pairing_code"), "null");
+}
+
+#[test]
+fn the_daemon_tells_the_display_this_computers_name() {
+    let rig = Rig::new("name");
+    rig.pair();
+    let name = transport::client::wire_name(&platform::computer::hostname());
+    assert!(
+        !name.is_empty(),
+        "this computer has no usable name to test with"
+    );
+    // Never printed: a host name often holds a person's name.
+    assert!(rig.device.hosts() == to_hex(name.as_bytes()));
+}
+
+#[test]
+fn a_computer_removed_while_connected_stops_until_the_operator_pairs_again() {
+    let rig = Rig::new("removed");
+    rig.pair();
+    rig.wait_status("snapshots", |s| field(s, "snapshots") != "0");
+
+    rig.device.forget_latest();
+    let status = rig.wait_status("the removal", |s| field(s, "state") == "pairing_required");
+    assert!(detail(&status).contains("does not remember"), "{status}");
+    assert!(detail(&status).contains("cyd-host pair"), "{status}");
+    assert!(status.contains("\"metrics\":{}"), "no stale summary");
+    // Parked: nothing more is sent and the port is not opened again.
+    let (_, _, pushes) = rig.device.state();
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert_eq!(rig.device.state().2, pushes, "nothing more was sent");
+    let status = rig.status();
+    assert_eq!(field(&status, "state"), "pairing_required");
+    assert_eq!(number(&status, "sessions"), 1);
+
+    // A replug tries the stored display once; it says the same, and no prompt.
+    rig.device.unplug();
+    rig.wait_status("the loss", |s| field(s, "state") == "no_device");
+    rig.device.plug();
+    rig.wait_status("the refusal again", |s| {
+        number(s, "sessions") == 2
+            && field(s, "state") == "pairing_required"
+            && detail(s).contains("does not remember")
+    });
+    assert_eq!(rig.device.phase(), 1, "no prompt on the display");
+
+    assert!(rig
+        .ask(&simple_request("pair_start"))
+        .contains("\"ok\":true"));
+    rig.wait_status("a matching code", |s| field(s, "pairing_code") != "null");
+    rig.device.confirm(true);
+    rig.wait_status("paired again", |s| field(s, "state") == "paired_connected");
 }
 
 #[test]
@@ -1090,12 +1143,8 @@ fn the_daemon_will_not_start_without_a_usable_home_for_its_directories() {
     }
 }
 
-#[test]
-fn a_command_sent_right_after_connecting_is_not_mistaken_for_a_restart() {
-    // `cyd-host unpair` and `reset-calibration` connect and send one command
-    // without a serve loop. The boot text the handshake already swallowed
-    // (the port opening resets the board) is not "text in a live session".
-    let device = FakeDevice::new();
+/// Pairs a `Link` with a fresh scripted display, without a daemon.
+fn linked(device: &Arc<FakeDevice>) -> Link {
     device.plug();
     let channel = Handle(device.clone()).open(PORT).unwrap();
     let mut identity = Identity {
@@ -1103,7 +1152,7 @@ fn a_command_sent_right_after_connecting_is_not_mistaken_for_a_restart() {
         device: None,
     };
     let confirmer = device.clone();
-    let mut link = Link::connect_with(
+    let link = Link::connect_with(
         channel,
         &mut identity,
         ConnectOptions {
@@ -1122,6 +1171,30 @@ fn a_command_sent_right_after_connecting_is_not_mistaken_for_a_restart() {
     )
     .expect("pairs");
     assert!(identity.device.is_some());
+    link
+}
+
+/// `cyd-host unpair` or `reset-calibration` on a computer removed meanwhile.
+#[test]
+fn a_command_to_a_display_that_removed_this_computer_reports_the_refusal() {
+    let device = FakeDevice::new();
+    let mut link = linked(&device);
+    device.forget_latest();
+    for _ in 0..2 {
+        assert!(matches!(
+            link.command(CommandOperation::Unpair),
+            Err(LinkError::Refused(Refusal::NotPairedWithYou))
+        ));
+    }
+}
+
+#[test]
+fn a_command_sent_right_after_connecting_is_not_mistaken_for_a_restart() {
+    // `cyd-host unpair` and `reset-calibration` connect and send one command
+    // without a serve loop. The boot text the handshake already swallowed
+    // (the port opening resets the board) is not "text in a live session".
+    let device = FakeDevice::new();
+    let mut link = linked(&device);
     // The reply takes a moment: the first read after the command is empty.
     device.quiet_reads.store(1, Ordering::SeqCst);
     assert_eq!(

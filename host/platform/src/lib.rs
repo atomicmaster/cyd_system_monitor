@@ -26,4 +26,4 @@ pub mod wifi_context_server;
 
 #[cfg(windows)]
 pub use os::background;
-pub use os::{files, lock, paths, ports, random, serial, signals, user};
+pub use os::{computer, files, lock, paths, ports, random, serial, signals, user};

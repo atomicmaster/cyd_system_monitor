@@ -200,6 +200,8 @@ cyd-host unpair|reset-calibration --port ...                       # recovery co
 ```
 
 First pairing needs a touch on the display within 60 s; see `docs/tickets/TB02.md` for the operator steps.
+The display remembers up to five computers and connects to any of them without a
+touch; with five stored, pairing another also asks which one to remove.
 
 ## Board sessions
 

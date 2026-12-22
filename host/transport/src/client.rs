@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use protocol::{
     decode, encode_control, encode_groups, CommandBody, CommandOperation, CommandResult,
     ControlBody, Envelope, Error, FrameStream, HelloBody, Message, MessageType, PairBody, Snapshot,
+    MAX_HOST_NAME_BYTES,
 };
 
 const ZERO: [u8; 16] = [0; 16];
@@ -26,6 +27,29 @@ pub const LINK_LINE: &[u8] = b"\nCYD:LINK\n";
 /// length such as `07 fe` would otherwise hide every frame behind it until
 /// 2,048 bytes arrived.
 pub const PARTIAL_FRAME_IDLE: Duration = Duration::from_millis(250);
+
+/// The name `Pair` carries for a computer whose system calls it `hostname`:
+/// its first DNS label as printable ASCII, at most [`MAX_HOST_NAME_BYTES`]
+/// long. Each run of other characters becomes one `-`. Empty (no name is sent)
+/// when nothing usable is left.
+pub fn wire_name(hostname: &str) -> String {
+    let mut name = String::new();
+    let mut in_run = false;
+    for c in hostname.split('.').next().unwrap_or_default().chars() {
+        let printable = matches!(c, ' '..='~');
+        if printable {
+            name.push(c);
+        } else if !in_run {
+            name.push('-');
+        }
+        in_run = !printable;
+    }
+    let edge = |c: char| c == ' ' || c == '-';
+    let mut name = name.trim_matches(edge).to_string();
+    // All ASCII by now: any byte is a character boundary.
+    name.truncate(MAX_HOST_NAME_BYTES);
+    name.trim_matches(edge).to_string()
+}
 
 /// The device's reason for refusing the Host (one-byte `Error` body).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +114,8 @@ pub struct Output {
 pub struct HostClient {
     host: [u8; 16],
     known_device: Option<[u8; 16]>,
+    /// What `Pair` says this computer is called; see [`wire_name`].
+    name: String,
     code: u32,
     session: [u8; 16],
     phase: Phase,
@@ -114,6 +140,7 @@ impl HostClient {
         Self {
             host,
             known_device,
+            name: String::new(),
             code,
             session,
             phase: Phase::Idle,
@@ -124,6 +151,12 @@ impl HostClient {
             minor: 0,
             local_offset_minutes: None,
         }
+    }
+
+    /// The computer's name, sent in every `Pair` as far as [`wire_name`] can
+    /// carry it. The display shows it; it is never identity.
+    pub fn set_host_name(&mut self, hostname: &str) {
+        self.name = wire_name(hostname);
     }
 
     /// The Host's local offset from UTC in minutes east, sent in every
@@ -239,7 +272,7 @@ impl HostClient {
                 pairing_identity: self.host,
                 intended_peer_identity: intended,
                 matching_code: self.code,
-                name: String::new(),
+                name: self.name.clone(),
             }),
         )
         .ok()
@@ -273,6 +306,13 @@ impl HostClient {
                 });
             }
             (Phase::HelloSent | Phase::PairSent, ControlBody::Error(body)) => {
+                let refusal = Refusal::from_body(&body);
+                self.phase = Phase::Refused(refusal);
+                out.events.push(Event::Refused(refusal));
+            }
+            // The Operator removed this computer on the display, which says so
+            // in the session it then closes.
+            (Phase::Live, ControlBody::Error(body)) if envelope.session == self.session => {
                 let refusal = Refusal::from_body(&body);
                 self.phase = Phase::Refused(refusal);
                 out.events.push(Event::Refused(refusal));
@@ -422,6 +462,72 @@ mod tests {
             Phase::PairSent,
             "no new Hello, no new phase"
         );
+    }
+
+    #[test]
+    fn the_wire_name_is_the_first_label_in_printable_ascii_up_to_24_bytes() {
+        let cases = [
+            ("studio-mac", "studio-mac"),
+            ("Alex's PC", "Alex's PC"),
+            ("studio.lan.example.com", "studio"),
+            ("Studio.local", "Studio"),
+            ("Zo\u{eb}-PC", "Zo--PC"),
+            ("Caf\u{e9}\u{301} box", "Caf- box"),
+            ("\u{3a9}studio\t\u{7f}", "studio"),
+            ("\u{65e5}\u{672c}\u{8a9e}", ""),
+            (" - padded - ", "padded"),
+            ("abcdefghijklmnopqrstuvwx", "abcdefghijklmnopqrstuvwx"),
+            ("abcdefghijklmnopqrstuvwxyz", "abcdefghijklmnopqrstuvwx"),
+            ("abcdefghijklmnopqrstuvw-xyz", "abcdefghijklmnopqrstuvw"),
+            ("abcdefghijklmnopqrstuv - x", "abcdefghijklmnopqrstuv"),
+            ("", ""),
+            (".local", ""),
+        ];
+        for (hostname, name) in cases {
+            assert_eq!(wire_name(hostname), name, "{hostname:?}");
+        }
+    }
+
+    #[test]
+    fn the_name_rides_in_the_pair_and_is_left_out_when_unusable() {
+        for (hostname, sent) in [("studio.local", "studio"), ("\u{65e5}", "")] {
+            let mut client = HostClient::new([1; 16], None, 123_456, [2; 16]);
+            client.set_host_name(hostname);
+            client.start(None).unwrap();
+            let out = client.receive(&hello_reply(ZERO));
+            let Ok(Message::Control(_, ControlBody::Pair(pair))) = decode(&out.frames[0]) else {
+                panic!("pair")
+            };
+            assert_eq!(pair.name, sent);
+        }
+    }
+
+    #[test]
+    fn a_live_session_is_refused_only_by_an_error_of_its_own_session() {
+        let error = |session| {
+            let envelope = Envelope {
+                major: 1,
+                minor: 0,
+                kind: MessageType::Error,
+                session,
+                sequence: 2,
+                utc_ms: None,
+                utc_uncertainty_ms: None,
+                local_offset_minutes: None,
+            };
+            encode_control(&envelope, &ControlBody::Error(vec![2])).unwrap()
+        };
+        let mut client = HostClient::new([1; 16], None, 123_456, [2; 16]);
+        client.phase = Phase::Live;
+        for other in [ZERO, [3; 16]] {
+            let out = client.receive(&error(other));
+            assert!(out.events.is_empty());
+            assert_eq!(client.phase(), Phase::Live);
+        }
+        let out = client.receive(&error([2; 16]));
+        assert_eq!(out.events, vec![Event::Refused(Refusal::NotPairedWithYou)]);
+        assert_eq!(client.phase(), Phase::Refused(Refusal::NotPairedWithYou));
+        assert!(client.command(CommandOperation::Unpair).is_none());
     }
 
     #[test]

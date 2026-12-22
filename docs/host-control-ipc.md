@@ -120,19 +120,19 @@ Nothing malformed is silent: each of these is dropped without effect and counted
 | --- | --- | --- |
 | `status` | | Returns the status object below. Answered from shared state, so it works during a 75 s pairing wait. |
 | `monitors` | | `"monitors":[{"port","pairing_identity","state"}]`: candidate serial devices (`/dev/cu.usbserial*`, `usbmodem*`, `wchusbserial*`, `SLAB_USBtoUART`). A Pairing Identity is learned only by handshaking, so it is filled in only for the device this daemon is currently paired with; other entries have `null` and `"unknown"`. |
-| `pair_start` | optional `port` | Starts pairing with the attached display. Refused with `already_paired` if a display is paired (unpair first). The daemon opens the port, negotiates, and reports `pairing_required` with a six-digit `pairing_code`. **The confirmation is the touch on the display**, which shows the same code; the protocol has no Host-side confirmation step, so there is no `pair_confirm` command. |
+| `pair_start` | optional `port` | Starts pairing with the attached display. Refused with `already_paired` if a display is paired (unpair first). The daemon opens the port, negotiates, and reports `pairing_required` with a six-digit `pairing_code`. **The confirmation is the touch on the display**, which shows the same code; the protocol has no Host-side confirmation step, so there is no `pair_confirm` command. A display that already remembers five computers also asks which one to remove. |
 | `pair_cancel` | | Abandons a pairing attempt in progress. |
 | `unpair` | | Sends the Unpair command to the connected paired display and, when it applies it, forgets the stored display on this Mac. `not_connected` when no paired display is connected. Histories and the Host identity are untouched. The daemon does not reconnect until `pair_start`. |
 | `reset_calibration` | | Sends the calibration-reset command to the connected display (guided calibration on restart). |
-| `forget` | | Forgets the stored display on this Mac only, without contacting it (the display keeps its pairing). Refused while connected (`paired_connected`): use `unpair`. |
+| `forget` | | Forgets the stored display on this Mac only, without contacting it (the display still remembers this computer). Refused while connected (`paired_connected`): use `unpair`. |
 | `stop` | | Clean stop: the daemon exits with status 0, which the LaunchAgent (on Windows the supervisor) does not restart. |
 
 Commands that talk to the display (`unpair`, `reset_calibration`) wait up to 20 s
 for its reply and may return `rejected`, `link_error` or `timeout`.
 
 An unpaired display that is merely plugged in is never touched: the daemon
-reports `pairing_required` and waits for `pair_start`. A refusal (another Mac
-owns the display, protocol mismatch, declined or timed-out pairing) parks the
+reports `pairing_required` and waits for `pair_start`. A refusal (the display
+does not remember this computer, protocol mismatch, declined or timed-out pairing) parks the
 port: it is not retried, because opening a port may reset the ESP32, until the
 display is replugged or the Operator acts. A display that is already paired
 and merely does not answer within the 75 s handshake (it is in guided touch
@@ -140,6 +140,15 @@ calibration, or slow to boot) is not refusing anything: the state is `stale`
 with the detail "the display did not answer; retrying", and the daemon tries
 again after its normal wait, never parking the port. A first pairing nobody
 confirms still times out and parks.
+
+The `Pair` command carries this computer's name for the display to show: the
+first DNS label of its host name as at most 24 printable ASCII bytes, left out
+when nothing usable remains. The name is not logged and not part of `status`.
+
+When the computer is removed on the display during a session, the display says
+so and the daemon stops at once: it parks the port, reports `pairing_required`
+("the display does not remember this computer; ...") and sends nothing more.
+It never asks to be paired again by itself; `pair_start` does.
 
 ## Status object
 
