@@ -9,6 +9,10 @@ _for_each_lane() {
   local command="$1"
   local lane script status failed=0
   for lane in $(_lanes); do
+    if [[ $lane == macos && $command != doctor ]] && is_windows; then
+      echo "=== $command $lane: skipped on Windows (needs Swift and macOS frameworks) ==="
+      continue
+    fi
     script="$(dirname "${BASH_SOURCE[0]}")/$lane.sh"
     echo "=== $command $lane ==="
     # Bash ignores `set -e` in anything on the left of `||` or in an `if`, so a
