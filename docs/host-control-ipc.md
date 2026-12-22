@@ -38,6 +38,44 @@ WiFi-context channel is a separate socket with its own contract
   it. The path plus NUL must fit `sun_path` (104 bytes); otherwise the daemon
   runs without the control socket and logs it.
 
+## Windows: named pipes and the background program
+
+On Windows the same two channels are named pipes; the JSON protocol below does
+not change ([ADR 0029](adr/0029-support-windows-behind-one-platform-crate.md),
+`host/platform-windows/src/ipc.rs`).
+
+- **Names:** `\\.\pipe\cyd-system-monitor-<user SID>-<hash>-control.sock`, where
+  the hash is of the run directory (made absolute, case and separators evened
+  out), so each run directory has its own pipes. The run directory is
+  `$CYD_RUN_DIR`, else `%LOCALAPPDATA%\CYD System Monitor\run`, private to the
+  user by its access list.
+- **Access:** the pipe's access list admits only that user, remote clients are
+  refused, and the first instance claims the name, so a second daemon is
+  refused. Each end checks that the other runs as the same user before anything
+  is sent. A pipe is gone when its last handle closes, so nothing stale is left.
+- **Lock:** `daemon.lock` in the run directory holds the owner's pid, with a
+  byte-range lock far beyond the text in place of `flock`.
+
+The daemon runs in the background under `cyd-supervisor`, a windowless program
+the user's `HKCU\...\CurrentVersion\Run` value `CYD System Monitor` starts at
+sign-in (`cyd-host service`, no administrator, no Windows service).
+
+- It runs `cyd-hostd --log-dir <dir>` from its own directory without a console
+  window. After a failure or crash the daemon is started again no sooner than
+  10 s after the previous start; exit status 0 (`stop`) ends the supervisor.
+- One supervisor per run directory (`supervisor.lock`). While another process
+  holds `daemon.lock`, such as `cyd-host run`, it starts nothing and looks
+  again every 10 s.
+- The daemon is in a job object that ends it with the supervisor, so a killed
+  supervisor leaves no daemon behind.
+- `service stop` sends `stop` over this pipe and also writes `supervisor.stop`
+  in the run directory, which the supervisor reads while it waits between
+  starts, when no daemon is there to ask. A daemon still running 10 s after the
+  request is ended.
+- The supervisor logs starts, exits and restarts to `supervisor.log` in the log
+  directory, with the last lines a failing daemon printed (1 MiB, one previous
+  file).
+
 ## Framing and versioning
 
 One JSON object per line, UTF-8, `\n`-terminated, each way.
@@ -81,7 +119,7 @@ Nothing malformed is silent: each of these is dropped without effect and counted
 | `unpair` | | Sends the Unpair command to the connected paired display and, when it applies it, forgets the stored display on this Mac. `not_connected` when no paired display is connected. Histories and the Host identity are untouched. The daemon does not reconnect until `pair_start`. |
 | `reset_calibration` | | Sends the calibration-reset command to the connected display (guided calibration on restart). |
 | `forget` | | Forgets the stored display on this Mac only, without contacting it (the display keeps its pairing). Refused while connected (`paired_connected`): use `unpair`. |
-| `stop` | | Clean stop: the daemon exits with status 0, which the LaunchAgent does not restart. |
+| `stop` | | Clean stop: the daemon exits with status 0, which the LaunchAgent (on Windows the supervisor) does not restart. |
 
 Commands that talk to the display (`unpair`, `reset_calibration`) wait up to 20 s
 for its reply and may return `rejected`, `link_error` or `timeout`.
@@ -171,7 +209,7 @@ holder refuses with the first's pid:
 While the daemon runs, `cyd-host unpair`, `reset-calibration` and `forget` are
 forwarded to it over this socket and never open the port; `cyd-host run`
 refuses. The daemon exits with a non-zero status for a refused start; launchd's
-throttle interval limits any respawn.
+throttle interval, or the Windows supervisor's, limits any respawn.
 
 ## Restart, sleep and wake
 
