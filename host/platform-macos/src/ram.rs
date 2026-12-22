@@ -60,7 +60,6 @@ mod imp {
     const HOST_VM_INFO64_COUNT: c_uint = 38;
 
     extern "C" {
-        fn mach_host_self() -> c_uint;
         fn host_page_size(host: c_uint, size: *mut usize) -> c_int;
         fn host_statistics64(
             host: c_uint,
@@ -97,7 +96,7 @@ mod imp {
     pub fn read_memory() -> Option<(u64, u64)> {
         let mut page_size = 0usize;
         // SAFETY: `page_size` is a valid out pointer.
-        if unsafe { host_page_size(mach_host_self(), &mut page_size) } != 0 || page_size == 0 {
+        if unsafe { host_page_size(crate::mach::host(), &mut page_size) } != 0 || page_size == 0 {
             return None;
         }
         // The struct is 38 32-bit words; only the first, `free_count`
@@ -107,7 +106,7 @@ mod imp {
         // SAFETY: `info` has room for `count` integers, what the flavor writes.
         let status = unsafe {
             host_statistics64(
-                mach_host_self(),
+                crate::mach::host(),
                 HOST_VM_INFO64,
                 info.as_mut_ptr(),
                 &mut count,

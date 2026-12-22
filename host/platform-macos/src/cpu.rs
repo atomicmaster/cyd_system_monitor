@@ -101,7 +101,6 @@ mod imp {
     const CPU_STATE_MAX: usize = 4;
 
     extern "C" {
-        fn mach_host_self() -> c_uint;
         fn host_statistics(
             host: c_uint,
             flavor: c_int,
@@ -114,10 +113,10 @@ mod imp {
         let mut info = [0 as c_int; CPU_STATE_MAX];
         let mut count = CPU_STATE_MAX as c_uint;
         // SAFETY: `info` holds `count` integers, the size HOST_CPU_LOAD_INFO
-        // writes; `mach_host_self` has no preconditions.
+        // writes; the host port is a valid send right held for the process.
         let status = unsafe {
             host_statistics(
-                mach_host_self(),
+                crate::mach::host(),
                 HOST_CPU_LOAD_INFO,
                 info.as_mut_ptr(),
                 &mut count,
