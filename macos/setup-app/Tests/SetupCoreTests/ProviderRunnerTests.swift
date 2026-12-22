@@ -84,3 +84,32 @@ private func waitFor(_ what: String, seconds: Double = 5, _ condition: () -> Boo
     Thread.sleep(forTimeInterval: 0.2)
     #expect(received.value.allSatisfy { $0.contains(#""type":"hello""#) })
 }
+
+@Test func aRunThatWasSupersededDoesNotOverwriteTheNewerRunsState() throws {
+    let runner = ProviderRunner(
+        socketPath: "/tmp/cyd-swift-none-\(getpid())/wifi-context.sock",
+        sensor: ScriptedSensor(), pollMs: 20, retryMs: 600)
+    runner.start()
+    defer { runner.stop() }
+    #expect(waitFor("connecting") { runner.connection == .connecting })
+    // Stop and start again at once: the first run's thread is still asleep in its
+    // retry wait and exits a moment later. Its exit must not mark the new run
+    // stopped.
+    runner.stop()
+    runner.start()
+    var states = Set<String>()
+    let end = Date().addingTimeInterval(0.3)
+    while Date() < end {
+        states.insert("\(runner.connection)")
+        Thread.sleep(forTimeInterval: 0.01)
+    }
+    #expect(states == ["connecting"], "saw \(states)")
+}
+
+@Test func theSingleFlightGateAdmitsOneAtATime() {
+    let gate = SingleFlight()
+    #expect(gate.enter())
+    #expect(!gate.enter(), "a second query while one is running is refused")
+    gate.leave()
+    #expect(gate.enter())
+}

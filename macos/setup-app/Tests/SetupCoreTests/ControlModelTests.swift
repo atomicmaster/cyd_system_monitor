@@ -101,3 +101,26 @@ private let waiting = "gui/501/com.cydsystemmonitor.hostd = {\n\tstate = not run
     #expect(StatusText.service(none).hasPrefix("Service: not installed"))
     #expect(StatusText.service(nil) == "Service: checking")
 }
+
+// The daemon waits up to 20 s for the display on `unpair` and the like, so the
+// command client must wait longer than that; `status` stays short.
+@Test func aCommandOutlastsTheShortStatusTimeout() throws {
+    let server = try FakeServer(name: "slowcmd") { fd in
+        _ = readLine(fd)
+        Thread.sleep(forTimeInterval: 2.5)  // longer than the status timeout
+        send(fd, #"{"v":1,"ok":true,"cmd":"unpair"}"#)
+    }
+    let client = ControlClient(socketPath: server.path)
+    try client.command("unpair")  // a successful unpair must not read as refused
+}
+
+@Test func statusKeepsItsShortTimeout() throws {
+    let server = try FakeServer(name: "slowstatus") { fd in
+        _ = readLine(fd)
+        Thread.sleep(forTimeInterval: 2.5)
+    }
+    let client = ControlClient(socketPath: server.path)
+    #expect(throws: ControlError.transport(.timeout)) { try client.status() }
+    #expect(ControlClient.commandTimeoutSeconds > 20)
+    #expect(ControlClient.statusTimeoutSeconds <= 5)
+}

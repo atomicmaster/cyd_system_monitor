@@ -82,14 +82,20 @@ pub fn clear_stale_socket(path: &Path, uid: u32) -> io::Result<()> {
         Err(e) => return Err(e),
     };
     if !meta.file_type().is_socket() || meta.uid() != uid {
-        return Err(io::Error::other(
-            "the socket path is occupied by something else",
-        ));
+        return Err(io::Error::other(format!(
+            "the socket path {} is occupied by something else",
+            path.display()
+        )));
     }
     if UnixStream::connect(path).is_ok() {
         return Err(io::Error::new(
             io::ErrorKind::AddrInUse,
-            "another daemon already owns the WiFi context socket",
+            format!(
+                "another daemon already owns the socket {}",
+                path.file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+            ),
         ));
     }
     fs::remove_file(path)
@@ -215,6 +221,21 @@ impl LineReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_live_socket_error_names_the_socket_it_is_about() {
+        let dir = std::env::temp_dir().join(format!("cyd-ipc-live-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for name in ["control.sock", "wifi-context.sock"] {
+            let (path, _listener) = bind_private(&dir, name).unwrap();
+            let err = clear_stale_socket(&path, current_uid()).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::AddrInUse);
+            let text = err.to_string();
+            assert!(text.contains(name), "{text}");
+            assert!(!text.contains("WiFi"), "{text}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn an_accepted_connection_waits_out_its_read_timeout_instead_of_spinning() {

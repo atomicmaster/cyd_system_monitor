@@ -366,7 +366,7 @@ fn a_dry_run_changes_nothing() {
 
 #[test]
 fn unreadable_configs_are_reported_and_left_untouched() {
-    let home = Home::new("bad", &["claude", "codex", "opencode"]);
+    let home = Home::new("bad", &["claude", "codex", "opencode", "grok"]);
     home.write(
         ".claude/settings.json",
         "{\n  // a comment\n  \"hooks\": {}\n}\n",
@@ -376,11 +376,16 @@ fn unreadable_configs_are_reported_and_left_untouched() {
         ".config/opencode/plugins/cyd-system-monitor.js",
         &fixture("opencode.foreign.js"),
     );
+    // A hooks file of someone's own under our name, in a file we would own whole.
+    home.write(
+        ".grok/hooks/cyd-system-monitor.json",
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"my-own-hook"}]}]}}"#,
+    );
     let before = home.snapshot();
     let codex = no_codex();
     for args in [&["install"][..], &["remove"][..]] {
         let out = run(&home, args, &codex);
-        for slug in ["claude", "codex", "opencode"] {
+        for slug in ["claude", "codex", "opencode", "grok"] {
             assert!(
                 first(&out, slug).starts_with("config unreadable"),
                 "{slug}: {}",
@@ -612,4 +617,45 @@ fn the_daemon_summary_names_every_agent_and_never_asks_codex() {
         moved.iter().find(|r| r.agent == "claude").unwrap().state,
         "outdated"
     );
+}
+
+#[test]
+fn the_daemons_cyd_host_is_compared_by_its_canonical_path() {
+    let home = Home::new("sibling", &["claude"]);
+    let real = home.dir.join("cellar/bin");
+    let bin = home.dir.join("bin");
+    fs::create_dir_all(&real).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(real.join("cyd-host"), "#!/bin/sh\n").unwrap();
+    fs::write(real.join("cyd-hostd"), "#!/bin/sh\n").unwrap();
+    // A package manager's layout: both programs are links into the cellar.
+    std::os::unix::fs::symlink(real.join("cyd-host"), bin.join("cyd-host")).unwrap();
+    std::os::unix::fs::symlink(real.join("cyd-hostd"), bin.join("cyd-hostd")).unwrap();
+    // `hooks install` writes its own canonical path, so that is what the
+    // daemon's check must look for, not the link beside the link it runs as.
+    let canonical = fs::canonicalize(real.join("cyd-host")).unwrap();
+    let canonical = canonical.to_str().unwrap();
+    assert_eq!(
+        sibling_binary(&bin.join("cyd-hostd")).as_deref(),
+        Some(canonical)
+    );
+    let codex = no_codex();
+    let ctx = Context {
+        home: &home.dir,
+        binary: canonical,
+        unix_seconds: 1_782_864_000,
+        codex: &codex,
+    };
+    let installed = install_one(&ctx, adapters::adapter_for("claude").unwrap(), false, false);
+    assert!(installed.fine, "{installed:?}");
+    let probe = FileProbe::new(
+        home.dir.clone(),
+        sibling_binary(&bin.join("cyd-hostd")).unwrap(),
+    );
+    let claude = probe
+        .check()
+        .into_iter()
+        .find(|r| r.agent == "claude")
+        .unwrap();
+    assert_eq!(claude.state, "installed", "{claude:?}");
 }

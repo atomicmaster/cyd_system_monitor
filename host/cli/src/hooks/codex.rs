@@ -9,7 +9,7 @@
 //! "trust unknown"; nothing here can block or break an install.
 
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -91,10 +91,41 @@ impl Default for AppServer {
     }
 }
 
+/// One line from the app server, or the news that one was too long to read.
+enum Line {
+    Text(String),
+    TooLong,
+}
+
+/// The next line of `reader` (without its line ending), reading at most `cap`
+/// bytes of it: a longer line is `TooLong` and nothing more is read, so a
+/// server that never sends a newline cannot make this buffer without limit.
+/// `None` at the end of input, a read error or a line that is not UTF-8.
+fn next_line(reader: &mut impl BufRead, cap: usize) -> Option<Line> {
+    let mut bytes = Vec::new();
+    let read = reader
+        .by_ref()
+        .take(cap as u64 + 1)
+        .read_until(b'\n', &mut bytes)
+        .ok()?;
+    if read == 0 {
+        return None;
+    }
+    if bytes.last() == Some(&b'\n') {
+        bytes.pop();
+        if bytes.last() == Some(&b'\r') {
+            bytes.pop();
+        }
+    } else if bytes.len() > cap {
+        return Some(Line::TooLong);
+    }
+    String::from_utf8(bytes).ok().map(Line::Text)
+}
+
 struct Session {
     child: Child,
     stdin: ChildStdin,
-    lines: Receiver<String>,
+    lines: Receiver<Line>,
     deadline: Instant,
 }
 
@@ -129,8 +160,10 @@ impl Session {
         };
         let (tx, lines) = mpsc::channel();
         std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if tx.send(line).is_err() {
+            let mut stdout = BufReader::new(stdout);
+            while let Some(line) = next_line(&mut stdout, MAX_REPLY_BYTES) {
+                let too_long = matches!(line, Line::TooLong);
+                if tx.send(line).is_err() || too_long {
                     break;
                 }
             }
@@ -168,7 +201,12 @@ impl Session {
         loop {
             let left = self.deadline.saturating_duration_since(Instant::now());
             let line = match self.lines.recv_timeout(left) {
-                Ok(line) => line,
+                Ok(Line::Text(line)) => line,
+                Ok(Line::TooLong) => {
+                    return Err(format!(
+                        "codex sent a line over {MAX_REPLY_BYTES} bytes: too long"
+                    ))
+                }
                 Err(RecvTimeoutError::Timeout) => return Err("codex did not answer in time".into()),
                 Err(RecvTimeoutError::Disconnected) => return Err("codex exited".into()),
             };
@@ -415,6 +453,50 @@ esac"#,
             sent.contains("\"filePath\":null") && sent.contains("\"expectedVersion\":null"),
             "{sent}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_reply_line_over_the_cap_is_refused_before_it_is_buffered() {
+        // An endless line: reading it whole would never end, so only a bounded
+        // read can answer at all.
+        let mut endless = BufReader::new(std::io::repeat(b'a'));
+        assert!(matches!(
+            next_line(&mut endless, 1_024),
+            Some(Line::TooLong)
+        ));
+        let mut lines = BufReader::new(&b"short\r\nsecond\nlast"[..]);
+        let mut read = || match next_line(&mut lines, 16) {
+            Some(Line::Text(text)) => Some(text),
+            _ => None,
+        };
+        assert_eq!(read().as_deref(), Some("short"));
+        assert_eq!(read().as_deref(), Some("second"));
+        assert_eq!(read().as_deref(), Some("last"), "no final newline");
+        assert_eq!(read(), None);
+        // Exactly at the cap is fine, one over is not.
+        let mut at_cap = BufReader::new(&b"0123456789abcdef\n"[..]);
+        assert!(matches!(next_line(&mut at_cap, 16), Some(Line::Text(t)) if t.len() == 16));
+        let mut over = BufReader::new(&b"0123456789abcdefg\n"[..]);
+        assert!(matches!(next_line(&mut over, 16), Some(Line::TooLong)));
+    }
+
+    #[test]
+    fn an_oversized_reply_from_codex_is_an_error_not_a_wait() {
+        let dir = scratch("oversized");
+        // One 5 MiB line (over the 4 MiB cap), then silence.
+        let program = script(
+            &dir,
+            "read init; head -c 5242880 /dev/zero | tr '\\000' a; echo; sleep 30",
+        );
+        let server = AppServer {
+            program,
+            timeout: Duration::from_secs(10),
+        };
+        let started = Instant::now();
+        let error = server.list(Path::new("/h")).unwrap_err();
+        assert!(error.contains("too long"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

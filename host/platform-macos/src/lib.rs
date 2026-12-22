@@ -10,6 +10,8 @@ pub mod battery;
 mod cf;
 pub mod cpu;
 pub mod ipc;
+#[cfg(target_os = "macos")]
+mod mach;
 pub mod network;
 pub mod ram;
 pub mod storage;

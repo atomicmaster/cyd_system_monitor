@@ -12,9 +12,10 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::Duration;
 
 use hostcore::paths::SERVICE_LABEL;
 
@@ -199,6 +200,7 @@ pub fn parse_print(output: &str) -> (bool, Option<u32>) {
     (running, pid)
 }
 
+#[derive(Debug)]
 pub struct Report {
     /// What was done or would be done, one line each.
     pub lines: Vec<String>,
@@ -243,6 +245,80 @@ fn launchctl(ctl: &dyn Launchctl, list: &[&str], lines: &mut Vec<String>) -> Res
     Ok(())
 }
 
+/// `launchctl bootout` exit codes that mean the job is not loaded (any more).
+const ALREADY_UNLOADED: [i32; 2] = [3, 113];
+/// `launchctl bootstrap` exit codes launchd gives while it is still busy with
+/// the same label (5, an I/O error, or 37, an operation in progress).
+const TRANSIENT_BOOTSTRAP: [i32; 2] = [5, 37];
+
+/// Boots the job out and waits until launchd really has dropped it:
+/// `bootout` can return while the old job is still going away, and a
+/// `bootstrap` or a status read in that window sees the old job. An exit
+/// code saying it was not loaded is the state we wanted, so it is not an error.
+fn bootout(
+    config: &ServiceConfig,
+    ctl: &dyn Launchctl,
+    pacing: &Pacing,
+    lines: &mut Vec<String>,
+) -> Result<(), String> {
+    let list = ["bootout", &config.target()];
+    let out = ctl
+        .run(&args(&list))
+        .map_err(|e| format!("cannot run launchctl: {e}"))?;
+    lines.push(format!("launchctl {}", list.join(" ")));
+    if out.code != 0 && !ALREADY_UNLOADED.contains(&out.code) {
+        return Err(format!(
+            "launchctl {} failed ({}): {}",
+            list.join(" "),
+            out.code,
+            out.stdout.trim()
+        ));
+    }
+    for poll in 0..pacing.unload_polls {
+        if poll > 0 {
+            std::thread::sleep(pacing.delay);
+        }
+        if !query(config, ctl)?.loaded {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "{} is still loaded in launchd after bootout; try again in a moment",
+        config.label
+    ))
+}
+
+/// `launchctl bootstrap`, retried a few times on the transient failures
+/// launchd gives while a previous job of the same label is still going away.
+fn bootstrap(
+    config: &ServiceConfig,
+    ctl: &dyn Launchctl,
+    pacing: &Pacing,
+    lines: &mut Vec<String>,
+) -> Result<(), String> {
+    let plist = config.plist_path();
+    let list = ["bootstrap", &config.domain(), &plist.to_string_lossy()];
+    for attempt in 1..=pacing.bootstrap_attempts.max(1) {
+        let out = ctl
+            .run(&args(&list))
+            .map_err(|e| format!("cannot run launchctl: {e}"))?;
+        lines.push(format!("launchctl {}", list.join(" ")));
+        if out.code == 0 {
+            return Ok(());
+        }
+        if !TRANSIENT_BOOTSTRAP.contains(&out.code) || attempt >= pacing.bootstrap_attempts {
+            return Err(format!(
+                "launchctl {} failed ({}): {}",
+                list.join(" "),
+                out.code,
+                out.stdout.trim()
+            ));
+        }
+        std::thread::sleep(pacing.delay);
+    }
+    unreachable!("the loop returns on its last attempt")
+}
+
 fn write_plist(config: &ServiceConfig, lines: &mut Vec<String>) -> Result<(), String> {
     let io_err = |what: &str, e: io::Error| format!("{what}: {e}");
     fs::create_dir_all(&config.launch_agents_dir)
@@ -252,16 +328,42 @@ fn write_plist(config: &ServiceConfig, lines: &mut Vec<String>) -> Result<(), St
     fs::set_permissions(&config.log_dir, fs::Permissions::from_mode(0o700))
         .map_err(|e| io_err("cannot restrict the log directory", e))?;
     let path = config.plist_path();
-    let tmp = path.with_extension("plist.tmp");
-    let mut file = fs::File::create(&tmp).map_err(|e| io_err("cannot write the plist", e))?;
-    file.write_all(render_plist(config).as_bytes())
+    let (tmp, mut file) = create_temp(&path).map_err(|e| io_err("cannot write the plist", e))?;
+    let written = file
+        .write_all(render_plist(config).as_bytes())
         .and_then(|()| file.sync_all())
-        .map_err(|e| io_err("cannot write the plist", e))?;
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644))
-        .map_err(|e| io_err("cannot set the plist mode", e))?;
-    fs::rename(&tmp, &path).map_err(|e| io_err("cannot install the plist", e))?;
+        .map_err(|e| io_err("cannot write the plist", e))
+        .and_then(|()| {
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644))
+                .map_err(|e| io_err("cannot set the plist mode", e))
+        })
+        .and_then(|()| fs::rename(&tmp, &path).map_err(|e| io_err("cannot install the plist", e)));
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
     lines.push(format!("wrote {}", path.display()));
     Ok(())
+}
+
+/// A new file next to `path`, named uniquely and created with `create_new` so
+/// an existing file or link of that name is never opened.
+fn create_temp(path: &std::path::Path) -> io::Result<(PathBuf, fs::File)> {
+    let mut last = None;
+    for n in 0..100 {
+        let tmp = path.with_extension(format!("plist.{}.{n}.tmp", std::process::id()));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o644)
+            .open(&tmp)
+        {
+            Ok(file) => return Ok((tmp, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| io::Error::other("no free temporary name")))
 }
 
 /// Performs `action`. With `dry_run` nothing on disk changes and `ctl` should
@@ -269,6 +371,34 @@ fn write_plist(config: &ServiceConfig, lines: &mut Vec<String>) -> Result<(), St
 pub fn perform(
     config: &ServiceConfig,
     ctl: &dyn Launchctl,
+    action: Action,
+    dry_run: bool,
+) -> Result<Report, String> {
+    perform_paced(config, ctl, &Pacing::default(), action, dry_run)
+}
+
+/// How long to wait for launchd; the wait is a bounded number of polls with a
+/// pause between them, so tests run it with no pause.
+pub struct Pacing {
+    pub unload_polls: u32,
+    pub bootstrap_attempts: u32,
+    pub delay: Duration,
+}
+
+impl Default for Pacing {
+    fn default() -> Self {
+        Pacing {
+            unload_polls: 100,
+            bootstrap_attempts: 5,
+            delay: Duration::from_millis(100),
+        }
+    }
+}
+
+pub fn perform_paced(
+    config: &ServiceConfig,
+    ctl: &dyn Launchctl,
+    pacing: &Pacing,
     action: Action,
     dry_run: bool,
 ) -> Result<Report, String> {
@@ -302,19 +432,14 @@ pub fn perform(
             }
             if load {
                 if before.loaded {
-                    launchctl(ctl, &["bootout", &config.target()], &mut lines)?;
+                    bootout(config, ctl, pacing, &mut lines)?;
                 }
-                let plist = config.plist_path();
-                launchctl(
-                    ctl,
-                    &["bootstrap", &config.domain(), &plist.to_string_lossy()],
-                    &mut lines,
-                )?;
+                bootstrap(config, ctl, pacing, &mut lines)?;
             }
         }
         Action::Uninstall => {
             if before.loaded {
-                launchctl(ctl, &["bootout", &config.target()], &mut lines)?;
+                bootout(config, ctl, pacing, &mut lines)?;
             }
             if before.installed && !dry_run {
                 fs::remove_file(config.plist_path())
@@ -333,12 +458,7 @@ pub fn perform(
                 return Err("the service is not installed; run `cyd-host service install`".into());
             }
             if !before.loaded {
-                let plist = config.plist_path();
-                launchctl(
-                    ctl,
-                    &["bootstrap", &config.domain(), &plist.to_string_lossy()],
-                    &mut lines,
-                )?;
+                bootstrap(config, ctl, pacing, &mut lines)?;
             } else if !before.running {
                 launchctl(ctl, &["kickstart", &config.target()], &mut lines)?;
             } else {
@@ -347,7 +467,7 @@ pub fn perform(
         }
         Action::Stop => {
             if before.loaded {
-                launchctl(ctl, &["bootout", &config.target()], &mut lines)?;
+                bootout(config, ctl, pacing, &mut lines)?;
                 lines.push("stopped until `service start` or the next login".into());
             } else {
                 lines.push("already stopped".into());
@@ -360,12 +480,7 @@ pub fn perform(
             if before.loaded {
                 launchctl(ctl, &["kickstart", "-k", &config.target()], &mut lines)?;
             } else {
-                let plist = config.plist_path();
-                launchctl(
-                    ctl,
-                    &["bootstrap", &config.domain(), &plist.to_string_lossy()],
-                    &mut lines,
-                )?;
+                bootstrap(config, ctl, pacing, &mut lines)?;
             }
         }
     }
@@ -390,13 +505,22 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::path::Path;
+    use std::time::Duration;
 
     /// A launchctl that models one job: loaded/running state changes with the
     /// verbs, and every call is recorded.
+    ///
+    /// Like launchd, `bootout` returns before the job is gone: the job stays
+    /// loaded for `unload_polls` further `print` calls, and a `bootstrap` in
+    /// that window fails with exit 5. `transient_bootstraps` makes the next
+    /// that many bootstraps fail with exit 37.
     struct Fake {
         loaded: RefCell<bool>,
         running: RefCell<bool>,
         calls: RefCell<Vec<String>>,
+        unload_polls: RefCell<u32>,
+        unloading: RefCell<u32>,
+        transient_bootstraps: RefCell<u32>,
     }
 
     impl Fake {
@@ -405,7 +529,27 @@ mod tests {
                 loaded: RefCell::new(false),
                 running: RefCell::new(false),
                 calls: RefCell::new(Vec::new()),
+                unload_polls: RefCell::new(2),
+                unloading: RefCell::new(0),
+                transient_bootstraps: RefCell::new(0),
             }
+        }
+
+        fn calls_starting(&self, verb: &str) -> usize {
+            self.calls
+                .borrow()
+                .iter()
+                .filter(|c| c.starts_with(verb))
+                .count()
+        }
+    }
+
+    /// No waiting in tests; the bounds are what they check.
+    fn quick() -> Pacing {
+        Pacing {
+            unload_polls: 10,
+            bootstrap_attempts: 4,
+            delay: Duration::ZERO,
         }
     }
 
@@ -418,24 +562,52 @@ mod tests {
                     stdout: stdout.into(),
                 })
             };
+            let fail = |code: i32, why: &str| {
+                Ok(LaunchctlOutput {
+                    code,
+                    stdout: why.into(),
+                })
+            };
             match args[0].as_str() {
-                "print" if *self.loaded.borrow() => ok(if *self.running.borrow() {
-                    include_str!("../fixtures/service/launchctl-print-running.txt")
-                } else {
-                    include_str!("../fixtures/service/launchctl-print-waiting.txt")
-                }),
+                "print" if *self.loaded.borrow() => {
+                    let shown = if *self.running.borrow() {
+                        include_str!("../fixtures/service/launchctl-print-running.txt")
+                    } else {
+                        include_str!("../fixtures/service/launchctl-print-waiting.txt")
+                    };
+                    let mut unloading = self.unloading.borrow_mut();
+                    if *unloading > 0 {
+                        *unloading -= 1;
+                        if *unloading == 0 {
+                            *self.loaded.borrow_mut() = false;
+                            *self.running.borrow_mut() = false;
+                        }
+                    }
+                    ok(shown)
+                }
                 "print" => Ok(LaunchctlOutput {
                     code: 113,
                     stdout: "Could not find service".into(),
                 }),
+                "bootstrap" if *self.loaded.borrow() => fail(5, "Input/output error"),
+                "bootstrap" if *self.transient_bootstraps.borrow() > 0 => {
+                    *self.transient_bootstraps.borrow_mut() -= 1;
+                    fail(37, "Operation already in progress")
+                }
                 "bootstrap" => {
                     *self.loaded.borrow_mut() = true;
                     *self.running.borrow_mut() = true; // RunAtLoad
                     ok("")
                 }
+                "bootout" if !*self.loaded.borrow() => fail(3, "No such process"),
                 "bootout" => {
-                    *self.loaded.borrow_mut() = false;
-                    *self.running.borrow_mut() = false;
+                    let polls = *self.unload_polls.borrow();
+                    if polls == 0 {
+                        *self.loaded.borrow_mut() = false;
+                        *self.running.borrow_mut() = false;
+                    } else {
+                        *self.unloading.borrow_mut() = polls;
+                    }
                     ok("")
                 }
                 "kickstart" => {
@@ -516,7 +688,14 @@ mod tests {
         let dir = temp("install");
         let config = config(&dir);
         let fake = Fake::new();
-        let report = perform(&config, &fake, Action::Install { load: true }, false).unwrap();
+        let report = perform_paced(
+            &config,
+            &fake,
+            &quick(),
+            Action::Install { load: true },
+            false,
+        )
+        .unwrap();
         assert!(config.plist_path().is_file());
         assert_eq!(
             fs::metadata(config.plist_path())
@@ -548,8 +727,15 @@ mod tests {
         let dir = temp("cycle");
         let config = config(&dir);
         let fake = Fake::new();
-        perform(&config, &fake, Action::Install { load: true }, false).unwrap();
-        let stopped = perform(&config, &fake, Action::Stop, false).unwrap();
+        perform_paced(
+            &config,
+            &fake,
+            &quick(),
+            Action::Install { load: true },
+            false,
+        )
+        .unwrap();
+        let stopped = perform_paced(&config, &fake, &quick(), Action::Stop, false).unwrap();
         assert_eq!(
             stopped.status,
             Some(ServiceStatus {
@@ -557,10 +743,10 @@ mod tests {
                 ..Default::default()
             })
         );
-        perform(&config, &fake, Action::Start, false).unwrap();
+        perform_paced(&config, &fake, &quick(), Action::Start, false).unwrap();
         assert!(*fake.running.borrow());
         fake.calls.borrow_mut().clear();
-        perform(&config, &fake, Action::Restart, false).unwrap();
+        perform_paced(&config, &fake, &quick(), Action::Restart, false).unwrap();
         assert!(fake
             .calls
             .borrow()
@@ -568,7 +754,7 @@ mod tests {
         // A loaded but stopped job is kickstarted, not re-bootstrapped.
         *fake.running.borrow_mut() = false;
         fake.calls.borrow_mut().clear();
-        perform(&config, &fake, Action::Start, false).unwrap();
+        perform_paced(&config, &fake, &quick(), Action::Start, false).unwrap();
         assert!(fake
             .calls
             .borrow()
@@ -587,9 +773,9 @@ mod tests {
         let dir = temp("missing");
         let config = config(&dir);
         let fake = Fake::new();
-        assert!(perform(&config, &fake, Action::Start, false).is_err());
-        assert!(perform(&config, &fake, Action::Restart, false).is_err());
-        let status = perform(&config, &fake, Action::Status, false).unwrap();
+        assert!(perform_paced(&config, &fake, &quick(), Action::Start, false).is_err());
+        assert!(perform_paced(&config, &fake, &quick(), Action::Restart, false).is_err());
+        let status = perform_paced(&config, &fake, &quick(), Action::Status, false).unwrap();
         assert_eq!(status.status, Some(ServiceStatus::default()));
         let _ = fs::remove_dir_all(&dir);
     }
@@ -602,9 +788,16 @@ mod tests {
         let state = dir.join("state");
         fs::create_dir_all(&state).unwrap();
         fs::write(state.join("identity"), "host=00\n").unwrap();
-        perform(&config, &fake, Action::Install { load: true }, false).unwrap();
+        perform_paced(
+            &config,
+            &fake,
+            &quick(),
+            Action::Install { load: true },
+            false,
+        )
+        .unwrap();
         fs::write(config.log_dir.join("hostd.log"), "x").unwrap();
-        let report = perform(&config, &fake, Action::Uninstall, false).unwrap();
+        let report = perform_paced(&config, &fake, &quick(), Action::Uninstall, false).unwrap();
         assert_eq!(report.status, Some(ServiceStatus::default()));
         assert!(!config.plist_path().exists());
         assert!(state.join("identity").exists());
@@ -620,7 +813,14 @@ mod tests {
         let dry = DryRunLaunchctl {
             commands: RefCell::new(Vec::new()),
         };
-        let report = perform(&config, &dry, Action::Install { load: true }, true).unwrap();
+        let report = perform_paced(
+            &config,
+            &dry,
+            &quick(),
+            Action::Install { load: true },
+            true,
+        )
+        .unwrap();
         assert!(!config.launch_agents_dir.exists());
         assert!(!config.log_dir.exists());
         assert!(report
@@ -642,8 +842,211 @@ mod tests {
         let dir = temp("nodaemon");
         let mut config = config(&dir);
         config.daemon_path = dir.join("absent");
-        assert!(perform(&config, &Fake::new(), Action::Install { load: true }, false).is_err());
+        assert!(perform_paced(
+            &config,
+            &Fake::new(),
+            &quick(),
+            Action::Install { load: true },
+            false
+        )
+        .is_err());
         assert!(!config.launch_agents_dir.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_over_a_loaded_job_waits_for_the_old_one_to_unload_before_bootstrapping() {
+        let dir = temp("reinstall");
+        let config = config(&dir);
+        let fake = Fake::new();
+        perform_paced(
+            &config,
+            &fake,
+            &quick(),
+            Action::Install { load: true },
+            false,
+        )
+        .unwrap();
+        fake.calls.borrow_mut().clear();
+        let report = perform_paced(
+            &config,
+            &fake,
+            &quick(),
+            Action::Install { load: true },
+            false,
+        )
+        .unwrap();
+        assert_eq!(report.status.as_ref().map(|s| s.running), Some(true));
+        let calls = fake.calls.borrow();
+        let bootout = calls.iter().position(|c| c.starts_with("bootout")).unwrap();
+        let bootstrap = calls
+            .iter()
+            .position(|c| c.starts_with("bootstrap"))
+            .unwrap();
+        // Two `print`s still saw the old job between the bootout and the bootstrap.
+        assert!(
+            calls[bootout..bootstrap]
+                .iter()
+                .filter(|c| c.starts_with("print"))
+                .count()
+                >= 2
+        );
+        assert_eq!(fake.calls_starting("bootstrap"), 1, "no retry was needed");
+        drop(calls);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_gives_up_with_a_clear_error_when_the_old_job_never_unloads() {
+        let dir = temp("stuck");
+        let config = config(&dir);
+        let fake = Fake::new();
+        perform_paced(
+            &config,
+            &fake,
+            &quick(),
+            Action::Install { load: true },
+            false,
+        )
+        .unwrap();
+        *fake.unload_polls.borrow_mut() = 1000;
+        fake.calls.borrow_mut().clear();
+        let err = perform_paced(
+            &config,
+            &fake,
+            &quick(),
+            Action::Install { load: true },
+            false,
+        )
+        .unwrap_err();
+        assert!(err.contains("still loaded"), "{err}");
+        assert_eq!(fake.calls_starting("bootstrap"), 0);
+        assert!(fake.calls_starting("print") <= 12, "the wait is bounded");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bootstrap_retries_the_transient_failures_a_bounded_number_of_times() {
+        let dir = temp("transient");
+        let config = config(&dir);
+        let fake = Fake::new();
+        *fake.transient_bootstraps.borrow_mut() = 2;
+        perform_paced(
+            &config,
+            &fake,
+            &quick(),
+            Action::Install { load: true },
+            false,
+        )
+        .unwrap();
+        assert_eq!(fake.calls_starting("bootstrap"), 3);
+        let _ = fs::remove_dir_all(&dir);
+
+        let dir = temp("transient-forever");
+        let config = self::config(&dir);
+        let fake = Fake::new();
+        *fake.transient_bootstraps.borrow_mut() = 100;
+        let err = perform_paced(
+            &config,
+            &fake,
+            &quick(),
+            Action::Install { load: true },
+            false,
+        )
+        .unwrap_err();
+        assert!(err.contains("(37)"), "{err}");
+        assert_eq!(fake.calls_starting("bootstrap"), 4);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn uninstall_and_stop_treat_an_already_unloaded_job_as_done() {
+        // `print` said loaded, then `bootout` said 3: it went away in between.
+        struct Racy(Fake);
+        impl Launchctl for Racy {
+            fn run(&self, a: &[String]) -> io::Result<LaunchctlOutput> {
+                let out = self.0.run(a)?;
+                if a[0] == "print" && out.code == 0 {
+                    // The job vanishes right after being seen.
+                    *self.0.loaded.borrow_mut() = false;
+                }
+                Ok(out)
+            }
+        }
+        let dir = temp("raced");
+        let config = config(&dir);
+        let racy = Racy(Fake::new());
+        perform_paced(
+            &config,
+            &racy.0,
+            &quick(),
+            Action::Install { load: true },
+            false,
+        )
+        .unwrap();
+        let report = perform_paced(&config, &racy, &quick(), Action::Uninstall, false).unwrap();
+        assert!(!config.plist_path().exists(), "the plist is still removed");
+        assert_eq!(report.status, Some(ServiceStatus::default()));
+        let _ = fs::remove_dir_all(&dir);
+
+        let dir = temp("raced-stop");
+        let config = self::config(&dir);
+        let racy = Racy(Fake::new());
+        perform_paced(
+            &config,
+            &racy.0,
+            &quick(),
+            Action::Install { load: true },
+            false,
+        )
+        .unwrap();
+        assert!(perform_paced(&config, &racy, &quick(), Action::Stop, false).is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_plist_temp_file_is_unique_and_never_written_through_a_link() {
+        let dir = temp("tmpname");
+        let config = config(&dir);
+        fs::create_dir_all(&config.launch_agents_dir).unwrap();
+        // A planted link at the old fixed temp name must not be followed.
+        let victim = dir.join("victim");
+        fs::write(&victim, "keep me").unwrap();
+        std::os::unix::fs::symlink(&victim, config.plist_path().with_extension("plist.tmp"))
+            .unwrap();
+        perform_paced(
+            &config,
+            &Fake::new(),
+            &quick(),
+            Action::Install { load: false },
+            false,
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep me");
+        assert!(config.plist_path().is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_plist_install_leaves_no_temp_file() {
+        let dir = temp("tmpclean");
+        let config = config(&dir);
+        // A directory in the plist's place makes the final rename fail.
+        fs::create_dir_all(config.plist_path()).unwrap();
+        fs::write(config.plist_path().join("keep"), "x").unwrap();
+        assert!(perform_paced(
+            &config,
+            &Fake::new(),
+            &quick(),
+            Action::Install { load: false },
+            false
+        )
+        .is_err());
+        let names: Vec<_> = fs::read_dir(&config.launch_agents_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec![format!("{}.plist", config.label)], "{names:?}");
         let _ = fs::remove_dir_all(&dir);
     }
 }

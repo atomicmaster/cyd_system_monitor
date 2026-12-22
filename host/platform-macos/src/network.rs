@@ -130,7 +130,9 @@ pub fn parse_default_routes(buf: &[u8]) -> Vec<(u32, bool)> {
             };
             let len = usize::from(len);
             let advance = if len == 0 { 4 } else { (len + 3) & !3 };
-            let Some(sa) = m.get(at..(at + len.max(1)).min(m.len())) else {
+            // A sockaddr that claims more bytes than the message holds is cut
+            // off: its missing bytes would read as zeros, so it is dropped.
+            let Some(sa) = m.get(at..at + len.max(1)) else {
                 ok = false;
                 break;
             };
@@ -159,6 +161,34 @@ pub fn parse_default_routes(buf: &[u8]) -> Vec<(u32, bool)> {
         }
     }
     out
+}
+
+/// The default routes of the IPv4 and IPv6 routing-table dumps (`None`: that
+/// dump could not be read), as the interfaces they name. When no default route
+/// was found and a table could not be read, the answer is `None`, so the
+/// network reads as unreadable (an error) and not as offline, which the
+/// device would show as a fact.
+pub fn default_routes_from(
+    interfaces: &[InterfaceInfo],
+    dumps: [Option<Vec<u8>>; 2],
+) -> Option<Vec<DefaultRoute>> {
+    let mut unreadable = false;
+    let mut routes = Vec::new();
+    for dump in dumps {
+        let Some(buf) = dump else {
+            unreadable = true;
+            continue;
+        };
+        for (index, scoped) in parse_default_routes(&buf) {
+            if let Some(i) = interfaces.iter().find(|i| i.index == index) {
+                routes.push(DefaultRoute {
+                    interface: i.name.clone(),
+                    scoped,
+                });
+            }
+        }
+    }
+    (!(unreadable && routes.is_empty())).then_some(routes)
 }
 
 /// The link-layer address of an `AF_LINK` socket address (`sockaddr_dl`), when
@@ -262,21 +292,10 @@ impl NetworkSystem for MacNetworkSystem {
             })
             .collect();
         interfaces.sort_by_key(|i| i.index);
-        let mut default_routes = Vec::new();
-        for family in [i32::from(AF_INET), i32::from(AF_INET6)] {
-            let Some(buf) = imp::sysctl_buffer(&[imp::CTL_NET, imp::PF_ROUTE, 0, family, 1, 0])
-            else {
-                continue;
-            };
-            for (index, scoped) in parse_default_routes(&buf) {
-                if let Some(i) = interfaces.iter().find(|i| i.index == index) {
-                    default_routes.push(DefaultRoute {
-                        interface: i.name.clone(),
-                        scoped,
-                    });
-                }
-            }
-        }
+        let dump = |family: u8| {
+            imp::sysctl_buffer(&[imp::CTL_NET, imp::PF_ROUTE, 0, i32::from(family), 1, 0])
+        };
+        let default_routes = default_routes_from(&interfaces, [dump(AF_INET), dump(AF_INET6)])?;
         Some(SystemView {
             interfaces,
             default_routes,
@@ -661,6 +680,90 @@ mod tests {
         put32(&mut lying, 12, 0xff); // claims every address, has few
         assert!(parse_default_routes(&lying).is_empty());
         assert!(parse_default_routes(&[0xff; 64]).is_empty());
+    }
+
+    #[test]
+    fn a_truncated_non_default_route_is_not_taken_for_a_default_route() {
+        // 192.168.8.0 whose destination sockaddr is cut after its 4-byte head
+        // (the message length agrees with the cut): the missing address bytes
+        // must not read as the all-zero default destination.
+        let mut m = vec![0u8; RT_MSGHDR_LEN];
+        m.extend([16, AF_INET, 0, 0]);
+        let len = m.len() as u16;
+        put16(&mut m, 0, len);
+        m[3] = 4;
+        put16(&mut m, 4, 14);
+        put32(&mut m, 8, RTF_UP);
+        put32(&mut m, 12, RTA_DST);
+        assert!(parse_default_routes(&m).is_empty());
+        // A real default destination whose sockaddr is complete still is one.
+        let mut whole = vec![0u8; RT_MSGHDR_LEN];
+        whole.extend(v4([0; 4])[..16].iter());
+        let len = whole.len() as u16;
+        put16(&mut whole, 0, len);
+        whole[3] = 4;
+        put16(&mut whole, 4, 14);
+        put32(&mut whole, 8, RTF_UP);
+        put32(&mut whole, 12, RTA_DST);
+        assert_eq!(parse_default_routes(&whole), vec![(14, false)]);
+    }
+
+    #[test]
+    fn legitimately_short_netmasks_are_still_accepted() {
+        // sa_len counts only up to the last non-zero byte, so a netmask can be
+        // 0, 1 or 5 bytes long and still be complete.
+        for mask in [
+            &[0u8][..],
+            &[5, AF_INET, 0, 0, 0][..],
+            &[7, AF_INET, 0, 0, 0, 0, 0][..],
+        ] {
+            let buf = route_msg(14, RTF_UP | 2, &v4([0; 4]), Some(mask));
+            assert_eq!(parse_default_routes(&buf), vec![(14, false)], "{mask:?}");
+        }
+    }
+
+    fn view_interface(name: &str, index: u32) -> InterfaceInfo {
+        InterfaceInfo {
+            name: name.into(),
+            index,
+            kind: LinkKind::Wifi,
+            up_running: true,
+            link_active: true,
+            station: None,
+            counters: None,
+        }
+    }
+
+    #[test]
+    fn a_failed_routing_table_read_is_unreadable_not_offline() {
+        let interfaces = [view_interface("en0", 14)];
+        let default = route_msg(14, RTF_UP | 2, &v4([0; 4]), None);
+        let none_found = route_msg(
+            14,
+            RTF_UP,
+            &v4([192, 168, 8, 0]),
+            Some(&v4([255, 255, 255, 0])),
+        );
+        let found = |routes: Option<Vec<DefaultRoute>>| routes.map(|r| r.len());
+        // Both tables read and holding no default route: really offline.
+        assert_eq!(
+            found(default_routes_from(
+                &interfaces,
+                [Some(none_found.clone()), Some(Vec::new())]
+            )),
+            Some(0)
+        );
+        // Nothing found and a table that could not be read: unknown, not offline.
+        assert_eq!(found(default_routes_from(&interfaces, [None, None])), None);
+        assert_eq!(
+            found(default_routes_from(&interfaces, [Some(none_found), None])),
+            None
+        );
+        // What was found stands even when the other family could not be read.
+        assert_eq!(
+            found(default_routes_from(&interfaces, [Some(default), None])),
+            Some(1)
+        );
     }
 
     fn link_sockaddr(name: &str, mac: &[u8]) -> Vec<u8> {

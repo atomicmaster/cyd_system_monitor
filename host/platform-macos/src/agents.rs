@@ -52,9 +52,17 @@ pub type ProcessSource = Box<dyn FnMut() -> Option<Vec<ProcessRecord>>>;
 /// The agents' hook event files present now (empty when there are none).
 pub type HookSource = Box<dyn FnMut() -> Vec<HookRecord>>;
 
-/// At most this many event files are read per scan, each at most this long.
+/// At most this many event files are accepted per scan, each at most this long.
 pub const MAX_HOOK_FILES: usize = 64;
 const MAX_HOOK_FILE_BYTES: u64 = 16;
+/// At most this many directory entries are looked at per scan (and per
+/// cleanup), whatever they are, so a directory full of leftovers cannot make a
+/// scan slow. It is separate from [`MAX_HOOK_FILES`]: junk must not use up the
+/// entries that would have been live agents.
+pub const MAX_HOOK_SCAN: usize = 1_024;
+/// A temp file of a hook that is writing right now is younger than this; an
+/// older one was left by a hook that died between creating it and renaming it.
+const STALE_TEMP_SECS: u64 = 60;
 
 /// The event files in `dir` (`<agent>-<pid>` holding `busy` or `idle`), with
 /// their age from the modification time. Unreadable or malformed files and a
@@ -65,12 +73,23 @@ pub fn read_hook_events(dir: &Path) -> Vec<HookRecord> {
     };
     let now = std::time::SystemTime::now();
     let mut hooks = Vec::new();
-    for entry in entries.flatten().take(MAX_HOOK_FILES) {
+    for entry in entries.flatten().take(MAX_HOOK_SCAN) {
+        if hooks.len() >= MAX_HOOK_FILES {
+            break;
+        }
+        // The name says whether it can be an event file at all: no need to
+        // open anything else.
+        let name = entry.file_name();
+        if !name
+            .to_str()
+            .is_some_and(|n| parse_hook_file(n, "idle").is_some())
+        {
+            continue;
+        }
         let Ok(meta) = entry.metadata() else { continue };
         if !meta.is_file() || meta.len() > MAX_HOOK_FILE_BYTES {
             continue;
         }
-        let name = entry.file_name();
         let (Some(name), Ok(contents)) = (name.to_str(), std::fs::read_to_string(entry.path()))
         else {
             continue;
@@ -93,15 +112,76 @@ pub fn read_hook_events(dir: &Path) -> Vec<HookRecord> {
     hooks
 }
 
+/// A new, uniquely named temp file in `dir` for the event of `agent`'s `pid`:
+/// the name has this process's id and a counter, so hooks of one agent running
+/// in parallel (different processes, or threads of one) never share one, and
+/// `create_new` never opens an existing file or a link planted at a name.
+fn create_temp(dir: &Path, agent: Agent, pid: i32) -> std::io::Result<(PathBuf, std::fs::File)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let mut last = None;
+    for _ in 0..100 {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let temp = dir.join(format!(
+            ".{}.{}-{n}.tmp",
+            hook_file_name(agent, pid),
+            std::process::id()
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)
+        {
+            Ok(file) => return Ok((temp, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("no free temporary name")))
+}
+
+/// Removes what no longer belongs in `dir`: event files of processes that no
+/// longer exist (other than `keep_pid`) and temp files old enough to be
+/// abandoned. Looks at the same bounded number of entries as a scan.
+fn prune(dir: &Path, keep_pid: i32) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten().take(MAX_HOOK_SCAN) {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let stale = if let Some((_, other, _)) = parse_hook_file(name, "idle") {
+            other != keep_pid && !imp::process_exists(other)
+        } else if name.starts_with('.') && name.ends_with(".tmp") {
+            entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|m| now.duration_since(m).ok())
+                .is_some_and(|age| age.as_secs() >= STALE_TEMP_SECS)
+        } else {
+            false
+        };
+        if stale {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Records a hook event for the `agent` process `pid`: writes `busy`/`idle` to
-/// `<dir>/<agent>-<pid>` atomically (temp file, then rename) in a `0700`
-/// directory, and removes files of any agent's processes that no longer exist.
+/// `<dir>/<agent>-<pid>` atomically (a uniquely named temp file, then rename)
+/// in a `0700` directory, and removes files of any agent's processes that no
+/// longer exist and temp files that were abandoned.
 pub fn record_hook_event(
     dir: &Path,
     agent: Agent,
     pid: i32,
     activity: HookActivity,
 ) -> std::io::Result<()> {
+    use std::io::Write;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     std::fs::DirBuilder::new()
         .recursive(true)
@@ -109,24 +189,19 @@ pub fn record_hook_event(
         .create(dir)?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     let target = dir.join(hook_file_name(agent, pid));
-    let temp = dir.join(format!(".{}.tmp", hook_file_name(agent, pid)));
     let text = match activity {
         HookActivity::Busy => "busy\n",
         HookActivity::Idle => "idle\n",
     };
-    std::fs::write(&temp, text)?;
-    std::fs::rename(&temp, &target)?;
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten().take(MAX_HOOK_FILES) {
-            let name = entry.file_name();
-            let Some((_, other, _)) = name.to_str().and_then(|n| parse_hook_file(n, "idle")) else {
-                continue;
-            };
-            if other != pid && !imp::process_exists(other) {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
+    let (temp, mut file) = create_temp(dir, agent, pid)?;
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|()| std::fs::rename(&temp, &target));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&temp);
+        return Err(e);
     }
+    prune(dir, pid);
     Ok(())
 }
 
@@ -137,6 +212,22 @@ pub fn hook_caller_pid(agent: Agent) -> Option<i32> {
     let uid = imp::current_uid();
     let home = imp::resolved_home().unwrap_or_default();
     imp::agent_ancestor(uid, &home, agent)
+}
+
+/// The resolved form of a process's path, `raw` as the kernel reported it, or
+/// `None`. Only a path that can match the allowlist is resolved at all, so a
+/// process running from a hung network volume cannot block the scan: the
+/// kernel reports the executable's real path (every one of 882 processes on
+/// the development Mac was already its own `realpath`), so a path that does
+/// not match as reported does not match once resolved either.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn resolve_candidate(
+    raw: &str,
+    home: &str,
+    resolve: impl FnOnce(&str) -> Option<String>,
+) -> Option<String> {
+    metrics::agents::identify(raw, home)?;
+    resolve(raw)
 }
 
 /// What the collector reports: the per-agent states and the age of the scan
@@ -161,7 +252,9 @@ impl AgentsCollector {
     pub fn new(events_dir: PathBuf) -> Self {
         let uid = imp::current_uid();
         let home = imp::resolved_home().unwrap_or_default();
-        let mut collector = Self::with_source(Box::new(move || imp::scan(uid)), uid, home);
+        let scan_home = home.clone();
+        let mut collector =
+            Self::with_source(Box::new(move || imp::scan(uid, &scan_home)), uid, home);
         collector.hooks = Box::new(move || read_hook_events(&events_dir));
         collector
     }
@@ -234,7 +327,7 @@ pub fn probe() -> Option<([AgentState; AGENT_COUNT], std::time::Duration, usize)
     let uid = imp::current_uid();
     let home = imp::resolved_home().unwrap_or_default();
     let started = std::time::Instant::now();
-    let records = imp::scan(uid)?;
+    let records = imp::scan(uid, &home)?;
     let elapsed = started.elapsed();
     Some((classify(&records, uid, &home), elapsed, records.len()))
 }
@@ -333,7 +426,7 @@ mod imp {
             }
             let (owner, parent) = owner_and_parent(pid)?;
             if owner == uid
-                && resolved_path(pid)
+                && resolved_path(pid, home)
                     .is_some_and(|path| metrics::agents::identify(&path, home) == Some(agent))
             {
                 return Some(pid);
@@ -364,8 +457,9 @@ mod imp {
     }
 
     /// Resolved executable path of `pid`, or `None` if the process exited, the
-    /// path is not readable, or it is not a sane absolute path.
-    fn resolved_path(pid: c_int) -> Option<String> {
+    /// path is not readable, it is not a sane absolute path, or it cannot be
+    /// an agent's (those are not resolved, see `resolve_candidate`).
+    fn resolved_path(pid: c_int, home: &str) -> Option<String> {
         let mut buf = vec![0u8; PROC_PIDPATHINFO_MAXSIZE];
         // SAFETY: the buffer is writable for PROC_PIDPATHINFO_MAXSIZE bytes.
         let len = unsafe { proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
@@ -377,13 +471,15 @@ mod imp {
             return None;
         }
         // The exit race applies here too: a path that no longer resolves is skipped.
-        let resolved = std::fs::canonicalize(raw).ok()?;
-        resolved.to_str().map(str::to_owned)
+        super::resolve_candidate(raw, home, |raw| {
+            let resolved = std::fs::canonicalize(raw).ok()?;
+            resolved.to_str().map(str::to_owned)
+        })
     }
 
     /// Lists processes of `uid`. `None` if the listing failed, the pid table is
     /// larger than `MAX_PIDS`, or the wall-clock budget ran out.
-    pub fn scan(uid: u32) -> Option<Vec<ProcessRecord>> {
+    pub fn scan(uid: u32, home: &str) -> Option<Vec<ProcessRecord>> {
         let started = Instant::now();
         let budget = Duration::from_millis(SCAN_BUDGET_MS);
         let mut pids = vec![0 as c_int; MAX_PIDS];
@@ -409,7 +505,7 @@ mod imp {
             if owner(pid) != Some(uid) {
                 continue;
             }
-            if let Some(path) = resolved_path(pid) {
+            if let Some(path) = resolved_path(pid, home) {
                 records.push(ProcessRecord { uid, pid, path });
             }
         }
@@ -427,7 +523,7 @@ mod imp {
     pub fn resolved_home() -> Option<String> {
         None
     }
-    pub fn scan(_uid: u32) -> Option<Vec<ProcessRecord>> {
+    pub fn scan(_uid: u32, _home: &str) -> Option<Vec<ProcessRecord>> {
         None
     }
     pub fn process_exists(_pid: i32) -> bool {
@@ -555,6 +651,134 @@ mod tests {
             0o700
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cyd-agents-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn file_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn parallel_hooks_for_one_agent_never_race_on_a_shared_temp_name() {
+        let dir = scratch("parallel");
+        let me = std::process::id() as i32;
+        let workers: Vec<_> = (0..8)
+            .map(|worker| {
+                let dir = dir.clone();
+                std::thread::spawn(move || {
+                    for round in 0..150 {
+                        let activity = if (worker + round) % 2 == 0 {
+                            HookActivity::Busy
+                        } else {
+                            HookActivity::Idle
+                        };
+                        record_hook_event(&dir, Agent::Claude, me, activity).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        assert_eq!(file_names(&dir), [hook_file_name(Agent::Claude, me)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_record_leaves_no_temp_file_behind() {
+        let dir = scratch("failed");
+        let me = std::process::id() as i32;
+        // A directory in the event file's place makes the rename fail.
+        std::fs::create_dir(dir.join(hook_file_name(Agent::Codex, me))).unwrap();
+        assert!(record_hook_event(&dir, Agent::Codex, me, HookActivity::Busy).is_err());
+        assert_eq!(file_names(&dir), [hook_file_name(Agent::Codex, me)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn leftovers_cannot_hide_a_live_agent() {
+        let dir = scratch("hidden");
+        let me = std::process::id() as i32;
+        // Far more entries than a scan accepts, none of them an event file.
+        for n in 0..(MAX_HOOK_FILES * 3) {
+            std::fs::write(dir.join(format!(".claude-{n}.tmp")), "x").unwrap();
+            std::fs::write(dir.join(format!("junk-{n}")), "x").unwrap();
+        }
+        record_hook_event(&dir, Agent::Gemini, me, HookActivity::Busy).unwrap();
+        let events = read_hook_events(&dir);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!((events[0].agent, events[0].pid), (Agent::Gemini, me));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dead_process_files_and_stale_temp_files_do_not_accumulate() {
+        let dir = scratch("accumulate");
+        let me = std::process::id() as i32;
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3_600);
+        // Many leftovers, past what one scan reads, so one record cannot clear
+        // them in a single pass if it only looks at the first few.
+        for n in 0..(MAX_HOOK_FILES * 3) {
+            let dead = dir.join(hook_file_name(Agent::Grok, 900_000 + n as i32));
+            std::fs::write(&dead, "busy\n").unwrap();
+            let stale = dir.join(format!(".claude-{n}.1.tmp"));
+            std::fs::write(&stale, "busy\n").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&stale)
+                .unwrap()
+                .set_modified(long_ago)
+                .unwrap();
+        }
+        // A temp file of a hook that is writing right now is left alone.
+        std::fs::write(dir.join(".codex-1.2.tmp"), "idle\n").unwrap();
+        record_hook_event(&dir, Agent::Gemini, me, HookActivity::Idle).unwrap();
+        assert_eq!(
+            file_names(&dir),
+            [
+                ".codex-1.2.tmp".to_string(),
+                hook_file_name(Agent::Gemini, me)
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_paths_that_can_match_the_allowlist_are_resolved() {
+        let resolved = Cell::new(0);
+        let resolve = |raw: &str| {
+            resolved.set(resolved.get() + 1);
+            Some(raw.to_string())
+        };
+        // A path on some other mount is never touched: it could not match, and
+        // resolving it can block on a hung network volume.
+        assert_eq!(
+            resolve_candidate("/Volumes/nas/tools/server", "/Users/tester", resolve),
+            None
+        );
+        assert_eq!(resolved.get(), 0);
+        assert_eq!(
+            resolve_candidate(CLAUDE, "/Users/tester", resolve),
+            Some(CLAUDE.to_string())
+        );
+        assert_eq!(resolved.get(), 1);
+        // What it resolves to is what is returned, and no resolution is no record.
+        assert_eq!(
+            resolve_candidate(CLAUDE, "/Users/tester", |_| Some("/usr/bin/zsh".into())),
+            Some("/usr/bin/zsh".to_string())
+        );
+        assert_eq!(resolve_candidate(CLAUDE, "/Users/tester", |_| None), None);
     }
 
     #[test]

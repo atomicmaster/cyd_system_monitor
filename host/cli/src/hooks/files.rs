@@ -8,6 +8,7 @@ use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::adapters::Edit;
 use super::json::MAX_BYTES;
@@ -70,20 +71,55 @@ fn io_note(path: &Path, what: &str, e: io::Error) -> String {
     format!("cannot {what} {}: {e}", path.display())
 }
 
-/// Backs up, then writes or deletes, `path`. Parent directories below
+/// Checks that `path` still holds exactly what the caller read (`expected`,
+/// `None` for no file), so an edit made meanwhile by the agent or the user is
+/// never overwritten.
+fn unchanged_since_read(path: &Path, expected: Option<&str>) -> Result<(), String> {
+    match read_config(path) {
+        Ok(now) if now.as_deref() == expected => Ok(()),
+        _ => Err(format!(
+            "{} changed while it was being edited; nothing was written, run the command again",
+            path.display()
+        )),
+    }
+}
+
+/// Backs up, then writes or deletes, `path`. `expected` is the text the edit
+/// was computed from (`None`: there was no file); if the file differs from it
+/// just before the change, nothing is written. Parent directories below
 /// `config_dir` are created `0700`; `config_dir` itself must already exist
 /// (an agent that is not installed never gets a directory).
-pub fn apply(path: &Path, edit: &Edit, config_dir: &Path, stamp: &str) -> Result<Applied, String> {
+///
+/// A config kept as a symlink (a dotfiles repository) is edited in place: the
+/// link stays and its target gets the new text. Deleting never deletes the
+/// target, because that file belongs to the dotfiles repository, not to us:
+/// only the link is removed (the target is untouched and backed up). A link
+/// that leads nowhere is refused, since there is no file to edit or to back up.
+pub fn apply(
+    path: &Path,
+    edit: &Edit,
+    config_dir: &Path,
+    stamp: &str,
+    expected: Option<&str>,
+) -> Result<Applied, String> {
     if *edit == Edit::Unchanged {
         return Ok(Applied::default());
     }
-    // A config kept as a symlink (a dotfiles repository) is edited in place.
-    let path = match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            fs::canonicalize(path).map_err(|e| io_note(path, "resolve", e))?
-        }
-        _ => path.to_path_buf(),
+    let link = path;
+    let is_link = fs::symlink_metadata(link).is_ok_and(|m| m.file_type().is_symlink());
+    let path = if is_link {
+        fs::canonicalize(link).map_err(|e| {
+            let to = fs::read_link(link).map_or_else(|_| "?".into(), |t| t.display().to_string());
+            format!(
+                "{} is a symbolic link to {to}, which cannot be resolved ({e}); \
+                 fix or remove the link and run the command again",
+                link.display()
+            )
+        })?
+    } else {
+        path.to_path_buf()
     };
+    unchanged_since_read(&path, expected)?;
     let existing = fs::metadata(&path).ok();
     let backup = match &existing {
         Some(_) => Some(backup(&path, stamp)?),
@@ -91,11 +127,14 @@ pub fn apply(path: &Path, edit: &Edit, config_dir: &Path, stamp: &str) -> Result
     };
     match edit {
         Edit::Unchanged => {}
-        Edit::Delete => match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io_note(&path, "delete", e)),
-        },
+        Edit::Delete => {
+            unchanged_since_read(&path, expected)?;
+            match fs::remove_file(if is_link { link } else { &path }) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(io_note(&path, "delete", e)),
+            }
+        }
         Edit::Write(text) => {
             let dir = path.parent().ok_or("config file has no directory")?;
             if !dir.is_dir() {
@@ -110,8 +149,8 @@ pub fn apply(path: &Path, edit: &Edit, config_dir: &Path, stamp: &str) -> Result
             }
             let mode = existing
                 .as_ref()
-                .map_or(NEW_FILE_MODE, |m| m.permissions().mode() & 0o7777);
-            write_atomic(&path, text, mode)?;
+                .map_or(NEW_FILE_MODE, |m| m.permissions().mode() & 0o777);
+            write_atomic(&path, text, mode, expected)?;
         }
     }
     Ok(Applied { backup })
@@ -132,7 +171,7 @@ fn backup(path: &Path, stamp: &str) -> Result<PathBuf, String> {
         let mut source = fs::File::open(path).map_err(|e| io_note(path, "back up", e))?;
         let mode = source
             .metadata()
-            .map_or(NEW_FILE_MODE, |m| m.permissions().mode() & 0o7777);
+            .map_or(NEW_FILE_MODE, |m| m.permissions().mode() & 0o777);
         match OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -140,7 +179,12 @@ fn backup(path: &Path, stamp: &str) -> Result<PathBuf, String> {
             .open(&target)
         {
             Ok(mut out) => {
-                io::copy(&mut source, &mut out).map_err(|e| io_note(&target, "write", e))?;
+                io::copy(&mut source, &mut out)
+                    .and_then(|_| out.sync_all())
+                    .map_err(|e| {
+                        let _ = fs::remove_file(&target);
+                        io_note(&target, "write", e)
+                    })?;
                 return Ok(target);
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -150,30 +194,50 @@ fn backup(path: &Path, stamp: &str) -> Result<PathBuf, String> {
     Err(format!("too many backups of {}", path.display()))
 }
 
-/// Temp file in the same directory, then rename over the target.
-fn write_atomic(path: &Path, text: &str, mode: u32) -> Result<(), String> {
+/// A new temp file next to `path`, with a name no one else has: `create_new`
+/// never opens (or follows a link at) an existing name.
+fn create_temp(path: &Path, mode: u32) -> io::Result<(PathBuf, fs::File)> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let temp = path.with_file_name(format!(".{name}.cyd-tmp-{}", std::process::id()));
-    let written = (|| -> io::Result<()> {
-        let mut file = OpenOptions::new()
+    let mut last = None;
+    for _ in 0..100 {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let temp = path.with_file_name(format!(".{name}.cyd-tmp-{}-{n}", std::process::id()));
+        match OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .mode(mode)
-            .open(&temp)?;
-        file.write_all(text.as_bytes())?;
+            .open(&temp)
+        {
+            Ok(file) => return Ok((temp, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| io::Error::other("no free temporary name")))
+}
+
+/// Temp file in the same directory, then rename over the target, unless the
+/// target no longer holds what was read.
+fn write_atomic(path: &Path, text: &str, mode: u32, expected: Option<&str>) -> Result<(), String> {
+    let (temp, mut file) = create_temp(path, mode).map_err(|e| io_note(path, "write", e))?;
+    let written = (|| -> Result<(), String> {
+        let io = |e| io_note(path, "write", e);
+        file.write_all(text.as_bytes()).map_err(io)?;
         // The umask may have trimmed the mode; set it exactly.
-        file.set_permissions(fs::Permissions::from_mode(mode))?;
-        file.sync_all()?;
-        fs::rename(&temp, path)
+        file.set_permissions(fs::Permissions::from_mode(mode))
+            .map_err(io)?;
+        file.sync_all().map_err(io)?;
+        unchanged_since_read(path, expected)?;
+        fs::rename(&temp, path).map_err(io)
     })();
-    written.map_err(|e| {
+    if written.is_err() {
         let _ = fs::remove_file(&temp);
-        io_note(path, "write", e)
-    })
+    }
+    written
 }
 
 #[cfg(test)]
@@ -229,7 +293,14 @@ mod tests {
         let file = dir.join("settings.json");
         fs::write(&file, "old").unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
-        let applied = apply(&file, &Edit::Write("new".into()), &dir, "20260101000000").unwrap();
+        let applied = apply(
+            &file,
+            &Edit::Write("new".into()),
+            &dir,
+            "20260101000000",
+            Some("old"),
+        )
+        .unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "new");
         assert_eq!(mode(&file), 0o600);
         let backup = applied.backup.unwrap();
@@ -244,7 +315,14 @@ mod tests {
         );
         // The same second again does not overwrite the first backup.
         fs::write(&file, "older").unwrap();
-        let second = apply(&file, &Edit::Write("newer".into()), &dir, "20260101000000").unwrap();
+        let second = apply(
+            &file,
+            &Edit::Write("newer".into()),
+            &dir,
+            "20260101000000",
+            Some("older"),
+        )
+        .unwrap();
         assert_eq!(
             second.backup.unwrap().file_name().unwrap(),
             "settings.json.bak-cyd-20260101000000-1"
@@ -258,11 +336,11 @@ mod tests {
         let dir = scratch("new");
         let file = dir.join("hooks.json");
         assert_eq!(
-            apply(&file, &Edit::Unchanged, &dir, "s"),
+            apply(&file, &Edit::Unchanged, &dir, "s", None),
             Ok(Applied::default())
         );
         assert!(!file.exists());
-        let applied = apply(&file, &Edit::Write("x".into()), &dir, "s").unwrap();
+        let applied = apply(&file, &Edit::Write("x".into()), &dir, "s", None).unwrap();
         assert_eq!(applied.backup, None);
         assert_eq!(mode(&file), NEW_FILE_MODE);
         assert_eq!(names(&dir), ["hooks.json"]);
@@ -274,11 +352,11 @@ mod tests {
         let dir = scratch("delete");
         let file = dir.join("p.js");
         fs::write(&file, "js").unwrap();
-        let applied = apply(&file, &Edit::Delete, &dir, "20260101000000").unwrap();
+        let applied = apply(&file, &Edit::Delete, &dir, "20260101000000", Some("js")).unwrap();
         assert!(!file.exists());
         assert_eq!(fs::read_to_string(applied.backup.unwrap()).unwrap(), "js");
         assert_eq!(
-            apply(&file, &Edit::Delete, &dir, "s"),
+            apply(&file, &Edit::Delete, &dir, "s", None),
             Ok(Applied::default())
         );
         let _ = fs::remove_dir_all(&dir);
@@ -290,13 +368,104 @@ mod tests {
         let config = home.join(".grok");
         let file = config.join("hooks/cyd-system-monitor.json");
         // No ~/.grok: nothing is created.
-        let error = apply(&file, &Edit::Write("x".into()), &config, "s").unwrap_err();
+        let error = apply(&file, &Edit::Write("x".into()), &config, "s", None).unwrap_err();
         assert!(error.contains("does not exist"), "{error}");
         assert!(!config.exists());
         fs::create_dir(&config).unwrap();
-        apply(&file, &Edit::Write("x".into()), &config, "s").unwrap();
+        apply(&file, &Edit::Write("x".into()), &config, "s", None).unwrap();
         assert_eq!(mode(&config.join("hooks")), 0o700);
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_config_that_changed_since_it_was_read_is_refused() {
+        let dir = scratch("changed");
+        let file = dir.join("settings.json");
+        fs::write(&file, "as read").unwrap();
+        fs::write(&file, "edited by the agent meanwhile").unwrap();
+        let error = apply(
+            &file,
+            &Edit::Write("new".into()),
+            &dir,
+            "s",
+            Some("as read"),
+        )
+        .unwrap_err();
+        assert!(error.contains("changed"), "{error}");
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "edited by the agent meanwhile"
+        );
+        let error = apply(&file, &Edit::Delete, &dir, "s", Some("as read")).unwrap_err();
+        assert!(error.contains("changed"), "{error}");
+        assert!(file.exists());
+        // A file that appeared after we saw none is also a change.
+        let error = apply(&file, &Edit::Write("new".into()), &dir, "s", None).unwrap_err();
+        assert!(error.contains("changed"), "{error}");
+        // Nothing is left behind but the backups.
+        assert!(
+            names(&dir).iter().all(|n| !n.contains("cyd-tmp")),
+            "{:?}",
+            names(&dir)
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_planted_link_at_the_old_temp_name_is_never_written_through() {
+        let dir = scratch("tempname");
+        let file = dir.join("settings.json");
+        fs::write(&file, "old").unwrap();
+        let victim = dir.join("victim");
+        fs::write(&victim, "keep me").unwrap();
+        let planted = dir.join(format!(".settings.json.cyd-tmp-{}", std::process::id()));
+        std::os::unix::fs::symlink(&victim, &planted).unwrap();
+        apply(&file, &Edit::Write("new".into()), &dir, "s", Some("old")).unwrap();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep me");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "new");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn special_mode_bits_are_never_copied_to_the_new_file_or_the_backup() {
+        let dir = scratch("modes");
+        let file = dir.join("settings.json");
+        fs::write(&file, "old").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o4640)).unwrap();
+        let applied = apply(&file, &Edit::Write("new".into()), &dir, "s", Some("old")).unwrap();
+        assert_eq!(mode(&file), 0o640);
+        assert_eq!(mode(&applied.backup.unwrap()), 0o640);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_a_symlinked_config_removes_the_link_never_its_target() {
+        let dir = scratch("linkdelete");
+        let real = dir.join("dotfiles/p.js");
+        fs::create_dir_all(real.parent().unwrap()).unwrap();
+        fs::write(&real, "js").unwrap();
+        let link = dir.join("p.js");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let applied = apply(&link, &Edit::Delete, &dir, "s", Some("js")).unwrap();
+        assert_eq!(fs::read_to_string(&real).unwrap(), "js");
+        assert!(fs::symlink_metadata(&link).is_err(), "the link is gone");
+        assert_eq!(fs::read_to_string(applied.backup.unwrap()).unwrap(), "js");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_dangling_symlink_is_refused_with_a_clear_message_and_left_alone() {
+        let dir = scratch("dangling");
+        let link = dir.join("settings.json");
+        std::os::unix::fs::symlink(dir.join("missing/real.json"), &link).unwrap();
+        for edit in [Edit::Write("new".into()), Edit::Delete] {
+            let error = apply(&link, &edit, &dir, "s", None).unwrap_err();
+            assert!(error.contains("symbolic link"), "{error}");
+            assert!(error.contains("missing/real.json"), "{error}");
+        }
+        assert!(fs::symlink_metadata(&link).is_ok());
+        assert!(!dir.join("missing").exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -307,7 +476,7 @@ mod tests {
         fs::write(&real, "old").unwrap();
         let link = dir.join("settings.json");
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        apply(&link, &Edit::Write("new".into()), &dir, "s").unwrap();
+        apply(&link, &Edit::Write("new".into()), &dir, "s", Some("old")).unwrap();
         assert!(fs::symlink_metadata(&link)
             .unwrap()
             .file_type()

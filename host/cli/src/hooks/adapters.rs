@@ -560,6 +560,47 @@ fn merge(adapter: &Adapter, root: &mut Json, binary: &str) -> Result<(), String>
     Ok(())
 }
 
+/// A whole-file adapter owns the file only if every byte of it is ours:
+/// nothing but the hooks object, whose every handler is one of ours. Anything
+/// else (another setting, someone's own hook, a shape we do not know) means
+/// the file is not the one we made, and it is refused rather than replaced or
+/// deleted, as the OpenCode plugin is.
+fn whole_file_is_ours(adapter: &Adapter, root: &Json) -> Result<(), String> {
+    const NOT_OURS: &str = "a file at that path holds more than the cyd-host hooks";
+    let Format::Json { key, .. } = adapter.format else {
+        return Err("not a JSON adapter".to_string());
+    };
+    let Json::Obj(fields) = root else {
+        return Err("the top level is not an object".to_string());
+    };
+    if fields.iter().any(|(name, _)| name != key) {
+        return Err(NOT_OURS.to_string());
+    }
+    let Some(events) = container(root, key)? else {
+        return Ok(());
+    };
+    let Json::Obj(events) = events else {
+        return Err(NOT_OURS.to_string());
+    };
+    let ours = |item: &Json| handler_command(item).is_some_and(|c| is_ours(c, adapter.slug()));
+    for (_, list) in events {
+        let Json::Arr(list) = list else {
+            return Err(NOT_OURS.to_string());
+        };
+        for item in list {
+            let all_ours = match item.get("hooks") {
+                _ if handler_command(item).is_some() => ours(item),
+                Some(Json::Arr(inner)) => inner.iter().all(ours),
+                _ => false,
+            };
+            if !all_ours {
+                return Err(NOT_OURS.to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The edit that makes the config hold our hooks for `binary`. A file that
 /// already does is `Unchanged` (and is not reformatted).
 pub fn install(adapter: &Adapter, existing: Option<&str>, binary: &str) -> Result<Edit, String> {
@@ -577,6 +618,9 @@ pub fn install(adapter: &Adapter, existing: Option<&str>, binary: &str) -> Resul
         Some(text) => Some(json::parse(text).map_err(|e| e.to_string())?),
         None => None,
     };
+    if let (Some(root), Scope::WholeFile) = (&parsed, scope) {
+        whole_file_is_ours(adapter, root)?;
+    }
     // A whole-file adapter owns every byte, so it starts from nothing.
     let mut root = match (&parsed, scope) {
         (Some(root), Scope::Shared | Scope::OwnKey) => root.clone(),
@@ -626,10 +670,11 @@ pub fn remove(adapter: &Adapter, existing: Option<&str>) -> Result<Edit, String>
             Err("a file at that path is not the cyd-host plugin; left alone".to_string())
         };
     };
+    let mut root = json::parse(text).map_err(|e| e.to_string())?;
     if scope == Scope::WholeFile {
+        whole_file_is_ours(adapter, &root)?;
         return Ok(Edit::Delete);
     }
-    let mut root = json::parse(text).map_err(|e| e.to_string())?;
     container(&root, key)?;
     let mut removed = false;
     if scope == Scope::OwnKey {
@@ -1042,10 +1087,11 @@ mod tests {
     }
 
     #[test]
-    fn grok_file_is_replaced_wholesale() {
-        let theirs = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"stray"}]}]}}"#;
-        let text = installed("grok", Some(theirs));
-        assert!(!text.contains("stray"));
+    fn grok_file_of_ours_is_replaced_wholesale_and_deleted_as_one() {
+        // Everything in it is ours, only pointing elsewhere: it is regenerated.
+        let ours = installed("grok", None).replace(BIN, "/old/cyd-host");
+        let text = installed("grok", Some(&ours));
+        assert!(!text.contains("/old/cyd-host"));
         let root = json::parse(&text).unwrap();
         let notification = &root
             .get("hooks")
@@ -1059,6 +1105,37 @@ mod tests {
             Some("permission_prompt|idle_prompt")
         );
         assert!(!text.contains("timeout"));
+        assert_eq!(remove(adapter("grok"), Some(&ours)), Ok(Edit::Delete));
+        assert_eq!(remove(adapter("grok"), Some("{}")), Ok(Edit::Delete));
+    }
+
+    #[test]
+    fn grok_file_with_anything_not_ours_is_refused_like_the_opencode_plugin() {
+        let a = adapter("grok");
+        let ours = installed("grok", None);
+        let mut root = json::parse(&ours).unwrap();
+        let stray_hook = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"stray"}]}]}}"#;
+        let stray_flat = r#"{"hooks":{"Stop":[{"type":"command","command":"stray"}]}}"#;
+        let mixed = ours.replace(
+            "\"hooks\": [",
+            "\"hooks\": [{\"type\": \"command\", \"command\": \"stray\"},",
+        );
+        root.set("theme", Json::str("dark"));
+        let extra_key = json::pretty(&root);
+        let not_object = "[]";
+        let events_not_lists = r#"{"hooks":{"Stop":{"x":1}}}"#;
+        for foreign in [
+            stray_hook,
+            stray_flat,
+            mixed.as_str(),
+            extra_key.as_str(),
+            not_object,
+            events_not_lists,
+            "{ not json",
+        ] {
+            assert!(install(a, Some(foreign), BIN).is_err(), "install {foreign}");
+            assert!(remove(a, Some(foreign)).is_err(), "remove {foreign}");
+        }
     }
 
     #[test]
