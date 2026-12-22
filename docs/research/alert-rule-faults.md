@@ -2,7 +2,7 @@
 
 # Alert rule faults: options
 
-**Status:** answered by the council on 2026-12-22, [recommendation](#recommendation) awaiting the owner's decision. [alert-rules.md](../alert-rules.md) stands as written until then. The options are listed in no order of preference.
+**Status:** answered by the council on 2026-12-22, [recommendation](#recommendation) accepted by the owner the same day. [alert-rules.md](../alert-rules.md) now follows it; the faults and "as written" below describe the text before that. The options are listed in no order of preference.
 
 All three faults are in rules nobody has built yet (TB12, TB14, TB15). Every threshold in those rules is still a candidate. This page is about the logic and the state it needs, not about the thresholds.
 

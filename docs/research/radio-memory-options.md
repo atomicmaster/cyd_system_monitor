@@ -190,8 +190,8 @@ Run on 2026-12-22 with the prototype and the reclaimed memory (all rows of the b
 | Bursts of 64 WiFi frames | loss reported, never quiet | 19 of 3,520 lost, all charged to their windows, 4 windows not quiet |
 
 - **The budget holds.** With the test code's memory added back, 33,721 B are left above the floor with G's event storage already allocated. The table above predicts 34,100 B. The rest of TB10 and TB11 needs 15,680 B, later tickets and Alerts 17,773 B, which leaves 268 B. The LVGL pool's 8,192 B is therefore needed before the Alert tickets.
-- **Opening a sheet holds the app loop longer than 150 ms, with or without G.** With no added radio load it takes 234 ms with the 40-row draw buffer and 242 ms with 24 rows; under load 242 and 261 ms, and 306 ms with a Host. TB10's touch limit is not met by today's screens, so it needs its own fix or a different limit.
-- **Not covered:** the WiFi driver's own receive buffers and the BLE controller under load, a real crowded room, the ten-minute run, and a finger on the display.
+- **Opening a sheet holds the app loop longer than 150 ms, with or without G.** With no added radio load it takes 234 ms with the 40-row draw buffer and 242 ms with 24 rows; under load 242 and 261 ms, and 306 ms with a Host. TB10's touch limit is not met by today's screens. The owner excluded opening a sheet from it for now.
+- **Not covered:** the WiFi driver's own receive buffers and the BLE controller under load, a real crowded room and the ten-minute run. Touch was confirmed by the owner on the normal firmware, not on the prototype.
 
 ## Questions
 
