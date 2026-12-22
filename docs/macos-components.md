@@ -35,7 +35,7 @@ The provider socket contract between the daemon and the setup application is in 
 
 The CLI and setup application list compatible attached monitors by Pairing Identity, guide the matching-code confirmation, and make unpairing explicit. After reconnection, they negotiate a fresh protocol session and send an immediate complete Host snapshot, followed by complete snapshots every second. MVP has no incremental Host Metric updates. The Host also supplies UTC, timezone, and clock uncertainty at handshake and periodically afterward.
 
-Diagnostic export is an explicit local action. A bundle may include component versions, negotiated capabilities, reset reasons, permission and storage states, recent bounded logs, and configuration with secrets omitted. Radio addresses are redacted by default and require an explicit `include raw addresses` choice.
+Diagnostic export is planned and not built yet ([TB18](tickets/TB18.md)). It will be an explicit local action. A bundle may include component versions, negotiated capabilities, reset reasons, permission and storage states, recent bounded logs, and configuration with secrets omitted. Radio addresses are redacted by default and require an explicit `include raw addresses` choice.
 
 Routine Host logs rotate after seven days or 50 MiB, whichever limit is reached first. Device diagnostics use a small volatile ring; reset reasons and concrete persistence faults survive through their existing durable records. Routine logs exclude radio packet payloads, prompts, source contents, and high-rate transmitter observations.
 
