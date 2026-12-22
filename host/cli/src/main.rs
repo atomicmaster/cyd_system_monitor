@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Host CLI: pairing, live snapshots in the foreground, recovery commands, the
-//! LaunchAgent lifecycle and the client of the daemon's control socket. The
-//! daemon (`cyd-hostd`) owns the serial port; while it runs, commands that
-//! need the display go through it and never open the port themselves.
+//! background program's lifecycle and the client of the daemon's control
+//! socket. The daemon (`cyd-hostd`) owns the serial port; while it runs,
+//! commands that need the display go through it and never open the port themselves.
 
 #[cfg(target_os = "macos")]
 mod service;
+#[cfg(windows)]
+mod service_windows;
 
 use cli::hooks;
 
@@ -28,7 +30,41 @@ use platform::user::UserId;
 use platform::wifi_context_server::{ServerConfig, WifiContextServer};
 use protocol::{CommandOperation, CommandResult};
 
-const USAGE: &str = "\
+#[cfg(not(windows))]
+macro_rules! service_usage {
+    () => {
+        "  service <action>   Manage the per-user LaunchAgent. Actions: install,
+                     uninstall, start, stop, restart, status. Options:
+                       --dry-run               print the plist and commands only
+                       --no-load               (install) write the plist only
+                       --daemon-path <path>    installed cyd-hostd (default:
+                                               next to this program)
+                       --launch-agents-dir <d> (default ~/Library/LaunchAgents)
+                       --log-dir <d>           (default ~/Library/Logs/CYD System
+                                               Monitor)
+"
+    };
+}
+
+#[cfg(windows)]
+macro_rules! service_usage {
+    () => {
+        "  service <action>   Run the Host in the background for this user, from
+                     sign-in (no administrator, no window). Actions: install,
+                     uninstall, start, stop, restart, status. Options:
+                       --dry-run               print what would be done only
+                       --no-load               (install) do not start now
+                       --daemon-path <path>    installed cyd-hostd.exe, with
+                                               cyd-supervisor.exe beside it
+                                               (default: next to this program)
+                       --log-dir <d>           (default %LOCALAPPDATA%\\CYD
+                                               System Monitor\\logs)
+"
+    };
+}
+
+const USAGE: &str = concat!(
+    "\
 usage: cyd-host <command> [--port <serial device>]
 
 commands:
@@ -45,16 +81,9 @@ commands:
                      the display.
   pair-cancel        Ask the daemon to abandon a pairing attempt.
   stop               Ask the daemon to stop cleanly (exit 0; not restarted).
-  service <action>   Manage the per-user LaunchAgent. Actions: install,
-                     uninstall, start, stop, restart, status. Options:
-                       --dry-run               print the plist and commands only
-                       --no-load               (install) write the plist only
-                       --daemon-path <path>    installed cyd-hostd (default:
-                                               next to this program)
-                       --launch-agents-dir <d> (default ~/Library/LaunchAgents)
-                       --log-dir <d>           (default ~/Library/Logs/CYD System
-                                               Monitor)
-  agent-event codex|claude|grok|gemini|opencode busy|idle
+",
+    service_usage!(),
+    "  agent-event codex|claude|grok|gemini|opencode busy|idle
                      For an agent's hooks: record that the agent process
                      running the hook is busy or idle (shown on the Agents bar).
                      Reads nothing from the hook's input; always exits 0.
@@ -76,7 +105,8 @@ commands:
 
 When the daemon runs, unpair, reset-calibration and forget are sent to it.
 `service status` exits 0 when the daemon is running and 3 otherwise.
-";
+"
+);
 
 fn port_arg(args: &[String]) -> Option<String> {
     option(args, "--port")
@@ -87,7 +117,6 @@ fn option(args: &[String], flag: &str) -> Option<String> {
     args.get(at + 1).cloned()
 }
 
-#[cfg(target_os = "macos")]
 fn has(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a == flag)
 }
@@ -324,12 +353,67 @@ fn forget() -> ExitCode {
 }
 
 #[cfg(windows)]
-fn service_command(_: &[String]) -> ExitCode {
-    eprintln!(
-        "error: the background service is not available on Windows yet (ticket W07); \
-         use `cyd-host run --port COMn`"
-    );
-    ExitCode::FAILURE
+fn service_command(args: &[String]) -> ExitCode {
+    use service_windows::{Action, RealSystem, ServiceConfig};
+
+    let action = match args.get(1).map(String::as_str) {
+        Some("install") => Action::Install {
+            load: !has(args, "--no-load"),
+        },
+        Some("uninstall") => Action::Uninstall,
+        Some("start") => Action::Start,
+        Some("stop") => Action::Stop,
+        Some("restart") => Action::Restart,
+        Some("status") => Action::Status,
+        _ => {
+            eprintln!(
+                "error: service needs one of install, uninstall, start, stop, restart, status"
+            );
+            eprint!("{USAGE}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let dry_run = has(args, "--dry-run");
+    let config = ServiceConfig {
+        daemon_path: option(args, "--daemon-path")
+            .map(Into::into)
+            .unwrap_or_else(service_windows::default_daemon_path),
+        log_dir: option(args, "--log-dir")
+            .map(Into::into)
+            .unwrap_or_else(paths::log_dir),
+    };
+    if !config.daemon_path.is_absolute() || !config.log_dir.is_absolute() {
+        eprintln!("error: --daemon-path and --log-dir must be absolute paths");
+        return ExitCode::FAILURE;
+    }
+    let run_dir = paths::run_dir();
+    if let Err(error) = paths::check_usable(&run_dir) {
+        eprintln!("error: {error}");
+        return ExitCode::FAILURE;
+    }
+    match service_windows::perform(&config, &RealSystem { run_dir }, action, dry_run) {
+        Ok(report) => {
+            for line in &report.lines {
+                println!("{line}");
+            }
+            if dry_run {
+                println!("dry run: nothing was written, started or stopped");
+            }
+            let Some(status) = report.status else {
+                return ExitCode::SUCCESS;
+            };
+            println!("{}", status.describe());
+            if action == Action::Status && !status.running() {
+                ExitCode::from(3)
+            } else {
+                ExitCode::SUCCESS
+            }
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
