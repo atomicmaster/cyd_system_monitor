@@ -277,13 +277,12 @@ int RunAgentsBar() {
       }
       if (lv_image_get_rotation(gemini) != 0) no_rotation = false;
     });
-    const bool cycled_in_order =
-        visited.size() >= gemini_frames + 1 &&
-        visited[0] == &mascots::Frame(domain::kSlotGemini, 0) &&
-        visited[1] == &mascots::Frame(domain::kSlotGemini, 1) &&
-        visited[2] == &mascots::Frame(domain::kSlotGemini, 2) &&
-        visited[3] == &mascots::Frame(domain::kSlotGemini, 3) &&
-        visited[4] == &mascots::Frame(domain::kSlotGemini, 0);
+    const bool cycled_in_order = visited.size() >= gemini_frames + 1 &&
+                                 visited[0] == &mascots::Frame(domain::kSlotGemini, 0) &&
+                                 visited[1] == &mascots::Frame(domain::kSlotGemini, 1) &&
+                                 visited[2] == &mascots::Frame(domain::kSlotGemini, 2) &&
+                                 visited[3] == &mascots::Frame(domain::kSlotGemini, 3) &&
+                                 visited[4] == &mascots::Frame(domain::kSlotGemini, 0);
     result.Expect(bar.animating(domain::kSlotGemini) && cycled_in_order,
                   "busy Gemini steps through all four frames in order and wraps cleanly");
     result.Expect(box_fixed && no_rotation,
@@ -340,9 +339,9 @@ int RunAgentsBar() {
         grok_same_image = false;
       }
     });
-    result.Expect(saw_codex_busy && saw_claude_busy && saw_opencode_busy && grok_rocked &&
-                      grok_same_image,
-                  "Codex, Claude, OpenCode and Grok keep their existing busy animations");
+    result.Expect(
+        saw_codex_busy && saw_claude_busy && saw_opencode_busy && grok_rocked && grok_same_image,
+        "Codex, Claude, OpenCode and Grok keep their existing busy animations");
   }
 
   return scenario.Finish();

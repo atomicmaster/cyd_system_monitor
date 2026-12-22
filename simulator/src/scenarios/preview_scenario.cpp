@@ -317,10 +317,10 @@ int RunPreview(const std::string& dir) {
     // live Overview so each frame can be inspected in context beside the other
     // mascots.
     Preview preview(screen);
-    preview.Push(2000, 1,
-                 {proto::AgentState::kRunning, proto::AgentState::kRunning,
-                  proto::AgentState::kRunning, proto::AgentState::kBusy,
-                  proto::AgentState::kRunning});
+    preview.Push(
+        2000, 1,
+        {proto::AgentState::kRunning, proto::AgentState::kRunning, proto::AgentState::kRunning,
+         proto::AgentState::kBusy, proto::AgentState::kRunning});
     preview.Render(2000, Coverage(RadioState::kObserving, RadioState::kObserving, Radio::kWifi, 6),
                    "10:42 PM");
     const auto advance_and_save = [&](const char* name, uint32_t ms) {
