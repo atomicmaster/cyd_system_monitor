@@ -10,16 +10,12 @@ CONFIG_COMPILER_CXX_EXCEPTIONS=y
 CONFIG_LV_BUILD_EXAMPLES=n
 
 # ESP-IDF's default main-task stack (3584 bytes) is too small for this
-# firmware: app_main()'s own for(;;) loop runs LVGL rendering, our
-# diagnostic/calibration screen-building code, and NVS access all
-# directly on that one task, never on a dedicated task with its own
-# stack. Confirmed on the real board as a genuine stack overflow
-# (vApplicationStackOverflowHook firing) the first time the diagnostic
-# screen was actually built and rendered (BuildDiagnosticScreen's per-
-# peripheral lv_label_set_text_fmt calls plus LVGL's own render call
-# stack). DRAM headroom is ample (~76KB free per ./dev build firmware's
-# size report), so this is a generous bump, not a tight fit.
-CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
+# firmware: app_main()'s own for(;;) loop runs LVGL rendering, the screen
+# builders and NVS access directly on that one task. It overflowed on the real
+# board the first time the diagnostic screen was built. Measured on the board
+# with every sheet opened: 11,508 B of 16,384 never used (about 4.9 KB used),
+# so 10 KiB keeps about 5 KB spare.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=10240
 
 # The lcdwiki-esp32-32e-2.8 board carries a 4 MB flash part (profile.toml
 # flash_mb = 4; verified with `esptool.py flash_id`: "Detected flash size:

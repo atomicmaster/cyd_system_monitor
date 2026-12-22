@@ -21,10 +21,10 @@ namespace {
 
 constexpr const char* kTag = "fw.radio";
 
-// The loop alone needs about 4 KiB; the rest covers the one-off WiFi/BLE
-// bring-up on this stack, whose depth is not measured yet. The init log line and
-// DEV:RADIO_STATUS report the free stack so it can be trimmed.
-constexpr uint32_t kRadioTaskStackBytes = 8192;
+// Measured on the board, WiFi/BLE bring-up on this stack included: 5,616 B of
+// 8,192 never used (about 2.6 KB used). The init log line and DEV:RADIO_STATUS
+// report the free stack.
+constexpr uint32_t kRadioTaskStackBytes = 6144;
 constexpr UBaseType_t kRadioTaskPriority = 4;  // below the HCI worker (5)
 constexpr BaseType_t kRadioTaskCore = 1;
 
