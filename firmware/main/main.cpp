@@ -665,6 +665,7 @@ extern "C" void app_main(void) {
     PumpCpuReplay();
     PumpRadio();
     PumpLink();
+    firmware::platform::esp32::capacity::ServeLvglSample();
     PumpTouchDiagnostics();
     const uint32_t sleep_ms = lv_timer_handler();
     const uint32_t clamped_sleep_ms =

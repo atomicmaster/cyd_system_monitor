@@ -13,13 +13,18 @@ namespace firmware::platform::esp32::capacity {
 // FreeRTOS has no reliable API to enumerate every live task by name, so
 // each task this build cares about (main, dev_console, and any future
 // display/UI task) must register itself once, right after creation. Safe
-// to call for at most kMaxTrackedTasks tasks; further registrations are
-// dropped rather than overflowing a fixed table, since this is diagnostic
-// instrumentation, not something that can fail boot.
+// to call from any task, for at most kMaxTrackedTasks tasks; further
+// registrations are dropped rather than overflowing a fixed table, since this
+// is diagnostic instrumentation, not something that can fail boot.
 void RegisterTask(const char* name, TaskHandle_t handle);
 
-// Takes one point-in-time capacity reading: LVGL pool peak/available (via
-// lv_mem_monitor), current and minimum-ever free heap (via
+// Answers a Sample() waiting for LVGL figures. LVGL is not thread-safe, so its
+// pool is only walked here, on the app loop that owns it.
+void ServeLvglSample();
+
+// Takes one point-in-time capacity reading, from any task but the app loop's:
+// LVGL pool peak/available (from ServeLvglSample; zero if the app loop did not
+// answer in time), current and minimum-ever free heap (via
 // esp_get_free_heap_size/esp_get_minimum_free_heap_size), and every
 // registered task's stack low-water mark converted from FreeRTOS's native
 // word count to bytes. `build_identity` is copied straight into the result
