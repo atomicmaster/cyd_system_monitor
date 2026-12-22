@@ -219,10 +219,18 @@ impl FileProbe {
         let exe = std::env::current_exe()
             .and_then(std::fs::canonicalize)
             .ok()?;
-        let binary = exe.parent()?.join("cyd-host");
-        let binary = binary_path(Some(binary.to_str()?)).ok()?;
-        Some(FileProbe::new(home, binary))
+        Some(FileProbe::new(home, sibling_binary(&exe)?))
     }
+}
+
+/// The `cyd-host` beside `exe`, by its canonical path: `hooks install` writes
+/// its own canonical path, so a sibling that is a link (a package manager's
+/// `bin` directory) must be resolved the same way or its hooks would read as
+/// outdated. One that is not there yet keeps its path (and reads as missing).
+fn sibling_binary(exe: &Path) -> Option<String> {
+    let sibling = exe.parent()?.join("cyd-host");
+    let sibling = std::fs::canonicalize(&sibling).unwrap_or(sibling);
+    binary_path(Some(sibling.to_str()?)).ok()
 }
 
 impl HooksProbe for FileProbe {

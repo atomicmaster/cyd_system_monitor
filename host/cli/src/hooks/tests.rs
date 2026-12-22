@@ -618,3 +618,44 @@ fn the_daemon_summary_names_every_agent_and_never_asks_codex() {
         "outdated"
     );
 }
+
+#[test]
+fn the_daemons_cyd_host_is_compared_by_its_canonical_path() {
+    let home = Home::new("sibling", &["claude"]);
+    let real = home.dir.join("cellar/bin");
+    let bin = home.dir.join("bin");
+    fs::create_dir_all(&real).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(real.join("cyd-host"), "#!/bin/sh\n").unwrap();
+    fs::write(real.join("cyd-hostd"), "#!/bin/sh\n").unwrap();
+    // A package manager's layout: both programs are links into the cellar.
+    std::os::unix::fs::symlink(real.join("cyd-host"), bin.join("cyd-host")).unwrap();
+    std::os::unix::fs::symlink(real.join("cyd-hostd"), bin.join("cyd-hostd")).unwrap();
+    // `hooks install` writes its own canonical path, so that is what the
+    // daemon's check must look for, not the link beside the link it runs as.
+    let canonical = fs::canonicalize(real.join("cyd-host")).unwrap();
+    let canonical = canonical.to_str().unwrap();
+    assert_eq!(
+        sibling_binary(&bin.join("cyd-hostd")).as_deref(),
+        Some(canonical)
+    );
+    let codex = no_codex();
+    let ctx = Context {
+        home: &home.dir,
+        binary: canonical,
+        unix_seconds: 1_782_864_000,
+        codex: &codex,
+    };
+    let installed = install_one(&ctx, adapters::adapter_for("claude").unwrap(), false, false);
+    assert!(installed.fine, "{installed:?}");
+    let probe = FileProbe::new(
+        home.dir.clone(),
+        sibling_binary(&bin.join("cyd-hostd")).unwrap(),
+    );
+    let claude = probe
+        .check()
+        .into_iter()
+        .find(|r| r.agent == "claude")
+        .unwrap();
+    assert_eq!(claude.state, "installed", "{claude:?}");
+}
