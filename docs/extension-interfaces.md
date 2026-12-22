@@ -77,15 +77,18 @@ Rules every group follows:
 These fix the shape so TB09, TB13, and TB16 can refine independently; no numeric
 threshold is committed here.
 
-- **Radio observation (TB09/TB10/TB11):** an observer produces bounded
-  *observation events* (protocol, channel or BLE window, window id, timestamp in
-  monotonic µs, minimal metadata) into a fixed-size queue and a
-  separate *coverage record* per window (dwell, gap, dropped count). Overload
-  drops oldest events and increments a dropped counter that is itself
-  reported; rule code consumes events only through this interface and lives in
-  shared C++ (`firmware/domain/`), never in Rust. Event timestamps are monotonic
-  µs; boot identity is held by the enclosing session, not repeated in each event.
-  The envelope is provisional until TB10/TB11 fix the protocol metadata.
+- **Radio observation (TB09/TB10/TB11):** receive callbacks put one small
+  sample per frame or advertisement into a fixed ring. The radio task folds
+  samples into counted *observation records*, one per sender and frame kind,
+  while the window is open. When the window closes, an eligible one is replayed
+  to rule code as records with first and last sequence, followed by its
+  *coverage record* (dwell, gap, dropped count); any other is discarded whole.
+  Overload drops the oldest samples, and the loss is reported with the window,
+  which then never counts as quiet. Rule code consumes records only through this
+  interface and lives in shared C++ (`firmware/domain/`), never in Rust. Boot
+  identity is held by the enclosing session, not repeated in each record.
+  [TB10](tickets/TB10.md#shared-radio-handoff-contract-tb10-owner) owns the
+  contract.
 - **Episode evidence (TB12–TB15):** an episode keeps its ordered evidence keys
   (boot identity, sequence), first/last evidence order, acknowledged flag, and
   state Active/Ended/Interrupted. Ended only by observed-quiet; a reboot marks

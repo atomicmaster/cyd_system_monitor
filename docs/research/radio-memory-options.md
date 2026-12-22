@@ -2,7 +2,7 @@
 
 # Radio memory: options for TB10 and TB11
 
-**Status:** decided by the owner on 2026-12-22, subject to a board test: option G, 64 BLE entries, the serial test buffer freed, and the two [rule faults](#rule-faults-found-on-the-way) taken to the council separately. See the [outcome](#council-outcome). The first round of answers and a board run on 2026-12-22 corrected several figures and added options E to G. [TB10](../tickets/TB10.md) and [TB11](../tickets/TB11.md) are rewritten once the prototype passes on the board; until then they stand as written. The options are listed in no order of preference.
+**Status:** decided by the owner on 2026-12-22, subject to a board test, which G [passed](#board-test-of-g) the same day: option G, 64 BLE entries, the serial test buffer freed, and the two [rule faults](#rule-faults-found-on-the-way) taken to the council separately. See the [outcome](#council-outcome). The first round of answers and a board run on 2026-12-22 corrected several figures and added options E to G. [TB10](../tickets/TB10.md) and [TB11](../tickets/TB11.md) now follow it. The options are listed in no order of preference.
 
 ## The problem
 
@@ -171,6 +171,27 @@ G is preferred to each other option by two of the three. It was added by the run
 | Draw buffer to 24 rows | 50,292 B | 26,612 B | 8,839 B |
 
 "Left" is above the 20 KiB floor. All savings except the stacks' unused bytes are calculated, not yet measured.
+
+## Board test of G
+
+Run on 2026-12-22 with the prototype and the reclaimed memory (all rows of the budget except the LVGL pool), branch `proto/radio-records` at `a3230e0`. Packets were built in memory and fed to the firmware's own receive entry points, on top of the real traffic in the room. WiFi arrived in bursts of 32 unless stated, BLE at up to four reports per packet.
+
+| Check | Needed | Measured |
+| --- | --- | --- |
+| Loss at 500 WiFi/s, and at 500 BLE/s | none | none |
+| Loss at 2,000 WiFi/s and 500 BLE/s together, 60 s, Host connected, sheets opening | none wanted | none in 368 windows |
+| WiFi extraction in the busiest 200 ms | 5 ms at 500/s | 1.8 ms at 500/s, 5.8 ms at 2,000/s |
+| HCI entry in the busiest 200 ms | 5 ms at 500/s | 1.8 ms |
+| Folding on the radio task, worst window | 5 ms | 1.7 ms at 500 WiFi/s, 4.6 ms at 2,000/s with BLE |
+| Free heap, lowest since boot, Host connected | 20,480 B | 46,008 B, with the test code's own 8,193 B still in use |
+| Never-used stack | 1,024 B | radio 3,580 B, HCI worker 2,304 B |
+| Main stack at 10 KiB, every screen including diagnostic, capacity and recalibration | 1,024 B | 5,224 B |
+| Windows with more than 128 keys | under 1% | none; the random-address load makes about 100 a window |
+| Bursts of 64 WiFi frames | loss reported, never quiet | 19 of 3,520 lost, all charged to their windows, 4 windows not quiet |
+
+- **The budget holds.** With the test code's memory added back, 33,721 B are left above the floor with G's event storage already allocated. The table above predicts 34,100 B. The rest of TB10 and TB11 needs 15,680 B, later tickets and Alerts 17,773 B, which leaves 268 B. The LVGL pool's 8,192 B is therefore needed before the Alert tickets.
+- **Opening a sheet holds the app loop longer than 150 ms, with or without G.** With no added radio load it takes 234 ms with the 40-row draw buffer and 242 ms with 24 rows; under load 242 and 261 ms, and 306 ms with a Host. TB10's touch limit is not met by today's screens, so it needs its own fix or a different limit.
+- **Not covered:** the WiFi driver's own receive buffers and the BLE controller under load, a real crowded room, the ten-minute run, and a finger on the display.
 
 ## Questions
 
