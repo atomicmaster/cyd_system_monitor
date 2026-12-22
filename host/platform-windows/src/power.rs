@@ -62,6 +62,11 @@ const NVML_ERROR_LIBRARY_NOT_FOUND: u32 = 12;
 /// Hard bound on the number of NVIDIA GPUs summed per read.
 const MAX_GPUS: u32 = 64;
 
+/// Failed reads in a row (about a minute) before a source is opened again. A
+/// driver update or restart invalidates an open session for good, and at
+/// sign-in the driver may not be ready yet.
+const REOPEN_AFTER_READS: u32 = 60;
+
 enum PdhState {
     Unsupported,
     Failed,
@@ -468,11 +473,30 @@ impl NvmlGpuPower {
     }
 }
 
+/// Counts failed reads in a row and says when to open the source again.
+#[derive(Default)]
+struct Reopen {
+    failed_reads: u32,
+}
+
+impl Reopen {
+    fn due(&mut self, failed: bool) -> bool {
+        self.failed_reads = if failed { self.failed_reads + 1 } else { 0 };
+        if self.failed_reads < REOPEN_AFTER_READS {
+            return false;
+        }
+        self.failed_reads = 0;
+        true
+    }
+}
+
 /// Combined Windows CPU package (PDH Energy Meter) + NVIDIA GPU (NVML) power
 /// reader. Owned by one background thread.
 pub struct PowerSource {
     cpu: PdhCpuPower,
     gpu: NvmlGpuPower,
+    cpu_reopen: Reopen,
+    gpu_reopen: Reopen,
 }
 
 impl Default for PowerSource {
@@ -486,14 +510,33 @@ impl PowerSource {
         Self {
             cpu: PdhCpuPower::new(),
             gpu: NvmlGpuPower::new(),
+            cpu_reopen: Reopen::default(),
+            gpu_reopen: Reopen::default(),
         }
     }
 
     pub fn read(&mut self) -> PowerReading {
-        PowerReading {
+        let reading = PowerReading {
             cpu: self.cpu.read(),
             gpu: self.gpu.read(),
+        };
+        // Only an error: a computer without package counters would otherwise
+        // read as "not yet" while each new query takes its first sample.
+        if self
+            .cpu_reopen
+            .due(reading.cpu.availability == MetricAvailability::Error)
+        {
+            self.cpu = PdhCpuPower::new();
         }
+        // Any missing value: without its driver, an NVIDIA GPU reads as absent.
+        if self.gpu_reopen.due(reading.gpu.value.is_none()) {
+            // NVML counts its users, so close the old session before opening.
+            self.gpu = NvmlGpuPower {
+                state: NvmlState::Absent,
+            };
+            self.gpu = NvmlGpuPower::new();
+        }
+        reading
     }
 
     pub fn on_wake(&mut self) {
@@ -505,6 +548,41 @@ impl PowerSource {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn a_source_is_reopened_only_after_a_run_of_failures() {
+        let mut reopen = Reopen::default();
+        for _ in 1..REOPEN_AFTER_READS {
+            assert!(!reopen.due(true));
+        }
+        assert!(!reopen.due(false), "a good read starts the count again");
+        for _ in 1..REOPEN_AFTER_READS {
+            assert!(!reopen.due(true));
+        }
+        assert!(reopen.due(true));
+        assert!(!reopen.due(true), "the next attempt waits as long");
+    }
+
+    #[test]
+    fn a_failed_source_recovers_by_itself() {
+        let mut source = PowerSource::new();
+        let gpu_worked = source.gpu.read().value.is_some();
+        let cpu_worked = matches!(source.cpu.state, PdhState::Active { .. });
+        source.cpu = PdhCpuPower {
+            state: PdhState::Failed,
+        };
+        source.gpu = NvmlGpuPower {
+            state: NvmlState::Failed,
+        };
+        for _ in 0..REOPEN_AFTER_READS {
+            assert_eq!(source.read().cpu.availability, MetricAvailability::Error);
+        }
+        assert_eq!(
+            matches!(source.cpu.state, PdhState::Active { .. }),
+            cpu_worked
+        );
+        assert_eq!(source.gpu.read().value.is_some(), gpu_worked);
+    }
 
     #[test]
     fn the_real_power_sources_answer_without_panicking_and_respect_first_sample() {
