@@ -947,6 +947,7 @@ impl Daemon {
     /// sockets and the supervisor thread. A provider or control socket that
     /// cannot start is logged and skipped: monitoring still runs.
     pub fn start(config: DaemonConfig) -> Result<Daemon, StartError> {
+        crate::paths::check_usable(&config.run_dir).map_err(StartError::Io)?;
         let lock = match InstanceLock::acquire(&config.run_dir) {
             Ok(lock) => lock,
             Err(LockError::Held { pid }) => return Err(StartError::AlreadyRunning { pid }),

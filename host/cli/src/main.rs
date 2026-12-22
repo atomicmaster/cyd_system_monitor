@@ -133,6 +133,10 @@ fn connect(port: &str) -> Result<Link, LinkError> {
 }
 
 fn run(port: &str) -> ExitCode {
+    if let Err(error) = paths::check_usable(&paths::run_dir()) {
+        eprintln!("error: {error}");
+        return ExitCode::FAILURE;
+    }
     let _lock = match take_lock() {
         Ok(lock) => lock,
         Err(code) => return code,
