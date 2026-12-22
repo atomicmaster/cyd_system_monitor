@@ -66,7 +66,16 @@ esp_err_t InitBacklight() {
 // board. flush_ready is instead called from OnColorTransDone, the SPI
 // driver's actual completion callback, registered below.
 void FlushCallback(lv_display_t* disp, const lv_area_t* area, uint8_t* px_map) {
-  esp_lcd_panel_draw_bitmap(g_panel, area->x1, area->y1, area->x2 + 1, area->y2 + 1, px_map);
+  const esp_err_t err =
+      esp_lcd_panel_draw_bitmap(g_panel, area->x1, area->y1, area->x2 + 1, area->y2 + 1, px_map);
+  if (err != ESP_OK) {
+    static uint32_t failures = 0;
+    ++failures;
+    if (failures == 1 || (failures % 256) == 0)
+      ESP_LOGE(kTag, "display flush failed: %s (%u failures)", esp_err_to_name(err),
+               static_cast<unsigned>(failures));
+    lv_display_flush_ready(disp);
+  }
 }
 
 bool OnColorTransDone(esp_lcd_panel_io_handle_t /*io*/, esp_lcd_panel_io_event_data_t* /*edata*/,
@@ -158,6 +167,7 @@ lv_display_t* InitDisplay() {
 
   lv_display_t* lv_disp = lv_display_create(firmware::domain::profile::kLogicalWidth,
                                             firmware::domain::profile::kLogicalHeight);
+  if (lv_disp == nullptr) return nullptr;
   lv_display_set_flush_cb(lv_disp, FlushCallback);
   // 40-row partial buffer, taken from the DMA-capable internal heap rather
   // than declared static: the ESP32 linker can only place static data in
@@ -168,6 +178,7 @@ lv_display_t* InitDisplay() {
   void* draw_buf = heap_caps_malloc(kDrawBufSize, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
   if (draw_buf == nullptr) {
     ESP_LOGE(kTag, "draw buffer allocation failed (%u bytes)", static_cast<unsigned>(kDrawBufSize));
+    lv_display_delete(lv_disp);
     return nullptr;
   }
   lv_display_set_buffers(lv_disp, draw_buf, nullptr, kDrawBufSize, LV_DISPLAY_RENDER_MODE_PARTIAL);
@@ -177,6 +188,8 @@ lv_display_t* InitDisplay() {
   err = esp_lcd_panel_io_register_event_callbacks(g_panel_io, &io_cbs, lv_disp);
   if (err != ESP_OK) {
     ESP_LOGE(kTag, "esp_lcd_panel_io_register_event_callbacks failed: %s", esp_err_to_name(err));
+    lv_display_delete(lv_disp);
+    free(draw_buf);
     return nullptr;
   }
 
