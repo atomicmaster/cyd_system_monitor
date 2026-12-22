@@ -11,7 +11,7 @@
 //! `node.exe` and the npm `.cmd`/`.ps1` shims are deliberately not rows.
 //!
 //! "Verified" rows were found as files on a Windows 11 x86_64 development PC
-//! (Claude also as running processes); the rest are the same installers'
+//! (Claude and Codex also as running processes); the rest are the same installers'
 //! layouts for other processors.
 
 use super::{is_semver, lit, Agent, Allowlist, Seg, MAX_PATH_BYTES};
@@ -52,6 +52,19 @@ const ALLOWLIST: &[Entry] = &[
         Agent::Claude,
         Root::Profile,
         &[lit(".local"), lit("bin"), lit("claude.exe")],
+    ),
+    // Claude: the binary inside the VS Code extension (verified on disk).
+    row(
+        Agent::Claude,
+        Root::Profile,
+        &[
+            lit(".vscode"),
+            lit("extensions"),
+            Seg::Versioned("anthropic.claude-code-", "-win32-x64"),
+            lit("resources"),
+            lit("native-binary"),
+            lit("claude.exe"),
+        ],
     ),
     // Codex: the standalone installer. `Programs\OpenAI\Codex\bin` is a junction
     // into the release directory, so both spellings are listed (verified).
@@ -136,6 +149,19 @@ const ALLOWLIST: &[Entry] = &[
             lit("vendor"),
             lit("x86_64-pc-windows-msvc"),
             lit("bin"),
+            lit("codex.exe"),
+        ],
+    ),
+    // Codex: the binary inside the VS Code extension (verified on disk).
+    row(
+        Agent::Codex,
+        Root::Profile,
+        &[
+            lit(".vscode"),
+            lit("extensions"),
+            Seg::Versioned("openai.chatgpt-", "-win32-x64"),
+            lit("bin"),
+            lit("windows-x86_64"),
             lit("codex.exe"),
         ],
     ),
@@ -396,6 +422,35 @@ mod tests {
                 r"npm\node_modules\opencode-ai\bin\opencode.exe",
                 r"npm\node_modules\opencode-ai\node_modules\opencode-windows-x64\bin\opencode.exe",
                 r"npm\node_modules\opencode-ai\node_modules\opencode-windows-x64-baseline\bin\opencode.exe",
+            ],
+        );
+    }
+
+    #[test]
+    fn only_the_exact_vs_code_extension_layout_matches() {
+        check(
+            Some(Agent::Claude),
+            PROFILE,
+            &[
+                r".vscode\extensions\anthropic.claude-code-2.1.330-win32-x64\resources\native-binary\claude.exe",
+            ],
+        );
+        check(
+            Some(Agent::Codex),
+            PROFILE,
+            &[
+                r".vscode\extensions\openai.chatgpt-26.1117.41037-win32-x64\bin\windows-x86_64\codex.exe",
+            ],
+        );
+        check(
+            None,
+            PROFILE,
+            &[
+                r".vscode\extensions\anthropic.claude-code-2.1.330\resources\native-binary\claude.exe",
+                r".vscode\extensions\someone.claude-code-2.1.330-win32-x64\resources\native-binary\claude.exe",
+                r".vscode\extensions\anthropic.claude-code-2.1.330-win32-x64\claude.exe",
+                r".vscode\extensions\openai.chatgpt-latest-win32-x64\bin\windows-x86_64\codex.exe",
+                r".vscode\extensions\openai.chatgpt-26.1117.41037-win32-x64\bin\codex.exe",
             ],
         );
     }
