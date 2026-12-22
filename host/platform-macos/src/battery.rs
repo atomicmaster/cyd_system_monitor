@@ -16,7 +16,7 @@ use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use metrics::battery::{
     parse_power_profile, BatteryChargeReading, BatteryConditionReading, PowerProfile, ProfileError,
@@ -287,7 +287,8 @@ impl Collector for BatteryCollector {
 }
 
 /// Runs `program` with a hard timeout and an output cap; the child is killed on
-/// timeout or when the cap is exceeded. Returns the captured stdout.
+/// timeout or when the cap is exceeded, never merely because stdout closed.
+/// Returns the captured stdout.
 pub fn run_bounded(
     program: &str,
     args: &[&str],
@@ -309,17 +310,40 @@ pub fn run_bounded(
         let _ = (&mut stdout).take(cap as u64 + 1).read_to_end(&mut bytes);
         let _ = tx.send(bytes);
     });
+    let started = Instant::now();
     let output = rx.recv_timeout(timeout);
-    // Timed out, over the cap, or finished: in every case make sure it is gone.
-    let _ = child.kill();
-    let status = child.wait();
-    match output {
-        Err(_) => Err(ProfileFailure::Timeout),
-        Ok(bytes) if bytes.len() > cap => Err(ProfileFailure::Profile(ProfileError::TooLarge)),
-        Ok(bytes) => match status {
-            Ok(s) if s.success() => Ok(bytes),
-            _ => Err(ProfileFailure::ExitStatus),
-        },
+    let bytes = match output {
+        Ok(bytes) if bytes.len() <= cap => bytes,
+        other => {
+            // Timed out or over the cap: the child is cut off.
+            let _ = child.kill();
+            let _ = child.wait();
+            return match other {
+                Err(_) => Err(ProfileFailure::Timeout),
+                Ok(_) => Err(ProfileFailure::Profile(ProfileError::TooLarge)),
+            };
+        }
+    };
+    // stdout closed within the cap. A child that closes stdout is normally
+    // about to exit, so wait for that within what is left of the timeout, and
+    // kill it only if it does not.
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if started.elapsed() < timeout => {
+                std::thread::sleep(Duration::from_millis(5))
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(ProfileFailure::Timeout);
+            }
+            Err(_) => break None,
+        }
+    };
+    match status {
+        Some(s) if s.success() => Ok(bytes),
+        _ => Err(ProfileFailure::ExitStatus),
     }
 }
 
@@ -776,6 +800,29 @@ mod tests {
             run_bounded("/usr/bin/false", &[], Duration::from_secs(5), 100),
             Err(ProfileFailure::ExitStatus)
         );
+    }
+
+    #[test]
+    fn run_bounded_waits_for_a_child_that_exits_cleanly_after_closing_stdout() {
+        // stdout is closed first, the clean exit comes a moment later: that is
+        // a success, not an exit-status failure.
+        let result = run_bounded(
+            "/bin/sh",
+            &["-c", "echo ok; exec >&-; sleep 0.05"],
+            Duration::from_secs(5),
+            100,
+        );
+        assert_eq!(result, Ok(b"ok\n".to_vec()));
+        // A child that closes stdout and then hangs is still bounded by the timeout.
+        let started = Instant::now();
+        let result = run_bounded(
+            "/bin/sh",
+            &["-c", "echo ok; exec >&-; sleep 30"],
+            Duration::from_millis(300),
+            100,
+        );
+        assert_eq!(result, Err(ProfileFailure::Timeout));
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[cfg(target_os = "macos")]
