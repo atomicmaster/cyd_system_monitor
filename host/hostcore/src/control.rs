@@ -9,7 +9,9 @@
 //! dropped without effect and counted. The server knows nothing about the
 //! daemon: it parses, verifies and hands a typed [`Request`] to a [`Handler`].
 
+use std::fs;
 use std::io::{self, Read, Write};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -19,7 +21,8 @@ use std::time::{Duration, Instant};
 
 use metrics::flat_json::{parse_flat_object, FlatJsonError, Value, MAX_LINE_BYTES};
 use platform_macos::ipc::{
-    peer_uid, prepare_accepted, LineEvent, LineReader, ServerThread, MAX_CONSECUTIVE_BAD,
+    current_uid, peer_uid, prepare_accepted, LineEvent, LineReader, ServerThread,
+    MAX_CONSECUTIVE_BAD,
 };
 
 pub const SOCKET_NAME: &str = "control.sock";
@@ -330,27 +333,23 @@ fn accept_loop(
                     drop(stream);
                 } else {
                     bump(&counters.accepted);
-                    counters.active.fetch_add(1, Ordering::Relaxed);
-                    let (handler, counters, stop) =
+                    let (handler, conn_counters, stop) =
                         (handler.clone(), counters.clone(), stop.clone());
-                    let spawned =
+                    let spawn = |job: Box<dyn FnOnce() + Send>| {
                         thread::Builder::new()
                             .name("control-conn".into())
-                            .spawn(move || {
-                                serve_connection(
-                                    stream,
-                                    handler.as_ref(),
-                                    &counters,
-                                    &stop,
-                                    line_deadline,
-                                );
-                                counters.active.fetch_sub(1, Ordering::Relaxed);
-                            });
-                    match spawned {
-                        Ok(worker) => workers.push(worker),
-                        Err(_) => {
-                            // Thread exhaustion: the closure never ran.
-                        }
+                            .spawn(job)
+                    };
+                    if let Some(worker) = spawn_connection(spawn, &counters, move || {
+                        serve_connection(
+                            stream,
+                            handler.as_ref(),
+                            &conn_counters,
+                            &stop,
+                            line_deadline,
+                        )
+                    }) {
+                        workers.push(worker);
                     }
                     workers.retain(|w| !w.is_finished());
                 }
@@ -362,6 +361,39 @@ fn accept_loop(
     for worker in workers {
         let _ = worker.join();
     }
+}
+
+/// A connection's place among the [`MAX_CONNECTIONS`]: taken when it is
+/// accepted, given back however its thread ends, or never starts.
+struct Slot(Arc<Counters>);
+
+impl Slot {
+    fn take(counters: &Arc<Counters>) -> Slot {
+        counters.active.fetch_add(1, Ordering::Relaxed);
+        Slot(counters.clone())
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.active.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Runs `job` on a thread made by `spawn` holding a connection slot. If the
+/// thread cannot be made the job is dropped unrun and the slot with it, so
+/// thread exhaustion cannot use up the slots.
+fn spawn_connection(
+    spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<JoinHandle<()>>,
+    counters: &Arc<Counters>,
+    job: impl FnOnce() + Send + 'static,
+) -> Option<JoinHandle<()>> {
+    let slot = Slot::take(counters);
+    spawn(Box::new(move || {
+        let _slot = slot;
+        job();
+    }))
+    .ok()
 }
 
 fn serve_connection(
@@ -466,9 +498,67 @@ fn write_line(stream: &mut UnixStream, text: &str) -> io::Result<()> {
 }
 
 /// Sends one request line and reads one response line (bounded to
-/// [`MAX_RESPONSE_BYTES`] plus its newline). The CLI's client.
+/// [`MAX_RESPONSE_BYTES`] plus its newline). The CLI's client. It talks only
+/// to the current user's own daemon: the run directory and the socket must be
+/// owned by this user and closed to everyone else, and the process at the
+/// other end must be run by this user, or nothing is sent.
 pub fn request(dir: &Path, line: &str, timeout: Duration) -> io::Result<String> {
-    let mut stream = UnixStream::connect(dir.join(SOCKET_NAME))?;
+    request_as(dir, line, timeout, current_uid())
+}
+
+fn denied(message: String) -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, message)
+}
+
+/// The directory, or the socket in it, as the one thing it should be.
+fn check_private(path: &Path, uid: u32, socket: bool) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path)?; // NotFound stays NotFound: no daemon
+    let kind = if socket { "socket" } else { "directory" };
+    let right_type = if socket {
+        meta.file_type().is_socket()
+    } else {
+        meta.file_type().is_dir()
+    };
+    if !right_type {
+        return Err(denied(format!(
+            "{} is not a real {kind}; not connecting",
+            path.display()
+        )));
+    }
+    if meta.uid() != uid {
+        return Err(denied(format!(
+            "{} belongs to another user; not connecting",
+            path.display()
+        )));
+    }
+    if meta.mode() & 0o077 != 0 {
+        return Err(denied(format!(
+            "{} is accessible to other users; not connecting",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// The process on the other end of `stream` runs as `uid`.
+fn verify_peer(stream: &UnixStream, uid: u32) -> io::Result<()> {
+    match peer_uid(stream) {
+        Some(peer) if peer == uid => Ok(()),
+        Some(_) => Err(denied(
+            "the control socket is served by another user's process; not sending".into(),
+        )),
+        None => Err(denied(
+            "cannot tell who serves the control socket; not sending".into(),
+        )),
+    }
+}
+
+fn request_as(dir: &Path, line: &str, timeout: Duration, uid: u32) -> io::Result<String> {
+    check_private(dir, uid, false)?;
+    let socket = dir.join(SOCKET_NAME);
+    check_private(&socket, uid, true)?;
+    let mut stream = UnixStream::connect(&socket)?;
+    verify_peer(&stream, uid)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
     write_line(&mut stream, line)?;
@@ -505,7 +595,7 @@ mod tests {
     use super::*;
     use platform_macos::ipc::current_uid;
     use std::fs;
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::path::PathBuf;
 
     struct Echo;
@@ -544,6 +634,87 @@ mod tests {
             }
         }
         String::from_utf8(out).unwrap()
+    }
+
+    fn error_kind(result: io::Result<String>) -> io::ErrorKind {
+        result.expect_err("must be refused").kind()
+    }
+
+    #[test]
+    fn the_client_refuses_a_directory_or_socket_that_is_not_the_users_own_and_private() {
+        let dir = temp("client-checks");
+        let _server = start(&dir);
+        let line = simple_request("status");
+        let ask = |dir: &Path| request(dir, &line, Duration::from_secs(2));
+        assert!(ask(&dir).unwrap().contains("\"ok\":true"));
+
+        // Nothing there at all stays "no daemon" (the CLI relies on it).
+        assert_eq!(
+            error_kind(ask(&dir.join("absent"))),
+            io::ErrorKind::NotFound
+        );
+
+        // Group/other access to the directory or the socket: refused.
+        for (path, mode) in [(dir.clone(), 0o750), (dir.join(SOCKET_NAME), 0o660)] {
+            let original = fs::metadata(&path).unwrap().permissions();
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            let refused = ask(&dir);
+            fs::set_permissions(&path, original).unwrap();
+            assert_eq!(
+                error_kind(refused),
+                io::ErrorKind::PermissionDenied,
+                "{path:?} {mode:o}"
+            );
+        }
+
+        // Another uid's directory or socket, and another uid's server.
+        let stranger = current_uid().wrapping_add(1);
+        let error = request_as(&dir, &line, Duration::from_secs(2), stranger).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(error.to_string().contains("another user"), "{error}");
+        let stream = UnixStream::connect(dir.join(SOCKET_NAME)).unwrap();
+        assert!(verify_peer(&stream, current_uid()).is_ok());
+        assert_eq!(
+            verify_peer(&stream, stranger).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+
+        // A symlink in place of the directory or the socket.
+        let link = dir.with_extension("link");
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert_eq!(error_kind(ask(&link)), io::ErrorKind::PermissionDenied);
+        let _ = fs::remove_file(&link);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_connection_slot_is_returned_when_its_thread_cannot_start_or_panics() {
+        let counters = Arc::new(Counters::default());
+        let refuse = |_job: Box<dyn FnOnce() + Send>| -> io::Result<JoinHandle<()>> {
+            Err(io::Error::other("no more threads"))
+        };
+        for _ in 0..(MAX_CONNECTIONS * 3) {
+            assert!(spawn_connection(refuse, &counters, || {}).is_none());
+        }
+        assert_eq!(counters.active.load(Ordering::Relaxed), 0, "none leaked");
+
+        // A worker that panics still gives its slot back.
+        let real = |job: Box<dyn FnOnce() + Send>| thread::Builder::new().spawn(job);
+        let worker = spawn_connection(real, &counters, || panic!("a bad connection")).unwrap();
+        assert!(worker.join().is_err());
+        assert_eq!(counters.active.load(Ordering::Relaxed), 0);
+
+        // And a normal one holds it only while it runs.
+        let (release, hold) = std::sync::mpsc::channel::<()>();
+        let worker = spawn_connection(real, &counters, move || {
+            let _ = hold.recv();
+        })
+        .unwrap();
+        assert_eq!(counters.active.load(Ordering::Relaxed), 1);
+        release.send(()).unwrap();
+        worker.join().unwrap();
+        assert_eq!(counters.active.load(Ordering::Relaxed), 0);
     }
 
     #[test]

@@ -18,7 +18,9 @@ use std::time::Duration;
 use hostcore::control::{self, json_string, simple_request};
 use hostcore::daemon::Clock;
 use hostcore::identity;
-use hostcore::link::{Collected, Collectors, Link, LinkError, ServeEnd, ServeObserver};
+use hostcore::link::{
+    Collected, Collectors, Link, LinkError, ServeEnd, ServeObserver, PAIR_TIMEOUT,
+};
 use hostcore::lock::{InstanceLock, LockError};
 use hostcore::paths;
 use metrics::wifi_context::{FixtureProvider, WifiContextProvider};
@@ -131,6 +133,10 @@ fn connect(port: &str) -> Result<Link, LinkError> {
 }
 
 fn run(port: &str) -> ExitCode {
+    if let Err(error) = paths::check_usable(&paths::run_dir()) {
+        eprintln!("error: {error}");
+        return ExitCode::FAILURE;
+    }
     let _lock = match take_lock() {
         Ok(lock) => lock,
         Err(code) => return code,
@@ -158,7 +164,16 @@ fn run(port: &str) -> ExitCode {
     let mut observer = PrintObserver { server };
     let (now, wall) = (clock.clone(), clock);
     loop {
-        let outcome = connect(port).and_then(|mut link| {
+        // A pairing identity that cannot be read is not "first use": stop
+        // and say which file, instead of connecting as a stranger.
+        let mut identity = match identity::load_or_create() {
+            Ok(identity) => identity,
+            Err(error) => {
+                eprintln!("error: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let outcome = Link::connect(port, &mut identity).and_then(|mut link| {
             link.serve(
                 &mut collectors,
                 &|| now.now_ms(),
@@ -171,12 +186,25 @@ fn run(port: &str) -> ExitCode {
                 eprintln!("link lost ({error}); reconnecting in 2 s with a new session");
                 sleep(Duration::from_secs(2));
             }
+            // A display that is already paired and does not answer is busy
+            // (guided calibration after a reset, a slow boot), not unpaired.
+            Err(LinkError::Timeout(PAIR_TIMEOUT)) if identity.device.is_some() => {
+                eprintln!("the display did not answer; retrying in 2 s with a new session");
+                sleep(Duration::from_secs(2));
+            }
             Ok(ServeEnd::Resync) => println!("resynchronizing after sleep/wake with a new session"),
+            Ok(ServeEnd::DisplayRestarted) => {
+                println!("the display restarted; reconnecting with a new session");
+            }
+            Ok(ServeEnd::CalibrationReset) => {
+                println!("the display is restarting after a calibration reset; reconnecting");
+                sleep(Duration::from_secs(2));
+            }
             Err(error) => {
                 eprintln!("error: {error}");
                 return ExitCode::FAILURE;
             }
-            Ok(_) => return ExitCode::SUCCESS,
+            Ok(ServeEnd::Stopped | ServeEnd::Unpaired) => return ExitCode::SUCCESS,
         }
     }
 }
