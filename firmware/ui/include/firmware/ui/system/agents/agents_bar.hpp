@@ -16,8 +16,8 @@ namespace firmware::ui::system {
 //   not running        a dim silhouette;
 //   running or idle    the mascot in its own colour, still;
 //   busy               animated (the crab dances, Codex's cursor and
-//                      OpenCode's inner block blink, Gemini's sparkle twinkles,
-//                      the Grok mark rocks).
+//                      OpenCode's inner block blink, Gemini's sparkle spins
+//                      and pulses, the Grok mark rocks).
 // A dimmed bar is a retained reading, labelled "Last", and every mascot stops
 // (docs/ui-design.md: animations decay to neutral when stale). When there is
 // no reading ("--" and its cause) no mascot is drawn, so it never reads as
