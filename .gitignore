@@ -9,6 +9,8 @@ firmware/build/
 # M1a radio/NimBLE experiments. Reproducible from the recorded overlays.
 firmware/build-*/
 simulator/build/
+# Screenshots from `./dev run simulator -- preview .`
+/*.bmp
 target/
 host/target/
 protocol/generated/rust/target/
