@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Boots the board, brings up all of firmware/platform/esp32's drivers, and
-// pumps LVGL's timer handler to drive whichever screen is active: guided
-// calibration on first boot (or after an incompatible/missing stored
-// record), then the diagnostic screen (F05) once a valid calibration is
-// loaded or a fresh calibration is accepted (F06). See
-// docs/tickets/F05.md/F06.md/F07.md for what remains unverified pending
-// physical hardware.
+// The product firmware's app loop. Boot brings up the board (including the dev
+// console) and the radio task, then shows guided calibration if no valid
+// record is stored, otherwise the System monitor. The loop polls touch, drains
+// radio messages, serves the USB Host link and the DEV: CPU replay, and runs
+// LVGL. The diagnostic screen is reached from the monitor's settings.
 #include <cstdio>
 #include <cstdlib>
 #include <optional>
@@ -529,35 +527,6 @@ void PumpTouch() {
   }
 }
 
-// DIAGNOSTIC, pending physical F06 evidence (see docs/tickets/F06.md):
-// logs the IRQ pin level and an unconditional (IRQ-independent) raw X/Y
-// read once a second, regardless of calibration state. The first physical
-// session found IRQ never asserts for any tap at any of the 5 targets --
-// this isolates whether that's genuinely an IRQ-detection fault (raw X/Y
-// stay flat/unchanging too, meaning the whole SPI data path never
-// responds) or specifically an IRQ-pin fault (raw X/Y visibly move when
-// touched despite IrqAsserted() staying false, meaning touch detection
-// should switch to a Z-pressure/threshold method instead of relying on
-// the hardware IRQ pin). Not gated by touch_ready's screen-mode checks so
-// it logs during either screen. Remove once F06 lands a real fix.
-void PumpTouchDiagnostics() {
-  if (!g_app.board.touch_ready) {
-    return;
-  }
-
-  static int64_t s_last_log_us = 0;
-  const int64_t now_us = esp_timer_get_time();
-  if (now_us - s_last_log_us < 1'000'000) {
-    return;
-  }
-  s_last_log_us = now_us;
-
-  const bool irq = g_app.board.touch.IrqAsserted();
-  const calibration::RawTouchSample sample = g_app.board.touch.ReadRawIgnoringIrq();
-  ESP_LOGI(kTag, "touch-diagnostic: irq_asserted=%d raw_x=%ld raw_y=%ld", irq,
-           static_cast<long>(sample.raw_x), static_cast<long>(sample.raw_y));
-}
-
 // firmware/ui/lv_conf.h sets LV_TICK_CUSTOM 0, which means LVGL supplies no
 // tick source of its own: the app must give it one via lv_tick_set_cb(),
 // or lv_timer_handler()'s internal refresh-period timer never sees real
@@ -656,10 +625,9 @@ extern "C" void app_main(void) {
   // it must never be starved by a long vTaskDelay. lv_timer_handler()
   // returns LV_NO_TIMER_READY (0xFFFFFFFF) once nothing is due to redraw
   // soon -- unclamped, pdMS_TO_TICKS() of that turns into an effectively
-  // infinite delay, silently stalling touch polling (and this loop's own
-  // diagnostic logging) the moment the screen finishes its first render
-  // and goes idle. Clamp to a small bound so the loop always stays
-  // touch-responsive regardless of what LVGL reports.
+  // infinite delay, silently stalling touch polling the moment the screen
+  // finishes its first render and goes idle. Clamp to a small bound so the
+  // loop always stays touch-responsive regardless of what LVGL reports.
   constexpr uint32_t kMaxLoopSleepMs = 20;
   for (;;) {
     PumpTouch();
@@ -667,7 +635,6 @@ extern "C" void app_main(void) {
     PumpRadio();
     PumpLink();
     firmware::platform::esp32::capacity::ServeLvglSample();
-    PumpTouchDiagnostics();
     const uint32_t sleep_ms = lv_timer_handler();
     const uint32_t clamped_sleep_ms =
         (sleep_ms > 0 && sleep_ms < kMaxLoopSleepMs) ? sleep_ms : kMaxLoopSleepMs;
