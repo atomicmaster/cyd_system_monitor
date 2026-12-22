@@ -5,6 +5,50 @@ dev_root() {
   cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd
 }
 
+is_windows() {
+  case "$(uname -s)" in
+    MINGW* | MSYS* | CYGWIN*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Git Bash on Windows starts without the C++ compiler, CMake and Ninja on PATH,
+# although the Visual Studio Build Tools ship all three. Import the x64
+# developer environment (vcvars64.bat) into this shell so every lane finds them
+# with no "Developer Prompt". A tool already on PATH keeps priority.
+import_windows_toolchain() {
+  is_windows || return 0
+  local tool_dir vswhere vs line name
+  PATH="$PATH:$HOME/.cargo/bin"
+  if [[ -z "${VCToolsInstallDir:-}" ]]; then
+    vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+    [[ -x "$vswhere" ]] || return 0
+    vs="$("$vswhere" -latest -products '*' \
+      -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | tr -d '\r')"
+    [[ -n "$vs" ]] || return 0
+    # The quoted batch path travels in a variable: quotes written in the command
+    # itself would reach cmd escaped by MSYS.
+    while IFS= read -r line; do
+      line="${line%$'\r'}"
+      name="${line%%=*}"
+      case "$name" in
+        INCLUDE | LIB | LIBPATH | VCToolsInstallDir | WindowsSdkDir | WindowsSDKVersion | UCRTVersion | UniversalCRTSdkDir)
+          export "$name=${line#*=}" ;;
+        Path | PATH)
+          PATH="$PATH:$(cygpath -u -p "${line#*=}")" ;;
+      esac
+    done < <(CYD_VCVARS="\"$vs\\VC\\Auxiliary\\Build\\vcvars64.bat\"" \
+      cmd //d //c 'call %CYD_VCVARS% >nul 2>&1 && set')
+    for tool_dir in CMake/bin Ninja; do
+      PATH="$PATH:$(cygpath -u "$vs")/Common7/IDE/CommonExtensions/Microsoft/CMake/$tool_dir"
+    done
+  fi
+  # CMake must not pick up a stray gcc (Strawberry Perl ships one).
+  export CC="${CC:-cl}" CXX="${CXX:-cl}"
+  export PATH
+}
+import_windows_toolchain
+
 require_tool() {
   local tool="$1" hint="$2"
   if ! command -v "$tool" >/dev/null 2>&1; then

@@ -7,6 +7,9 @@ import tempfile
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[3]
+# Windows cannot start a shell script by itself, and a bare `bash` there may be
+# WSL's (System32 is searched before PATH), so name the one on PATH in full.
+BASH = shutil.which('bash')
 LANES = ('firmware', 'simulator', 'host', 'macos', 'protocol')
 
 
@@ -20,9 +23,9 @@ def check_all(failing: str | None) -> subprocess.CompletedProcess:
             shutil.copy(root / 'tools' / 'dev' / name, tools)
         for lane in LANES:
             step = 'false' if lane == failing else 'true'
-            (tools / f'{lane}.sh').write_text(f'check() {{\n  {step}\n  echo "{lane} finished"\n}}\n')
+            (tools / f'{lane}.sh').write_text(f'check() {{\n  {step}\n  echo "{lane} finished"\n}}\n', newline='\n')
         env = {k: v for k, v in os.environ.items() if k != 'CYD_IN_ALL'}
-        return subprocess.run([str(Path(tmp) / 'dev'), 'check', 'all'], capture_output=True, text=True, env=env)
+        return subprocess.run([BASH, (Path(tmp) / 'dev').as_posix(), 'check', 'all'], capture_output=True, text=True, env=env)
 
 
 clean = check_all(None)

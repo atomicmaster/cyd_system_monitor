@@ -14,7 +14,10 @@ target_include_directories(protocol_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../
 target_compile_features(protocol_core PUBLIC cxx_std_20)
 # The firmware build compiles this file with GCC -Werror; catch the same
 # class of warning in the protocol lane instead of at ESP-IDF build time.
-target_compile_options(protocol_core PRIVATE -Wall -Wextra -Werror)
+# MSVC spells its own warnings differently; the GCC/Clang lanes keep the gate.
+if(NOT MSVC)
+  target_compile_options(protocol_core PRIVATE -Wall -Wextra -Werror)
+endif()
 
 add_executable(protocol_generated_tests test_smoke.cpp)
 target_link_libraries(protocol_generated_tests PRIVATE protocol_generated)

@@ -1,0 +1,4 @@
+# Sources, fixtures and generated files are compared byte for byte (golden
+# files, the generator's --check drift mode, clang-format), so every checkout
+# uses LF, including Windows clones with core.autocrlf=true.
+* text=auto eol=lf
