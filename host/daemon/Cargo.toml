@@ -10,6 +10,10 @@ publish.workspace = true
 name = "cyd-hostd"
 path = "src/main.rs"
 
+[[bin]]
+name = "cyd-supervisor"
+path = "src/supervisor/main.rs"
+
 [dependencies]
 cli = { path = "../cli" }
 hostcore = { path = "../hostcore" }
