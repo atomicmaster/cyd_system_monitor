@@ -337,7 +337,14 @@ void ShowMonitorScreen() {
   }
   g_link->screen.emplace(
       lv_display_get_screen_active(g_app.board.display),
-      [](bool accepted) { g_link->link.ConfirmPairing(accepted); },
+      firmware::ui::system::LinkActions{
+          .answer =
+              [](uint32_t request, bool accepted,
+                 std::optional<firmware::domain::Identity> remove) {
+                g_link->link.AnswerPairing(request, accepted, remove);
+              },
+          .forget =
+              [](const firmware::domain::Identity& host) { return g_link->link.Forget(host); }},
       [](const firmware::domain::DisplaySettings& settings) { nvs::SaveDisplaySettings(settings); },
       nvs::LoadDisplaySettings(),
       firmware::ui::system::SettingsPanel::Actions{
@@ -444,8 +451,7 @@ void DrawMonitor() {
     std::vector<firmware::domain::MetricCardView> cards;
     for (const auto& card : firmware::domain::Cards()) cards.push_back(card.make(state, now_ms));
     g_link->screen->Update(firmware::domain::MakeCpuView(state, now_ms, g_link->screen->settings()),
-                           cards,
-                           firmware::domain::MakeLinkView(g_link->link, g_link->link.paired()),
+                           cards, firmware::domain::MakeLinkView(g_link->link),
                            firmware::domain::MakeAgentsBar(state, now_ms),
                            firmware::domain::MakeCoverageStatus(firmware::domain::MakeCoverageView(
                                g_radio.config, g_radio.ledger, now_ms, g_radio.active)));
