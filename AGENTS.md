@@ -33,13 +33,13 @@ One main runner coordinates and integrates; it delegates by role, each child in 
 
 | Role | Models |
 | --- | --- |
-| Writing code; first attempt at fixing a bug | Claude Sonnet 5.5, GPT-6.1 Terra (medium) |
+| Writing code; first attempt at fixing a bug | Claude Sonnet 5.6 (medium) |
 | Validating complex decisions | GPT-6.1 Sol (high) |
 | Adversarial review | Grok 4.7, Gemini 4 Argon |
 | Local tasks: searching files, running checks, commit messages | Claude Haiku 5.5 (medium) |
 | Council | GPT-6.3-Astra, Gemini Neon, Claude Fable 5.2 (all high) |
 
-If a writer's fix does not solve a bug, the runner fixes it. If a model is out of usage, the runner does that work itself or gives it to Sonnet. Every child brief states what it owns, what it must not touch (other sections, real user config, the board), and the checks that must pass; the runner reviews and verifies each result before merging.
+Split coding work and bug fixes into independent parts and give each its own writer, all running at once. If a writer's fix does not solve a bug, the runner fixes it. If a model is out of usage, the runner does that work itself or gives it to Sonnet. Every child brief states what it owns, what it must not touch (other sections, real user config, the board), and the checks that must pass; the runner reviews and verifies each result before merging.
 
 **Council.** Convene all three members for project-wide reviews and for decisions that are expensive to reverse: a new or changed ADR, the wire protocol, Alert rule semantics, the flash journal format.
 
