@@ -685,8 +685,8 @@ int RunSystemScreen() {
         proto::Availability::kAvailable, proto::Availability::kUnsupported,
         proto::Availability::kAbsent, proto::Availability::kTemporarilyUnavailable,
         proto::Availability::kError};
-    const uint32_t watt_mws[] = {0u,          25'313u,     650'000u,   999'000u,
-                                 1'250'000u,  9'940'000u,  12'500'000u, UINT32_MAX};
+    const uint32_t watt_mws[] = {0u,         25'313u,    650'000u,    999'000u,
+                                 1'250'000u, 9'940'000u, 12'500'000u, UINT32_MAX};
     for (const auto cpu_a : avails) {
       for (const auto gpu_a : avails) {
         for (const uint32_t age : {0u, 4'000u}) {
@@ -701,8 +701,8 @@ int RunSystemScreen() {
             g.charge_availability = proto::Availability::kAbsent;
             g.condition_availability = proto::Availability::kAbsent;
             g.power = proto::BatteryPowerSnapshot{
-                cpu_a, cpu_a == proto::Availability::kAvailable ? mw : 0u,
-                gpu_a, gpu_a == proto::Availability::kAvailable ? mw : 0u, age};
+                cpu_a, cpu_a == proto::Availability::kAvailable ? mw : 0u, gpu_a,
+                gpu_a == proto::Availability::kAvailable ? mw : 0u, age};
             power_sweep.Check(1'100'000, {.battery = g});
             if (both_ok && age == 4'000u && mw == 9'940'000u) {
               const MetricCard& card = overview.Card("battery");

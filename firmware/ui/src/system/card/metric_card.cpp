@@ -410,10 +410,8 @@ void MetricCard::UpdateBattery(const firmware::domain::MetricCardView& view, boo
     SetHidden(bar_, true);
     SetHidden(bolt_, true);
     SetHidden(power_icon_, false);
-    lv_obj_set_style_image_recolor(power_icon_,
-                                   (!view.has_value || dimmed_) ? theme::Color(theme::kMuted)
-                                                                : accent_,
-                                   0);
+    lv_obj_set_style_image_recolor(
+        power_icon_, (!view.has_value || dimmed_) ? theme::Color(theme::kMuted) : accent_, 0);
     lv_obj_set_style_opa(power_icon_, view.has_value ? LV_OPA_COVER : LV_OPA_40, 0);
     // "Last 650W" or "Last 9999W" drops to 14 pt to fit the 90 px column.
     const bool small = view.value.size() > 5;

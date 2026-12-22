@@ -193,17 +193,17 @@ int RunBatteryCards() {
   push(312'000, ++seq, PowerSnap(kOk, 25'313, kOk, 34'560, 200));
   view = at(312'000, "power: CPU package and GPU both live");
   result.Expect(view.power_mode && view.has_value && view.value == "60W" &&
-                    view.detail == "CPU + GPU" && view.cpu_watts == "25W" && view.gpu_watts == "35W" &&
-                    !view.dimmed && !view.show_bar,
+                    view.detail == "CPU + GPU" && view.cpu_watts == "25W" &&
+                    view.gpu_watts == "35W" && !view.dimmed && !view.show_bar,
                 "both sources live show summed watts, CPU + GPU, and breakdown with no bar");
 
   // Transient gap (e.g. after wake): stays in power mode, never flips to No battery.
   push(313'000, ++seq,
        PowerSnap(proto::Availability::kTemporarilyUnavailable, 0, proto::Availability::kAbsent, 0));
   view = at(313'000, "power: transient gap stays in power mode");
-  result.Expect(view.power_mode && !view.has_value && view.value == "--" &&
-                    view.note == "Unavailable",
-                "a transient gap keeps power mode rather than flipping to No battery");
+  result.Expect(
+      view.power_mode && !view.has_value && view.value == "--" && view.note == "Unavailable",
+      "a transient gap keeps power mode rather than flipping to No battery");
 
   // CPU package only (GPU absent, e.g. non-NVIDIA GPU).
   push(314'000, ++seq, PowerSnap(kOk, 25'313, proto::Availability::kAbsent, 0, 100));
@@ -230,7 +230,8 @@ int RunBatteryCards() {
   push(317'000, ++seq, PowerSnap(kOk, 25'313, kOk, 34'560, 3'500));
   view = at(317'000, "power: stale reading (age 3.5 s)");
   result.Expect(view.power_mode && view.has_value && view.dimmed && view.value == "Last 60W" &&
-                    view.detail == "CPU + GPU" && view.cpu_watts == "25W" && view.gpu_watts == "35W",
+                    view.detail == "CPU + GPU" && view.cpu_watts == "25W" &&
+                    view.gpu_watts == "35W",
                 "stale power sample is dimmed with Last prefix");
 
   // Fresh power, then link lost: retained and dimmed.
@@ -256,7 +257,8 @@ int RunBatteryCards() {
   push(332'000, ++seq, PowerSnap(kOk, 42'000, kOk, 180'000, 50));
   view = at(332'000, "switched again to batteryless power host");
   result.Expect(view.power_mode && view.has_value && view.value == "222W" &&
-                    view.detail == "CPU + GPU" && view.cpu_watts == "42W" && view.gpu_watts == "180W",
+                    view.detail == "CPU + GPU" && view.cpu_watts == "42W" &&
+                    view.gpu_watts == "180W",
                 "switching back to a batteryless host restores Power mode cleanly");
 
   return scenario.Finish();

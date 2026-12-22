@@ -104,8 +104,7 @@ MetricCardView MakePowerCard(const HostState& state, const BatteryMetricState& b
     return view;
   }
 
-  const bool retained =
-      state.LinkLost() || battery.power_freshness == protocol::Freshness::kStale;
+  const bool retained = state.LinkLost() || battery.power_freshness == protocol::Freshness::kStale;
   const uint64_t cpu_w = cpu_ok ? RoundWatts(battery.cpu_power_mw) : 0;
   const uint64_t gpu_w = gpu_ok ? RoundWatts(battery.gpu_power_mw) : 0;
   view.has_value = true;
