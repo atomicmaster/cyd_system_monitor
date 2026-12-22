@@ -9,10 +9,11 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
+
+use platform::files;
 
 pub const MAX_BYTES: u64 = 50 * 1024 * 1024;
 pub const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -27,6 +28,10 @@ pub struct RotatingLog {
     max_age: Duration,
 }
 
+fn open_file(dir: &Path) -> io::Result<File> {
+    files::private(OpenOptions::new().create(true).append(true)).open(dir.join(FILE))
+}
+
 impl RotatingLog {
     pub fn open(dir: &Path) -> io::Result<Self> {
         Self::open_with(dir, MAX_BYTES, MAX_AGE)
@@ -34,12 +39,7 @@ impl RotatingLog {
 
     pub fn open_with(dir: &Path, max_bytes: u64, max_age: Duration) -> io::Result<Self> {
         fs::create_dir_all(dir)?;
-        let path = dir.join(FILE);
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(&path)?;
+        let file = open_file(dir)?;
         let meta = file.metadata()?;
         let started = meta.created().or_else(|_| meta.modified())?;
         let mut log = Self {
@@ -61,12 +61,8 @@ impl RotatingLog {
         if self.size < self.max_bytes && !old {
             return Ok(());
         }
-        fs::rename(self.dir.join(FILE), self.dir.join(format!("{FILE}.1")))?;
-        self.file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(self.dir.join(FILE))?;
+        files::replace(&self.dir.join(FILE), &self.dir.join(format!("{FILE}.1")))?;
+        self.file = open_file(&self.dir)?;
         self.size = 0;
         self.started = SystemTime::now();
         Ok(())

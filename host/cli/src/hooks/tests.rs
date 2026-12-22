@@ -7,8 +7,9 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+
+use platform::files::{is_private, Access};
 
 use super::adapters::{self, plugin_source, Edit, Format, HookState, ADAPTERS};
 use super::codex::tests::{hook, Fake};
@@ -174,18 +175,18 @@ impl Home {
         fs::read_to_string(self.dir.join(rel)).ok()
     }
 
-    /// Every file under the home with its contents and mode.
-    fn snapshot(&self) -> BTreeMap<String, (Vec<u8>, u32)> {
-        fn walk(dir: &Path, root: &Path, out: &mut BTreeMap<String, (Vec<u8>, u32)>) {
+    /// Every file under the home with its contents and access.
+    fn snapshot(&self) -> BTreeMap<String, (Vec<u8>, Access)> {
+        fn walk(dir: &Path, root: &Path, out: &mut BTreeMap<String, (Vec<u8>, Access)>) {
             for entry in fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
                     walk(&path, root, out);
                 } else {
-                    let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+                    let access = Access::of(&fs::metadata(&path).unwrap());
                     out.insert(
                         path.strip_prefix(root).unwrap().display().to_string(),
-                        (fs::read(&path).unwrap(), mode),
+                        (fs::read(&path).unwrap(), access),
                     );
                 }
             }
@@ -275,14 +276,7 @@ fn install_all_then_status_all_then_remove_all_in_a_fake_home() {
         2,
         "only the two files that existed are backed up"
     );
-    assert_eq!(
-        fs::metadata(home.dir.join(".gemini/config"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o700
-    );
+    assert!(is_private(&home.dir.join(".gemini/config")).unwrap());
 
     // Nothing at BIN exists here, so everything reads as outdated, not missing.
     let status = run(&home, &["status"], &codex);
@@ -619,6 +613,7 @@ fn the_daemon_summary_names_every_agent_and_never_asks_codex() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn the_daemons_cyd_host_is_compared_by_its_canonical_path() {
     let home = Home::new("sibling", &["claude"]);

@@ -7,7 +7,6 @@
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -20,6 +19,7 @@ use hostcore::hooks::{HookReport, HooksProbe};
 use hostcore::identity::Identity;
 use hostcore::link::{Channel, ConnectOptions, Link, Progress};
 use hostcore::logging::Logger;
+use platform::ipc::Stream;
 use protocol::{decode, Message, MessageType};
 use protocol::{CommandOperation, CommandResult};
 
@@ -29,7 +29,9 @@ fn link_cli() -> PathBuf {
     if let Ok(path) = std::env::var("CYD_LINK_CLI") {
         return path.into();
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../firmware/domain/tests/build/link_cli")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../firmware/domain/tests/build/link_cli")
+        .with_extension(std::env::consts::EXE_EXTENSION)
 }
 
 struct DeviceProcess {
@@ -346,7 +348,12 @@ struct Rig {
 
 fn temp_dir(name: &str) -> PathBuf {
     // `sun_path` is short on macOS: keep the run directory path small.
-    let dir = std::path::Path::new("/tmp").join(format!("cyd-it-{name}-{}", std::process::id()));
+    let base = if cfg!(unix) {
+        "/tmp".into()
+    } else {
+        std::env::temp_dir()
+    };
+    let dir = base.join(format!("cyd-it-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -557,7 +564,7 @@ fn a_second_daemon_is_refused_while_the_first_runs_and_allowed_after() {
         .is_ok());
 }
 
-fn send_provider(stream: &mut UnixStream, lines: &[&str]) {
+fn send_provider(stream: &mut Stream, lines: &[&str]) {
     for line in lines {
         stream.write_all(line.as_bytes()).unwrap();
         stream.write_all(b"\n").unwrap();
@@ -571,10 +578,10 @@ const CONTEXT: &str = r#"{"v":1,"type":"context","seq":2,"t_ms":1000,"age_ms":0,
 #[test]
 fn provider_context_degrades_to_error_after_15_s_of_silence_or_disconnect() {
     let rig = Rig::new("provider");
-    let provider_socket = rig.run_dir().join("wifi-context.sock");
+    let connect = |rig: &Rig| Stream::connect(&rig.run_dir(), "wifi-context.sock").unwrap();
 
     // Silent but connected provider.
-    let mut stream = UnixStream::connect(&provider_socket).unwrap();
+    let mut stream = connect(&rig);
     send_provider(&mut stream, &[HELLO, PERMISSION, CONTEXT]);
     let status = rig.wait_status("available context", |s| {
         field(s, "availability") == "available"
@@ -613,7 +620,7 @@ fn provider_context_degrades_to_error_after_15_s_of_silence_or_disconnect() {
     // A provider that goes away: the value ages out the same way, and the
     // daemon carries on.
     let rig2 = Rig::new("provider2");
-    let mut stream = UnixStream::connect(rig2.run_dir().join("wifi-context.sock")).unwrap();
+    let mut stream = connect(&rig2);
     send_provider(&mut stream, &[HELLO, PERMISSION, CONTEXT]);
     rig2.wait_status("available context", |s| {
         field(s, "availability") == "available"
@@ -626,7 +633,7 @@ fn provider_context_degrades_to_error_after_15_s_of_silence_or_disconnect() {
     assert!(rig2.ask(&simple_request("status")).contains("\"ok\":true"));
 
     // A provider that never spoke a valid line is counted, not fatal.
-    let mut junk = UnixStream::connect(&provider_socket).unwrap();
+    let mut junk = connect(&rig);
     send_provider(&mut junk, &["garbage"]);
     rig.wait_status("malformed counted", |s| field(s, "malformed") != "0");
 }
@@ -639,7 +646,7 @@ fn closing_and_reopening_status_clients_does_not_disturb_the_snapshot_loop() {
     let (sessions, snapshots) = (number(&first, "sessions"), number(&first, "snapshots"));
     assert_eq!(sessions, 1);
     for round in 0..30 {
-        let mut stream = UnixStream::connect(rig.run_dir().join("control.sock")).unwrap();
+        let mut stream = Stream::connect(&rig.run_dir(), "control.sock").unwrap();
         match round % 3 {
             0 => {}                                                    // connect and hang up at once
             1 => stream.write_all(b"{\"v\":1,\"cmd\":\"sta").unwrap(), // half a request
@@ -752,8 +759,10 @@ fn the_stop_command_ends_the_daemon_cleanly_and_releases_everything() {
         std::thread::sleep(Duration::from_millis(20));
     }
     rig.daemon.take().unwrap().shutdown();
-    assert!(!rig.run_dir().join("control.sock").exists());
-    assert!(!rig.run_dir().join("wifi-context.sock").exists());
+    for socket in ["control.sock", "wifi-context.sock"] {
+        let gone = Stream::connect(&rig.run_dir(), socket).err().unwrap();
+        assert_eq!(gone.kind(), io::ErrorKind::NotFound, "{socket}");
+    }
     assert!(!hostcore::lock::InstanceLock::is_held(&rig.run_dir()));
 }
 

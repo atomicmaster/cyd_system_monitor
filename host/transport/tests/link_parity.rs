@@ -51,7 +51,9 @@ fn link_cli() -> PathBuf {
     if let Ok(path) = std::env::var("CYD_LINK_CLI") {
         return path.into();
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../firmware/domain/tests/build/link_cli")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../firmware/domain/tests/build/link_cli")
+        .with_extension(std::env::consts::EXE_EXTENSION)
 }
 
 impl Device {

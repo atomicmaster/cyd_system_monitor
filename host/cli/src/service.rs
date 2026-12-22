@@ -17,7 +17,9 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
-use hostcore::paths::SERVICE_LABEL;
+/// The launchd label of the per-user daemon. A placeholder until R01 fixes the
+/// product's reverse-DNS identifier.
+const SERVICE_LABEL: &str = "com.cydsystemmonitor.hostd";
 
 /// Which launchd domain and label an operation targets.
 pub struct ServiceConfig {
@@ -490,6 +492,11 @@ pub fn perform_paced(
         Some(query(config, ctl)?)
     };
     Ok(Report { lines, status })
+}
+
+/// `~/Library/LaunchAgents`.
+pub fn default_launch_agents_dir() -> PathBuf {
+    platform::paths::launch_agents_dir().unwrap_or_else(|_| platform::paths::UNUSABLE.into())
 }
 
 /// The daemon sits next to the CLI unless told otherwise.

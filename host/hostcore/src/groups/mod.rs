@@ -8,11 +8,11 @@
 
 use metrics::wifi_context::WifiContextProvider;
 use metrics::MetricAvailability;
-use platform_macos::agents::AgentsCollector;
-use platform_macos::battery::BatteryCollector;
-use platform_macos::cpu::CpuCollector;
-use platform_macos::ram::RamCollector;
-use platform_macos::storage::StorageCollector;
+use platform::agents::AgentsCollector;
+use platform::battery::BatteryCollector;
+use platform::cpu::CpuCollector;
+use platform::ram::RamCollector;
+use platform::storage::StorageCollector;
 use protocol::{Availability, Snapshot};
 
 mod agents;
@@ -39,7 +39,7 @@ pub(crate) fn all(provider: Box<dyn WifiContextProvider>) -> Vec<Box<dyn Group>>
         Box::new(StorageCollector::new()),
         Box::new(BatteryCollector::new()),
         Box::new(AgentsCollector::new(crate::paths::agent_events_dir())),
-        Box::new(platform_macos::network::collector(provider)),
+        Box::new(platform::network::collector(provider)),
     ]
 }
 

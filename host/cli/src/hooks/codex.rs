@@ -296,7 +296,6 @@ impl CodexRpc for AppServer {
 #[cfg(test)]
 pub mod tests {
     use std::cell::RefCell;
-    use std::os::unix::fs::PermissionsExt;
 
     use super::*;
 
@@ -391,6 +390,7 @@ pub mod tests {
         assert!(parse_hooks(&json::parse(r#"{"data":[]}"#).unwrap()).is_err());
     }
 
+    #[cfg(unix)]
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("cyd-codex-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -398,13 +398,16 @@ pub mod tests {
         dir
     }
 
+    #[cfg(unix)]
     fn script(dir: &Path, body: &str) -> OsString {
+        use std::os::unix::fs::PermissionsExt;
         let path = dir.join("codex");
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path.into()
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_app_server_exchange_lists_and_grants() {
         let dir = scratch("exchange");
@@ -481,6 +484,7 @@ esac"#,
         assert!(matches!(next_line(&mut over, 16), Some(Line::TooLong)));
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_oversized_reply_from_codex_is_an_error_not_a_wait() {
         let dir = scratch("oversized");
@@ -500,6 +504,7 @@ esac"#,
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_silent_codex_times_out_and_is_killed() {
         let dir = scratch("silent");
@@ -528,6 +533,7 @@ esac"#,
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn errors_exits_and_a_missing_program_are_reported_not_raised() {
         let dir = scratch("errors");

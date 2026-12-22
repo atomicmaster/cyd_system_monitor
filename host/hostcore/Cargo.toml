@@ -8,6 +8,6 @@ publish.workspace = true
 
 [dependencies]
 metrics = { path = "../metrics" }
-platform-macos = { path = "../platform-macos" }
+platform = { path = "../platform" }
 protocol = { path = "../protocol" }
 transport = { path = "../transport" }

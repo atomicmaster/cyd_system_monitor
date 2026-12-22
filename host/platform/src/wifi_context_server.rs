@@ -3,27 +3,24 @@
 //! The daemon side of the WiFi context provider socket
 //! (`docs/wifi-context-provider.md`).
 //!
-//! The daemon owns a Unix domain socket in a per-user directory (0700, socket
-//! 0600). One same-user provider connects and sends bounded JSON lines; the
+//! The daemon owns a local socket only the current user can reach. One same-user provider connects and sends bounded JSON lines; the
 //! newest connection replaces the previous one. Everything malformed,
-//! oversized, out of order, too fast or from another uid is dropped and
+//! oversized, out of order, too fast or from another user is dropped and
 //! counted; nothing a provider sends can stall or crash the daemon, and the
 //! daemon keeps monitoring whatever the provider does. The parsed state lives
 //! in a [`ContextTracker`] that the network collector reads.
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::ipc::{
-    peer_uid, prepare_accepted, LineEvent, LineReader, ServerThread, MAX_CONSECUTIVE_BAD,
-};
+use crate::ipc::{LineEvent, LineReader, Listener, ServerThread, Stream, MAX_CONSECUTIVE_BAD};
 use crate::time::NowMs;
+use crate::user::UserId;
 use metrics::flat_json::MAX_LINE_BYTES;
 use metrics::wifi_context::{
     parse_provider_message, ContextTracker, MessageError, ProviderMessage, TrackerProvider,
@@ -39,12 +36,11 @@ const POLL: Duration = Duration::from_millis(20);
 
 #[derive(Clone)]
 pub struct ServerConfig {
-    /// The per-user run directory; created 0700 if missing.
+    /// The per-user run directory; created private if missing.
     pub dir: PathBuf,
-    /// The only uid whose connections are accepted: the daemon's own
-    /// ([`current_uid`](crate::ipc::current_uid)); tests pass another to
-    /// exercise the refusal.
-    pub expected_uid: u32,
+    /// The only user whose connections are accepted: the daemon's own; tests
+    /// pass another to exercise the refusal.
+    pub user: UserId,
     /// The monotonic clock the collector uses (it counts sleep), so context
     /// ages line up and a context from before a sleep is as old as the sleep.
     pub now_ms: NowMs,
@@ -137,7 +133,7 @@ impl WifiContextServer {
 
 /// One provider connection's parsing state.
 struct Connection {
-    stream: UnixStream,
+    stream: Stream,
     lines: LineReader,
     hello_seen: bool,
     last_seq: Option<u64>,
@@ -152,7 +148,7 @@ enum Verdict {
 }
 
 fn serve(
-    listener: UnixListener,
+    listener: Listener,
     config: ServerConfig,
     tracker: Arc<Mutex<ContextTracker>>,
     counters: Arc<Counters>,
@@ -164,12 +160,15 @@ fn serve(
         // Whether a connection was taken off the queue this pass, kept or not.
         let mut dequeued = false;
         match listener.accept() {
-            Ok((stream, _)) => {
+            Ok(stream) => {
                 dequeued = true;
-                if peer_uid(&stream) != Some(config.expected_uid) {
+                if stream.peer().as_ref() != Some(&config.user) {
                     bump(&counters.wrong_uid);
                     drop(stream); // closed without a byte read or written
-                } else if prepare_accepted(&stream, POLL, Duration::from_millis(200)).is_ok() {
+                } else if stream
+                    .set_timeouts(POLL, Duration::from_millis(200))
+                    .is_ok()
+                {
                     bump(&counters.accepted);
                     if let Some(old) = current.take() {
                         bump(&counters.replaced);
@@ -190,7 +189,7 @@ fn serve(
             Err(_) => thread::sleep(POLL),
         }
         let Some(conn) = current.as_mut() else {
-            // A dropped connection (another uid, or a peer already gone, which
+            // A dropped connection (another user, or a peer already gone, which
             // Darwin will not even set timeouts on) leaves nothing to read:
             // take the next one at once rather than one per poll.
             if !dequeued {
@@ -240,7 +239,6 @@ fn close(conn: Connection, tracker: &Arc<Mutex<ContextTracker>>) {
             .unwrap_or_else(|p| p.into_inner())
             .on_disconnected();
     }
-    let _ = conn.stream.shutdown(std::net::Shutdown::Both);
 }
 
 /// Adds one byte to the current line and handles the line when it ends.
@@ -366,11 +364,8 @@ fn handle_line(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ipc::current_uid;
     use metrics::wifi_context::{ContextAvailability, WifiContextProvider};
     use std::fs;
-    use std::io::{BufRead, BufReader};
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::sync::atomic::AtomicUsize;
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -393,7 +388,7 @@ mod tests {
     fn config_with_clock(dir: &Path, clock: Arc<AtomicU64>) -> ServerConfig {
         ServerConfig {
             dir: dir.to_path_buf(),
-            expected_uid: current_uid(),
+            user: UserId::current(),
             now_ms: Arc::new(move || clock.load(Ordering::SeqCst)),
         }
     }
@@ -418,12 +413,20 @@ mod tests {
         )
     }
 
-    struct Client(UnixStream);
+    struct Client(Stream);
     impl Client {
-        fn connect(server: &WifiContextServer) -> Self {
-            let s = UnixStream::connect(server.socket_path()).unwrap();
-            s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        fn connect(dir: &Path) -> Self {
+            let s = Stream::connect(dir, SOCKET_NAME).unwrap();
+            let wait = Duration::from_secs(2);
+            s.set_timeouts(wait, wait).unwrap();
             Client(s)
+        }
+        fn read_line(&mut self) -> String {
+            let (mut line, mut byte) = (Vec::new(), [0u8; 1]);
+            while byte[0] != b'\n' && self.0.read(&mut byte).unwrap() == 1 {
+                line.push(byte[0]);
+            }
+            String::from_utf8(line).unwrap()
         }
         fn send(&mut self, line: &str) {
             let _ = self.0.write_all(line.as_bytes());
@@ -431,10 +434,7 @@ mod tests {
         }
         fn hello(mut self) -> Self {
             self.send(HELLO);
-            let mut ack = String::new();
-            BufReader::new(self.0.try_clone().unwrap())
-                .read_line(&mut ack)
-                .unwrap();
+            let ack = self.read_line();
             assert!(ack.contains("hello_ack"), "{ack}");
             self
         }
@@ -453,23 +453,6 @@ mod tests {
     }
 
     #[test]
-    fn the_socket_is_private_and_the_directory_is_tightened() {
-        let dir = temp_dir();
-        fs::create_dir_all(&dir).unwrap();
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-        let server = WifiContextServer::start(config(&dir)).unwrap();
-        let mode = |p: &Path| fs::metadata(p).unwrap().mode() & 0o777;
-        assert_eq!(mode(&dir), 0o700);
-        assert_eq!(mode(server.socket_path()), 0o600);
-        drop(server);
-        assert!(
-            !dir.join(SOCKET_NAME).exists(),
-            "the socket is removed on exit"
-        );
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
     fn nothing_connected_reports_permission_not_requested() {
         let dir = temp_dir();
         let server = WifiContextServer::start(config(&dir)).unwrap();
@@ -485,7 +468,7 @@ mod tests {
     fn a_provider_context_reaches_the_collector_and_a_disconnect_keeps_it_only_briefly() {
         let dir = temp_dir();
         let server = WifiContextServer::start(config(&dir)).unwrap();
-        let mut client = Client::connect(&server).hello();
+        let mut client = Client::connect(&dir).hello();
         client.send(&context(1, 100, "available", "6", r#""4359442d54657374""#));
         wait_until("context applied", || server.stats().applied == 1);
         let reading = server.provider().latest(server_now(&server) + 50);
@@ -512,7 +495,7 @@ mod tests {
         let dir = temp_dir();
         let clock = Arc::new(AtomicU64::new(50_000));
         let server = WifiContextServer::start(config_with_clock(&dir, clock.clone())).unwrap();
-        let mut client = Client::connect(&server).hello();
+        let mut client = Client::connect(&dir).hello();
         client.send(&context(1, 100, "available", "6", r#""4359442d54657374""#));
         wait_until("context applied", || server.stats().applied == 1);
         let mut provider = server.provider();
@@ -547,7 +530,7 @@ mod tests {
     fn malformed_oversized_and_out_of_order_input_is_dropped_and_counted() {
         let dir = temp_dir();
         let server = WifiContextServer::start(config(&dir)).unwrap();
-        let mut client = Client::connect(&server).hello();
+        let mut client = Client::connect(&dir).hello();
         client.send("not json");
         client.send(r#"{"v":1,"type":"context"}"#);
         client.send(&"x".repeat(MAX_LINE_BYTES + 200)); // one oversized line
@@ -573,7 +556,7 @@ mod tests {
     fn data_before_hello_is_refused() {
         let dir = temp_dir();
         let server = WifiContextServer::start(config(&dir)).unwrap();
-        let mut client = Client::connect(&server);
+        let mut client = Client::connect(&dir);
         client.send(&context(1, 1, "available", "6", "null"));
         wait_until("refused", || server.stats().malformed == 1);
         assert_eq!(server.stats().applied, 0);
@@ -585,12 +568,9 @@ mod tests {
     fn an_unsupported_version_is_answered_and_closed() {
         let dir = temp_dir();
         let server = WifiContextServer::start(config(&dir)).unwrap();
-        let mut client = Client::connect(&server);
+        let mut client = Client::connect(&dir);
         client.send(r#"{"v":2,"type":"hello","provider":"future","provider_version":"9"}"#);
-        let mut reply = String::new();
-        BufReader::new(client.0.try_clone().unwrap())
-            .read_line(&mut reply)
-            .unwrap();
+        let reply = client.read_line();
         assert!(reply.contains("unsupported_version"), "{reply}");
         assert!(client.is_closed_by_peer());
         assert_eq!(server.stats().bad_version, 1);
@@ -599,12 +579,12 @@ mod tests {
     }
 
     #[test]
-    fn a_connection_from_another_uid_is_dropped_and_counted() {
+    fn a_connection_from_another_user_is_dropped_and_counted() {
         let dir = temp_dir();
         let mut cfg = config(&dir);
-        cfg.expected_uid = current_uid().wrapping_add(1);
+        cfg.user = UserId::stranger();
         let server = WifiContextServer::start(cfg).unwrap();
-        let mut client = Client::connect(&server);
+        let mut client = Client::connect(&dir);
         client.send(HELLO);
         wait_until("wrong uid counted", || server.stats().wrong_uid == 1);
         assert!(client.is_closed_by_peer());
@@ -621,8 +601,8 @@ mod tests {
     fn a_newer_provider_replaces_the_older_one() {
         let dir = temp_dir();
         let server = WifiContextServer::start(config(&dir)).unwrap();
-        let mut first = Client::connect(&server).hello();
-        let mut second = Client::connect(&server).hello();
+        let mut first = Client::connect(&dir).hello();
+        let mut second = Client::connect(&dir).hello();
         wait_until("replaced", || server.stats().replaced == 1);
         assert!(first.is_closed_by_peer());
         second.send(&context(1, 1, "restricted", "null", "null"));
@@ -636,13 +616,13 @@ mod tests {
     fn a_flood_is_rate_limited_and_a_broken_provider_is_disconnected() {
         let dir = temp_dir();
         let server = WifiContextServer::start(config(&dir)).unwrap();
-        let mut client = Client::connect(&server).hello();
+        let mut client = Client::connect(&dir).hello();
         for i in 0..100u64 {
             client.send(&context(i + 1, i, "available", "6", "null"));
         }
         wait_until("flood handled", || server.stats().rate_limited > 0);
         assert!(server.stats().applied <= MAX_MESSAGES_PER_SECOND as u64);
-        let mut broken = Client::connect(&server).hello();
+        let mut broken = Client::connect(&dir).hello();
         for _ in 0..(MAX_CONSECUTIVE_BAD + 4) {
             broken.send("garbage");
             thread::sleep(Duration::from_millis(60)); // stay under the rate limit
@@ -659,7 +639,7 @@ mod tests {
         let server = WifiContextServer::start(config(&dir)).unwrap();
         let mut state = 0x1234_5678_9abc_def0u64;
         for _ in 0..40 {
-            let mut noisy = UnixStream::connect(server.socket_path()).unwrap();
+            let mut noisy = Stream::connect(&dir, SOCKET_NAME).unwrap();
             let junk: Vec<u8> = (0..700)
                 .map(|_| {
                     state ^= state << 13;
@@ -674,7 +654,7 @@ mod tests {
         // the server drops each. Draining them must not cost a poll apiece
         // (that took over 2 s on a slow CI runner).
         let started = Instant::now();
-        let mut client = Client::connect(&server).hello();
+        let mut client = Client::connect(&dir).hello();
         let waited = started.elapsed();
         assert!(
             waited < Duration::from_millis(500),
@@ -684,42 +664,6 @@ mod tests {
         wait_until("good provider served", || server.stats().applied >= 1);
         assert_eq!(availability_now(&server), ContextAvailability::Unsupported);
         drop(server);
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_stale_socket_is_reclaimed_and_a_live_one_or_a_stranger_is_refused() {
-        let dir = temp_dir();
-        let first = WifiContextServer::start(config(&dir)).unwrap();
-        // A second daemon must not steal the port of a live one.
-        let err = WifiContextServer::start(config(&dir)).err().unwrap();
-        assert_eq!(err.kind(), io::ErrorKind::AddrInUse);
-        // A crashed daemon leaves its socket file behind: bind and drop the
-        // listener without removing the file.
-        let path = first.socket_path().to_path_buf();
-        drop(first);
-        drop(UnixListener::bind(&path).unwrap());
-        assert!(path.exists());
-        let again = WifiContextServer::start(config(&dir)).unwrap();
-        drop(again);
-        // Something that is not a socket is never deleted.
-        fs::write(&path, b"precious").unwrap();
-        assert!(WifiContextServer::start(config(&dir)).is_err());
-        assert_eq!(fs::read(&path).unwrap(), b"precious");
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_directory_that_is_a_symlink_or_a_too_long_path_is_refused() {
-        let dir = temp_dir();
-        fs::create_dir_all(&dir).unwrap();
-        let target = dir.join("real");
-        fs::create_dir(&target).unwrap();
-        let link = dir.join("link");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        assert!(WifiContextServer::start(config(&link)).is_err());
-        let long = dir.join("x".repeat(120));
-        assert!(WifiContextServer::start(config(&long)).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

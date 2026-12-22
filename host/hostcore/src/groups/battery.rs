@@ -3,7 +3,7 @@
 //! Battery (group key 7).
 
 use metrics::Collector;
-use platform_macos::battery::{BatteryCollector, BatteryReading};
+use platform::battery::{BatteryCollector, BatteryReading};
 use protocol::{Availability, BatterySnapshot, Snapshot};
 
 use super::{without_value, worst, Group, Report};

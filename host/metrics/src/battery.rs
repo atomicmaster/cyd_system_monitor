@@ -71,6 +71,23 @@ pub enum ProfileError {
     NoUsableFields,
 }
 
+/// Why a run of the slow condition source gave no profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileFailure {
+    Profile(ProfileError),
+    Spawn,
+    Timeout,
+    ExitStatus,
+}
+
+/// What the power-source API said about an internal battery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChargeProbe {
+    NoBattery,
+    Battery(BatteryChargeReading),
+    Failed,
+}
+
 /// Charge and state from the raw values of an internal-battery power source.
 /// `None` when the capacities are impossible (a broken read, not a zero).
 /// Charging wins; otherwise AC power means charged or idle-on-AC and battery

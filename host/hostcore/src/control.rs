@@ -2,17 +2,13 @@
 
 //! The daemon's local status/control IPC (`docs/host-control-ipc.md`).
 //!
-//! A Unix domain stream socket `control.sock` in the per-user run directory
-//! (0700 directory, 0600 socket, peer uid verified with `getpeereid`). One
-//! JSON object per line each way, requests at most 512 bytes. Anything
-//! malformed, oversized, of an unsupported version or from another uid is
+//! A local stream socket `control.sock` in the per-user run directory that only
+//! the current user can reach (the peer's user is checked as well). One JSON object per line each way, requests at most 512 bytes. Anything
+//! malformed, oversized, of an unsupported version or from another user is
 //! dropped without effect and counted. The server knows nothing about the
 //! daemon: it parses, verifies and hands a typed [`Request`] to a [`Handler`].
 
-use std::fs;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -20,10 +16,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use metrics::flat_json::{parse_flat_object, FlatJsonError, Value, MAX_LINE_BYTES};
-use platform_macos::ipc::{
-    current_uid, peer_uid, prepare_accepted, LineEvent, LineReader, ServerThread,
-    MAX_CONSECUTIVE_BAD,
-};
+use platform::ipc::{LineEvent, LineReader, Listener, ServerThread, Stream, MAX_CONSECUTIVE_BAD};
+use platform::ports;
+use platform::user::UserId;
 
 pub const SOCKET_NAME: &str = "control.sock";
 pub const IPC_VERSION: i64 = 1;
@@ -61,17 +56,6 @@ pub enum RequestError {
     UnknownCommand,
 }
 
-/// Only device nodes of this shape may be named as the serial port.
-fn valid_port(path: &str) -> bool {
-    path.strip_prefix("/dev/").is_some_and(|name| {
-        !name.is_empty()
-            && name.len() <= 64
-            && name
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-    })
-}
-
 pub fn parse_request(line: &[u8]) -> Result<Request, RequestError> {
     let fields = parse_flat_object(line).map_err(|e| match e {
         FlatJsonError::TooLong => RequestError::TooLong,
@@ -88,7 +72,7 @@ pub fn parse_request(line: &[u8]) -> Result<Request, RequestError> {
     };
     let port = match get("port") {
         None | Some(Value::Null) => None,
-        Some(Value::Str(p)) if valid_port(p) => Some(p.clone()),
+        Some(Value::Str(p)) if ports::is_valid(p) => Some(p.clone()),
         Some(_) => return Err(RequestError::Malformed),
     };
     Ok(match cmd.as_str() {
@@ -276,14 +260,14 @@ pub struct ControlServer {
 }
 
 impl ControlServer {
-    pub fn start(dir: &Path, expected_uid: u32, handler: Arc<dyn Handler>) -> io::Result<Self> {
-        Self::start_with_deadline(dir, expected_uid, handler, LINE_DEADLINE)
+    pub fn start(dir: &Path, user: UserId, handler: Arc<dyn Handler>) -> io::Result<Self> {
+        Self::start_with_deadline(dir, user, handler, LINE_DEADLINE)
     }
 
     /// [`ControlServer::start`] with another per-line deadline (tests).
     pub fn start_with_deadline(
         dir: &Path,
-        expected_uid: u32,
+        user: UserId,
         handler: Arc<dyn Handler>,
         line_deadline: Duration,
     ) -> io::Result<Self> {
@@ -291,14 +275,7 @@ impl ControlServer {
         let thread = {
             let counters = counters.clone();
             ServerThread::spawn(dir, SOCKET_NAME, "control-ipc", move |listener, stop| {
-                accept_loop(
-                    listener,
-                    expected_uid,
-                    handler,
-                    counters,
-                    stop,
-                    line_deadline,
-                )
+                accept_loop(listener, user, handler, counters, stop, line_deadline)
             })?
         };
         Ok(Self { counters, thread })
@@ -314,8 +291,8 @@ impl ControlServer {
 }
 
 fn accept_loop(
-    listener: UnixListener,
-    expected_uid: u32,
+    listener: Listener,
+    user: UserId,
     handler: Arc<dyn Handler>,
     counters: Arc<Counters>,
     stop: Arc<AtomicBool>,
@@ -324,8 +301,8 @@ fn accept_loop(
     let mut workers: Vec<JoinHandle<()>> = Vec::new();
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
-            Ok((stream, _)) => {
-                if peer_uid(&stream) != Some(expected_uid) {
+            Ok(stream) => {
+                if stream.peer().as_ref() != Some(&user) {
                     bump(&counters.wrong_uid);
                     drop(stream); // closed without a byte read or written
                 } else if counters.active.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
@@ -397,13 +374,13 @@ fn spawn_connection(
 }
 
 fn serve_connection(
-    mut stream: UnixStream,
+    mut stream: Stream,
     handler: &dyn Handler,
     counters: &Counters,
     stop: &AtomicBool,
     line_deadline: Duration,
 ) {
-    if prepare_accepted(&stream, POLL, Duration::from_secs(2)).is_err() {
+    if stream.set_timeouts(POLL, Duration::from_secs(2)).is_err() {
         return;
     }
     let mut lines = LineReader::new(MAX_REQUEST_BYTES);
@@ -491,7 +468,7 @@ fn serve_connection(
     }
 }
 
-fn write_line(stream: &mut UnixStream, text: &str) -> io::Result<()> {
+fn write_line(stream: &mut Stream, text: &str) -> io::Result<()> {
     let mut bytes = text.as_bytes().to_vec();
     bytes.push(b'\n');
     stream.write_all(&bytes)
@@ -499,68 +476,11 @@ fn write_line(stream: &mut UnixStream, text: &str) -> io::Result<()> {
 
 /// Sends one request line and reads one response line (bounded to
 /// [`MAX_RESPONSE_BYTES`] plus its newline). The CLI's client. It talks only
-/// to the current user's own daemon: the run directory and the socket must be
-/// owned by this user and closed to everyone else, and the process at the
-/// other end must be run by this user, or nothing is sent.
+/// to the current user's own daemon ([`Stream::connect_trusted`]), or nothing
+/// is sent.
 pub fn request(dir: &Path, line: &str, timeout: Duration) -> io::Result<String> {
-    request_as(dir, line, timeout, current_uid())
-}
-
-fn denied(message: String) -> io::Error {
-    io::Error::new(io::ErrorKind::PermissionDenied, message)
-}
-
-/// The directory, or the socket in it, as the one thing it should be.
-fn check_private(path: &Path, uid: u32, socket: bool) -> io::Result<()> {
-    let meta = fs::symlink_metadata(path)?; // NotFound stays NotFound: no daemon
-    let kind = if socket { "socket" } else { "directory" };
-    let right_type = if socket {
-        meta.file_type().is_socket()
-    } else {
-        meta.file_type().is_dir()
-    };
-    if !right_type {
-        return Err(denied(format!(
-            "{} is not a real {kind}; not connecting",
-            path.display()
-        )));
-    }
-    if meta.uid() != uid {
-        return Err(denied(format!(
-            "{} belongs to another user; not connecting",
-            path.display()
-        )));
-    }
-    if meta.mode() & 0o077 != 0 {
-        return Err(denied(format!(
-            "{} is accessible to other users; not connecting",
-            path.display()
-        )));
-    }
-    Ok(())
-}
-
-/// The process on the other end of `stream` runs as `uid`.
-fn verify_peer(stream: &UnixStream, uid: u32) -> io::Result<()> {
-    match peer_uid(stream) {
-        Some(peer) if peer == uid => Ok(()),
-        Some(_) => Err(denied(
-            "the control socket is served by another user's process; not sending".into(),
-        )),
-        None => Err(denied(
-            "cannot tell who serves the control socket; not sending".into(),
-        )),
-    }
-}
-
-fn request_as(dir: &Path, line: &str, timeout: Duration, uid: u32) -> io::Result<String> {
-    check_private(dir, uid, false)?;
-    let socket = dir.join(SOCKET_NAME);
-    check_private(&socket, uid, true)?;
-    let mut stream = UnixStream::connect(&socket)?;
-    verify_peer(&stream, uid)?;
-    stream.set_read_timeout(Some(timeout))?;
-    stream.set_write_timeout(Some(timeout))?;
+    let mut stream = Stream::connect_trusted(dir, SOCKET_NAME, &UserId::current())?;
+    stream.set_timeouts(timeout, timeout)?;
     write_line(&mut stream, line)?;
     let mut out = Vec::new();
     let mut byte = [0u8; 1];
@@ -593,9 +513,7 @@ pub fn simple_request(cmd: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use platform_macos::ipc::current_uid;
     use std::fs;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::path::PathBuf;
 
     struct Echo;
@@ -616,14 +534,18 @@ mod tests {
     }
 
     fn start(dir: &Path) -> ControlServer {
-        ControlServer::start(dir, current_uid(), Arc::new(Echo)).unwrap()
+        ControlServer::start(dir, UserId::current(), Arc::new(Echo)).unwrap()
+    }
+
+    fn connect(dir: &Path) -> Stream {
+        let stream = Stream::connect(dir, SOCKET_NAME).unwrap();
+        let wait = Duration::from_secs(2);
+        stream.set_timeouts(wait, wait).unwrap();
+        stream
     }
 
     fn raw(dir: &Path, bytes: &[u8]) -> String {
-        let mut stream = UnixStream::connect(dir.join(SOCKET_NAME)).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
+        let mut stream = connect(dir);
         stream.write_all(bytes).unwrap();
         let mut out = Vec::new();
         let mut byte = [0u8; 1];
@@ -634,58 +556,6 @@ mod tests {
             }
         }
         String::from_utf8(out).unwrap()
-    }
-
-    fn error_kind(result: io::Result<String>) -> io::ErrorKind {
-        result.expect_err("must be refused").kind()
-    }
-
-    #[test]
-    fn the_client_refuses_a_directory_or_socket_that_is_not_the_users_own_and_private() {
-        let dir = temp("client-checks");
-        let _server = start(&dir);
-        let line = simple_request("status");
-        let ask = |dir: &Path| request(dir, &line, Duration::from_secs(2));
-        assert!(ask(&dir).unwrap().contains("\"ok\":true"));
-
-        // Nothing there at all stays "no daemon" (the CLI relies on it).
-        assert_eq!(
-            error_kind(ask(&dir.join("absent"))),
-            io::ErrorKind::NotFound
-        );
-
-        // Group/other access to the directory or the socket: refused.
-        for (path, mode) in [(dir.clone(), 0o750), (dir.join(SOCKET_NAME), 0o660)] {
-            let original = fs::metadata(&path).unwrap().permissions();
-            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
-            let refused = ask(&dir);
-            fs::set_permissions(&path, original).unwrap();
-            assert_eq!(
-                error_kind(refused),
-                io::ErrorKind::PermissionDenied,
-                "{path:?} {mode:o}"
-            );
-        }
-
-        // Another uid's directory or socket, and another uid's server.
-        let stranger = current_uid().wrapping_add(1);
-        let error = request_as(&dir, &line, Duration::from_secs(2), stranger).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        assert!(error.to_string().contains("another user"), "{error}");
-        let stream = UnixStream::connect(dir.join(SOCKET_NAME)).unwrap();
-        assert!(verify_peer(&stream, current_uid()).is_ok());
-        assert_eq!(
-            verify_peer(&stream, stranger).unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied
-        );
-
-        // A symlink in place of the directory or the socket.
-        let link = dir.with_extension("link");
-        let _ = fs::remove_file(&link);
-        std::os::unix::fs::symlink(&dir, &link).unwrap();
-        assert_eq!(error_kind(ask(&link)), io::ErrorKind::PermissionDenied);
-        let _ = fs::remove_file(&link);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -733,9 +603,15 @@ mod tests {
             assert_eq!(parse_request(line(cmd).as_bytes()), Ok(expected), "{cmd}");
         }
         assert_eq!(
-            parse_request(br#"{"v":1,"cmd":"pair_start","port":"/dev/cu.usbserial-10"}"#),
+            parse_request(
+                format!(
+                    "{{\"v\":1,\"cmd\":\"pair_start\",\"port\":\"{}\"}}",
+                    ports::EXAMPLE
+                )
+                .as_bytes()
+            ),
             Ok(Request::PairStart {
-                port: Some("/dev/cu.usbserial-10".into())
+                port: Some(ports::EXAMPLE.into())
             })
         );
         for bad in [
@@ -772,15 +648,12 @@ mod tests {
             reply,
             r#"{"v":1,"ok":true,"cmd":"status","status":{"n":1}}"#
         );
-        assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
-        assert_eq!(
-            fs::metadata(server.socket_path()).unwrap().mode() & 0o777,
-            0o600
-        );
+        assert!(platform::files::is_private(&dir).unwrap());
         // A second server on the same directory refuses while the first lives.
-        assert!(ControlServer::start(&dir, current_uid(), Arc::new(Echo)).is_err());
+        assert!(ControlServer::start(&dir, UserId::current(), Arc::new(Echo)).is_err());
         drop(server);
-        assert!(!dir.join(SOCKET_NAME).exists());
+        let gone = request(&dir, &simple_request("status"), Duration::from_secs(2)).unwrap_err();
+        assert_eq!(gone.kind(), io::ErrorKind::NotFound, "no daemon");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -795,16 +668,13 @@ mod tests {
         assert!(raw(&dir, b"{\"v\":9,\"cmd\":\"status\"}\n").contains("unsupported_version"));
         assert!(raw(&dir, b"{\"v\":1,\"cmd\":\"nope\"}\n").contains("unknown_command"));
         // A good request after bad ones on one connection still works.
-        let mut stream = UnixStream::connect(dir.join(SOCKET_NAME)).unwrap();
+        let mut stream = connect(&dir);
         stream.write_all(b"junk\n").unwrap();
         stream
             .write_all(simple_request("status").as_bytes())
             .unwrap();
         stream.write_all(b"\n").unwrap();
         let mut got = String::new();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
         let mut buf = [0u8; 512];
         while got.matches('\n').count() < 2 {
             let n = stream.read(&mut buf).unwrap();
@@ -826,14 +696,10 @@ mod tests {
     }
 
     #[test]
-    fn a_connection_from_another_uid_is_closed_unread_and_counted() {
+    fn a_connection_from_another_user_is_closed_unread_and_counted() {
         let dir = temp("uid");
-        let server =
-            ControlServer::start(&dir, current_uid().wrapping_add(1), Arc::new(Echo)).unwrap();
-        let mut stream = UnixStream::connect(dir.join(SOCKET_NAME)).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
+        let server = ControlServer::start(&dir, UserId::stranger(), Arc::new(Echo)).unwrap();
+        let mut stream = connect(&dir);
         let _ = stream.write_all(simple_request("stop").as_bytes());
         let mut buf = [0u8; 16];
         assert_eq!(
@@ -852,14 +718,14 @@ mod tests {
         let dir = temp("trickle");
         let deadline = Duration::from_millis(400);
         let server =
-            ControlServer::start_with_deadline(&dir, current_uid(), Arc::new(Echo), deadline)
+            ControlServer::start_with_deadline(&dir, UserId::current(), Arc::new(Echo), deadline)
                 .unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         // Every slot taken by a client sending one byte every 20 ms, never a
         // whole line.
         let tricklers: Vec<_> = (0..MAX_CONNECTIONS)
             .map(|_| {
-                let mut stream = UnixStream::connect(dir.join(SOCKET_NAME)).unwrap();
+                let mut stream = connect(&dir);
                 let stop = stop.clone();
                 thread::spawn(move || {
                     let opened = Instant::now();
@@ -896,12 +762,9 @@ mod tests {
         let dir = temp("ontime");
         let deadline = Duration::from_millis(300);
         let _server =
-            ControlServer::start_with_deadline(&dir, current_uid(), Arc::new(Echo), deadline)
+            ControlServer::start_with_deadline(&dir, UserId::current(), Arc::new(Echo), deadline)
                 .unwrap();
-        let mut stream = UnixStream::connect(dir.join(SOCKET_NAME)).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
+        let mut stream = connect(&dir);
         let mut buf = [0u8; 256];
         for _ in 0..3 {
             // Each request arrives within the deadline of the previous reply,
@@ -922,10 +785,7 @@ mod tests {
     fn sixteen_bad_lines_in_a_row_close_the_connection() {
         let dir = temp("flood");
         let server = start(&dir);
-        let mut stream = UnixStream::connect(dir.join(SOCKET_NAME)).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
+        let mut stream = connect(&dir);
         for _ in 0..MAX_CONSECUTIVE_BAD {
             let _ = stream.write_all(b"x\n");
         }

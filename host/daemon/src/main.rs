@@ -6,7 +6,6 @@
 //! LaunchAgent with `KeepAlive/SuccessfulExit=false` does not restart; any
 //! failure exits non-zero.
 
-use std::ffi::c_int;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -26,14 +25,6 @@ Environment: CYD_RUN_DIR (sockets and lock), CYD_HOME (pairing identity).
 ";
 
 static SIGNALLED: AtomicBool = AtomicBool::new(false);
-
-extern "C" {
-    fn signal(signum: c_int, handler: extern "C" fn(c_int)) -> usize;
-}
-
-extern "C" fn on_signal(_: c_int) {
-    SIGNALLED.store(true, Ordering::Relaxed);
-}
 
 fn value(args: &[String], flag: &str) -> Option<String> {
     let at = args.iter().position(|a| a == flag)?;
@@ -63,11 +54,7 @@ fn main() -> ExitCode {
         },
         None => Logger::Stderr,
     };
-    // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
-    unsafe {
-        signal(15, on_signal); // SIGTERM
-        signal(2, on_signal); // SIGINT
-    }
+    platform::signals::stop_on_request(&SIGNALLED);
     let mut config = DaemonConfig::system(Arc::new(logger), value(&args, "--port"));
     config.hooks = FileProbe::beside_current_exe().map(|probe| Arc::new(probe) as _);
     let daemon = match Daemon::start(config) {

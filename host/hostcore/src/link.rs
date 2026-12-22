@@ -11,9 +11,9 @@ use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use metrics::wifi_context::WifiContextProvider;
+use platform::serial::SerialPort;
 use protocol::{Availability, CommandOperation, CommandResult, CpuSnapshot, Freshness, Snapshot};
 use transport::client::{Event, HostClient, Phase, Refusal, LINK_LINE};
-use transport::serial::SerialPort;
 
 use crate::groups::{self, Group, Report};
 use crate::identity::{self, Identity};
@@ -311,7 +311,7 @@ impl Link {
                     // board is already in link mode.
                     port.write_all(LINK_LINE)?;
                     sleep(settle);
-                    client.set_local_offset_minutes(platform_macos::time::local_offset_minutes());
+                    client.set_local_offset_minutes(platform::time::local_offset_minutes());
                     port.write_all(&client.start(Some(utc_ms())).map_err(protocol_error)?)?;
                     last_sent = Some(Instant::now());
                 }
@@ -394,7 +394,7 @@ impl Link {
             (last_wall, last_mono) = (wall_now, mono_now);
             let collected = collectors.collect(mono_now);
             self.client
-                .set_local_offset_minutes(platform_macos::time::local_offset_minutes());
+                .set_local_offset_minutes(platform::time::local_offset_minutes());
             let frame = self
                 .client
                 .snapshot(&collected.snapshot, Some(utc_ms()))
@@ -608,11 +608,11 @@ mod tests {
     use metrics::battery::{BatteryChargeReading, BatteryState};
     use metrics::network::NetworkCollector;
     use metrics::wifi_context::ContextAvailability;
-    use platform_macos::agents::AgentsCollector;
-    use platform_macos::battery::BatteryCollector;
-    use platform_macos::cpu::CpuCollector;
-    use platform_macos::ram::RamCollector;
-    use platform_macos::storage::StorageCollector;
+    use platform::agents::AgentsCollector;
+    use platform::battery::BatteryCollector;
+    use platform::cpu::CpuCollector;
+    use platform::ram::RamCollector;
+    use platform::storage::StorageCollector;
     use protocol::AssociationContext;
 
     const BOOT_TEXT: &[u8] = b"ESP-ROM:esp32-20220101\r\nBuild:Jan  1 2022\r\nrst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)\r\nconfigsip: 0, SPIWP:0xee\r\nI (29) boot: ESP-IDF v5.4 2nd stage bootloader\r\nI (29) boot: compile time Jan  1 2022 00:00:00\r\nI (190) boot: Loaded app from partition at offset 0x10000\r\nI (320) fw.main: CYD System Monitor starting\r\n";
@@ -749,6 +749,7 @@ mod tests {
     /// reports) never lets a pre-sleep reading through as current.
     #[test]
     fn a_simulated_sleep_restarts_every_rate_and_refreshes_or_ages_every_cached_source() {
+        use metrics::battery::ChargeProbe;
         use metrics::network::{
             InterfaceCounters, InterfaceInfo, LinkKind, NetworkSystem, SystemView,
         };
@@ -757,7 +758,6 @@ mod tests {
             AssociationContext as Context, ContextTracker, TrackerProvider, WifiBand,
         };
         use metrics::CpuTicks;
-        use platform_macos::battery::ChargeProbe;
         use std::cell::Cell;
         use std::rc::Rc;
         use std::sync::atomic::{AtomicU32, Ordering};

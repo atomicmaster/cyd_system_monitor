@@ -5,13 +5,13 @@
 //! daemon (`cyd-hostd`) owns the serial port; while it runs, commands that
 //! need the display go through it and never open the port themselves.
 
+#[cfg(target_os = "macos")]
 mod service;
 
 use cli::hooks;
 
 use std::io;
 use std::process::ExitCode;
-use std::rc::Rc;
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -24,10 +24,9 @@ use hostcore::link::{
 use hostcore::lock::{InstanceLock, LockError};
 use hostcore::paths;
 use metrics::wifi_context::{FixtureProvider, WifiContextProvider};
-use platform_macos::ipc::current_uid;
-use platform_macos::wifi_context_server::{ServerConfig, WifiContextServer};
+use platform::user::UserId;
+use platform::wifi_context_server::{ServerConfig, WifiContextServer};
 use protocol::{CommandOperation, CommandResult};
-use service::{Action, DryRunLaunchctl, Launchctl, ServiceConfig, SystemLaunchctl};
 
 const USAGE: &str = "\
 usage: cyd-host <command> [--port <serial device>]
@@ -88,6 +87,7 @@ fn option(args: &[String], flag: &str) -> Option<String> {
     args.get(at + 1).cloned()
 }
 
+#[cfg(target_os = "macos")]
 fn has(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a == flag)
 }
@@ -147,7 +147,7 @@ fn run(port: &str) -> ExitCode {
     let (server, provider): (Option<WifiContextServer>, Box<dyn WifiContextProvider>) =
         match WifiContextServer::start(ServerConfig {
             dir: paths::run_dir(),
-            expected_uid: current_uid(),
+            user: UserId::current(),
             now_ms: clock.now_fn(),
         }) {
             Ok(server) => {
@@ -323,7 +323,20 @@ fn forget() -> ExitCode {
     }
 }
 
+#[cfg(windows)]
+fn service_command(_: &[String]) -> ExitCode {
+    eprintln!(
+        "error: the background service is not available on Windows yet (ticket W07); \
+         use `cyd-host run --port COMn`"
+    );
+    ExitCode::FAILURE
+}
+
+#[cfg(target_os = "macos")]
 fn service_command(args: &[String]) -> ExitCode {
+    use service::{Action, DryRunLaunchctl, Launchctl, ServiceConfig, SystemLaunchctl};
+    use std::rc::Rc;
+
     let action = match args.get(1).map(String::as_str) {
         Some("install") => Action::Install {
             load: !has(args, "--no-load"),
@@ -349,11 +362,11 @@ fn service_command(args: &[String]) -> ExitCode {
             .unwrap_or_else(service::default_daemon_path),
         launch_agents_dir: option(args, "--launch-agents-dir")
             .map(Into::into)
-            .unwrap_or_else(paths::launch_agents_dir),
+            .unwrap_or_else(service::default_launch_agents_dir),
         log_dir: option(args, "--log-dir")
             .map(Into::into)
             .unwrap_or_else(paths::log_dir),
-        uid: current_uid(),
+        uid: UserId::current().uid().unwrap_or_default(),
     };
     if !config.daemon_path.is_absolute() {
         eprintln!("error: --daemon-path must be an absolute path");
@@ -422,13 +435,9 @@ fn agent_event(args: &[String]) -> ExitCode {
     let Some(agent) = metrics::agents::Agent::from_slug(agent) else {
         return ExitCode::SUCCESS;
     };
-    if let Some(pid) = platform_macos::agents::hook_caller_pid(agent) {
-        let _ = platform_macos::agents::record_hook_event(
-            &paths::agent_events_dir(),
-            agent,
-            pid,
-            activity,
-        );
+    if let Some(pid) = platform::agents::hook_caller_pid(agent) {
+        let _ =
+            platform::agents::record_hook_event(&paths::agent_events_dir(), agent, pid, activity);
     }
     ExitCode::SUCCESS
 }

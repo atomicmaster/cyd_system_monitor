@@ -17,13 +17,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use metrics::wifi_context::{
     ContextTracker, FixtureProvider, PermissionStatus, WifiContextProvider,
 };
-use platform_macos::ipc::current_uid;
-use platform_macos::wifi_context_server::{
-    ServerConfig, Stats as ProviderStats, WifiContextServer,
-};
+use platform::ports;
+use platform::serial::SerialPort;
+use platform::user::UserId;
+use platform::wifi_context_server::{ServerConfig, Stats as ProviderStats, WifiContextServer};
 use protocol::{Availability, CommandOperation, CommandResult};
 use transport::client::Refusal;
-use transport::serial::SerialPort;
 
 use crate::control::{
     error_response, json_string, ok_response, ControlServer, ControlStats, Handler, JsonObject,
@@ -41,14 +40,14 @@ use crate::logging::Logger;
 /// How long the control server waits for the supervisor to answer a command.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
 
-pub use platform_macos::time::NowMs;
+pub use platform::time::NowMs;
 
 /// [`LinkError::Timeout`]'s text when a handshake gets no (or no final) answer.
 const PAIR_TIMEOUT: &str = crate::link::PAIR_TIMEOUT;
 const DID_NOT_ANSWER: &str = "the display did not answer; retrying";
 
 /// Monotonic milliseconds since the daemon started, counting time the Mac
-/// spent asleep ([`platform_macos::time::monotonic_ms`]), with an injectable
+/// spent asleep ([`platform::time::monotonic_ms`]), with an injectable
 /// skew so tests can jump time (provider staleness, sleep/wake) without
 /// waiting. Every sample age, staleness limit and rate interval uses it.
 #[derive(Clone)]
@@ -66,13 +65,13 @@ impl Default for Clock {
 impl Clock {
     pub fn new() -> Self {
         Self {
-            origin_ms: platform_macos::time::monotonic_ms(),
+            origin_ms: platform::time::monotonic_ms(),
             skew_ms: Arc::new(AtomicU64::new(0)),
         }
     }
 
     pub fn now_ms(&self) -> u64 {
-        platform_macos::time::monotonic_ms().saturating_sub(self.origin_ms)
+        platform::time::monotonic_ms().saturating_sub(self.origin_ms)
             + self.skew_ms.load(Ordering::Relaxed)
     }
 
@@ -115,34 +114,16 @@ pub trait PortDiscovery: Send + Sync {
     fn exists(&self, path: &str) -> bool;
 }
 
-/// Looks for the USB serial nodes an ESP32 board's bridge chip creates.
+/// Looks for the serial ports an ESP32 board's USB bridge chip creates.
 pub struct SystemDiscovery;
 
 impl PortDiscovery for SystemDiscovery {
     fn candidates(&self) -> Vec<String> {
-        let mut found: Vec<String> = std::fs::read_dir("/dev")
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .filter(|name| {
-                [
-                    "cu.usbserial",
-                    "cu.usbmodem",
-                    "cu.wchusbserial",
-                    "cu.SLAB_USBtoUART",
-                ]
-                .iter()
-                .any(|prefix| name.starts_with(prefix))
-            })
-            .map(|name| format!("/dev/{name}"))
-            .collect();
-        found.sort();
-        found
+        ports::candidates()
     }
 
     fn exists(&self, path: &str) -> bool {
-        std::path::Path::new(path).exists()
+        ports::exists(path)
     }
 }
 
@@ -333,15 +314,15 @@ impl DaemonHandler {
                 }
                 _ => ("server_unavailable", "not_requested", None, "null".into()),
             };
+        let mut daemon = JsonObject::new()
+            .str("version", self.version)
+            .num("pid", std::process::id().into())
+            .num("uptime_s", now.saturating_sub(self.started_ms) / 1000);
+        if let Some(uid) = UserId::current().uid() {
+            daemon = daemon.num("uid", uid.into());
+        }
         JsonObject::new()
-            .object(
-                "daemon",
-                JsonObject::new()
-                    .str("version", self.version)
-                    .num("pid", std::process::id().into())
-                    .num("uptime_s", now.saturating_sub(self.started_ms) / 1000)
-                    .num("uid", current_uid().into()),
-            )
+            .object("daemon", daemon)
             .object(
                 "link",
                 JsonObject::new()
@@ -957,7 +938,7 @@ impl Daemon {
         let clock = config.clock.clone();
         let provider = match WifiContextServer::start(ServerConfig {
             dir: config.run_dir.clone(),
-            expected_uid: current_uid(),
+            user: UserId::current(),
             now_ms: clock.now_fn(),
         }) {
             Ok(server) => Some(Arc::new(server)),
@@ -1003,7 +984,7 @@ impl Daemon {
             version: env!("CARGO_PKG_VERSION"),
             hooks: hooks.clone(),
         });
-        let control = match ControlServer::start(&config.run_dir, current_uid(), handler) {
+        let control = match ControlServer::start(&config.run_dir, UserId::current(), handler) {
             Ok(server) => Some(server),
             Err(e) => {
                 logger.line(&format!(
@@ -1140,10 +1121,14 @@ mod tests {
     /// bytes (key order, escaping, nulls) are pinned here.
     #[test]
     fn the_status_reply_is_byte_for_byte_stable() {
-        let (pid, uid) = (std::process::id(), current_uid());
+        let pid = std::process::id();
+        // Only where users have one.
+        let uid = UserId::current()
+            .uid()
+            .map_or(String::new(), |uid| format!(",\"uid\":{uid}"));
         let expected = |wifi: &str, provider_counters: &str| {
             format!(
-                "{{\"daemon\":{{\"version\":\"1.2.3\",\"pid\":{pid},\"uptime_s\":0,\"uid\":{uid}}},\
+                "{{\"daemon\":{{\"version\":\"1.2.3\",\"pid\":{pid},\"uptime_s\":0{uid}}},\
                  \"link\":{{\"state\":\"paired_connected\",\"detail\":\"a \\\"quoted\\\"\\tdetail\\u0001\",\
                  \"port\":\"/dev/cu.usbserial-10\",\"pairing_identity\":\"d0d0d0d0\",\
                  \"pairing_code\":\"004242\",\"sessions\":2,\"snapshots\":88,\
@@ -1170,7 +1155,7 @@ mod tests {
         let clock = Clock::new();
         let server = WifiContextServer::start(ServerConfig {
             dir: dir.clone(),
-            expected_uid: current_uid(),
+            user: UserId::current(),
             now_ms: clock.now_fn(),
         })
         .unwrap();

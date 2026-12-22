@@ -17,21 +17,8 @@
 use std::collections::HashMap;
 
 use metrics::network::{
-    DefaultRoute, InterfaceCounters, InterfaceInfo, LinkKind, NetworkCollector, NetworkSystem,
-    SystemView,
+    DefaultRoute, InterfaceCounters, InterfaceInfo, LinkKind, NetworkSystem, SystemView,
 };
-use metrics::wifi_context::{TrackerProvider, WifiContextProvider};
-
-/// A collector over the real system and the given provider (the socket
-/// server's tracker in the daemon, a fixture in tests and scenarios).
-pub fn collector(provider: Box<dyn WifiContextProvider>) -> NetworkCollector {
-    NetworkCollector::new(Box::new(MacNetworkSystem::default()), provider)
-}
-
-/// A collector whose provider is the shared tracker of a running server.
-pub fn collector_with_tracker(provider: TrackerProvider) -> NetworkCollector {
-    collector(Box::new(provider))
-}
 
 // ---------------------------------------------------------------------------
 // Pure parsers
@@ -249,12 +236,12 @@ pub fn classify(name: &str, is_loopback: bool, sc: &HashMap<String, ScType>) -> 
 const SC_REFRESH_MS: u64 = 30_000;
 
 #[derive(Default)]
-pub struct MacNetworkSystem {
+pub struct System {
     sc: HashMap<String, ScType>,
     sc_read_at: Option<std::time::Instant>,
 }
 
-impl NetworkSystem for MacNetworkSystem {
+impl NetworkSystem for System {
     fn read(&mut self) -> Option<SystemView> {
         let stale = self
             .sc_read_at
@@ -316,7 +303,6 @@ struct LinkInterface {
     mac: Option<[u8; 6]>,
 }
 
-#[cfg(target_os = "macos")]
 mod imp {
     use super::{parse_link_address, LinkInterface, ScType, AF_LINK};
     use crate::cf::{self, Cf};
@@ -546,35 +532,6 @@ mod imp {
             }
         }
         out
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-mod imp {
-    use super::{LinkInterface, ScType};
-    use std::collections::HashMap;
-    use std::ffi::c_int;
-
-    pub const CTL_NET: c_int = 4;
-    pub const PF_ROUTE: c_int = 17;
-
-    pub fn link_interfaces() -> Option<Vec<LinkInterface>> {
-        None
-    }
-    pub fn sysctl_buffer(_mib: &[c_int]) -> Option<Vec<u8>> {
-        None
-    }
-    pub fn system_configuration_types() -> HashMap<String, ScType> {
-        HashMap::new()
-    }
-    pub struct MediaQuery;
-    impl MediaQuery {
-        pub fn open() -> Option<Self> {
-            None
-        }
-        pub fn active(&self, _name: &str) -> bool {
-            false
-        }
     }
 }
 
@@ -820,9 +777,10 @@ mod tests {
     #[test]
     #[ignore = "reads the real network; run by hand"]
     fn observe_this_mac() {
+        use metrics::network::NetworkCollector;
         use metrics::wifi_context::FixtureProvider;
         use metrics::Collector;
-        let mut view = MacNetworkSystem::default();
+        let mut view = System::default();
         let v = metrics::network::NetworkSystem::read(&mut view).expect("system view");
         for i in &v.interfaces {
             println!(
@@ -845,7 +803,10 @@ mod tests {
             "primary: {:?}",
             metrics::network::select_primary_route(&v).map(|p| (p.interface, p.kind, p.via_tunnel))
         );
-        let mut c = collector(Box::new(FixtureProvider::absent()));
+        let mut c = NetworkCollector::new(
+            Box::new(System::default()),
+            Box::new(FixtureProvider::absent()),
+        );
         for second in 0..3u64 {
             let r = c.collect(second * 1000).value.unwrap();
             println!(

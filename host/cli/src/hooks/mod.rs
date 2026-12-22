@@ -15,6 +15,7 @@ mod codex;
 mod files;
 mod json;
 
+use std::env::consts::EXE_SUFFIX;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -228,7 +229,7 @@ impl FileProbe {
 /// `bin` directory) must be resolved the same way or its hooks would read as
 /// outdated. One that is not there yet keeps its path (and reads as missing).
 fn sibling_binary(exe: &Path) -> Option<String> {
-    let sibling = exe.parent()?.join("cyd-host");
+    let sibling = exe.with_file_name(format!("cyd-host{EXE_SUFFIX}"));
     let sibling = std::fs::canonicalize(&sibling).unwrap_or(sibling);
     binary_path(Some(sibling.to_str()?)).ok()
 }
@@ -425,11 +426,7 @@ fn binary_path(requested: Option<&str>) -> Result<String, String> {
 }
 
 fn home_dir() -> Result<PathBuf, String> {
-    // Not hostcore's `$HOME or /tmp`: editing configs under /tmp would be wrong.
-    match std::env::var_os("HOME").map(PathBuf::from) {
-        Some(home) if home.is_absolute() => Ok(home),
-        _ => Err("HOME is not set to an absolute path".to_string()),
-    }
+    platform::paths::home().map_err(|e| e.to_string())
 }
 
 /// `cyd-host hooks ...`; `args` starts at `hooks`.
