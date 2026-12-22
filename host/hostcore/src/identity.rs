@@ -127,9 +127,19 @@ fn contents(identity: &Identity) -> String {
     text
 }
 
+/// Makes `dir` ready to hold the identity. A Windows file has only the access
+/// its directory hands down, and a directory there may let others in, so it is
+/// made (or tightened) private; elsewhere the file's own mode keeps it private.
+fn prepare_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    return files::private_dir(dir);
+    #[cfg(not(windows))]
+    fs::create_dir_all(dir)
+}
+
 /// A new private file in `dir`, written and synced, ready to be put in place.
 fn write_temporary(dir: &Path, identity: &Identity) -> io::Result<PathBuf> {
-    fs::create_dir_all(dir)?;
+    prepare_dir(dir)?;
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());

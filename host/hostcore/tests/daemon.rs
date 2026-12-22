@@ -1038,13 +1038,14 @@ fn a_damaged_identity_file_is_reported_and_never_overwritten() {
 
 #[test]
 fn the_daemon_will_not_start_without_a_usable_home_for_its_directories() {
-    // The stand-in `paths::run_dir()` gives without HOME (see paths.rs).
-    let unusable = std::path::Path::new("/var/empty/cyd-HOME-is-not-set/run");
+    // The stand-in `paths::run_dir()` gives without a home (see paths.rs).
+    let unusable = Path::new(platform::paths::UNUSABLE).join("run");
     let device = FakeDevice::new();
     let mut config = config(&temp_dir("no-home"), &device, &Clock::new());
-    config.run_dir = unusable.into();
+    config.run_dir = unusable;
+    let why = platform::paths::no_home().to_string();
     match Daemon::start(config) {
-        Err(StartError::Io(error)) => assert!(error.to_string().contains("HOME"), "{error}"),
+        Err(StartError::Io(error)) => assert_eq!(error.to_string(), why),
         Err(other) => panic!("unexpected error {other}"),
         Ok(_) => panic!("must not start"),
     }
