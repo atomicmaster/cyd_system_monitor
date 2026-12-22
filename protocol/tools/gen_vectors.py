@@ -48,7 +48,10 @@ nest = lambda d: b"\x81" * d + b"\x00"
 
 
 def write(name, data, note):
-    (OUT / name).write_text(f"# SPDX-License-Identifier: CC0-1.0\n# {note}\n{data.hex()}\n")
+    (OUT / name).write_text(
+        f"# SPDX-License-Identifier: CC0-1.0\n# {note}\n{data.hex()}\n",
+        newline="\n",
+    )
 
 
 snap = frame(envelope(4, CPU))
@@ -396,10 +399,10 @@ write("battery-snapshot-v1-not-a-map.hex",
       frame(envelope(4, with_battery(uint(2, 3) + b"\x01\x02\x03"))),
       "Battery group is a byte string, not a field map: malformed")
 write("battery-snapshot-v1-unknown-field.hex",
-      battery_frame(BATTERY + [(10, uint(4, 2) + u(1) + u(2))]),
-      "unknown optional Battery field 10 holding [1, 2]: skipped, snapshot applies")
+      battery_frame(BATTERY + [(15, uint(4, 2) + u(1) + u(2))]),
+      "unknown optional Battery field 15 holding [1, 2]: skipped, snapshot applies")
 write("battery-snapshot-v1-unknown-too-deep.hex",
-      battery_frame(BATTERY + [(10, nest(4))]),
+      battery_frame(BATTERY + [(15, nest(4))]),
       "unknown Battery field nested four arrays deep: over the skip limit, malformed")
 write("battery-snapshot-v1-noncanonical.hex",
       battery_frame(battery_replaced(1, (1, b"\x18\x05"))),
@@ -407,6 +410,75 @@ write("battery-snapshot-v1-noncanonical.hex",
 write("battery-snapshot-v1-duplicate-group.hex",
       frame(envelope(4, with_battery(ram_group(BATTERY), extra_body=[(7, ram_group(BATTERY))]))),
       "Battery group present twice in the snapshot body: malformed")
+
+# Optional power-draw fields (W11) inside the Battery group (keys 10-14):
+# 10 CPU package power availability (0-4), 11 CPU package mW (u32),
+# 12 GPU power availability (0-4), 13 GPU mW (u32), 14 power source age ms (u32).
+# All five or none; a value is 0 whenever its availability is not 0.
+BATTERY_POWER = [(10, u(0)), (11, u(25_313)), (12, u(0)), (13, u(34_560)), (14, u(250))]
+
+
+def battery_power_with(base=BATTERY_ABSENT, **fields):
+    out = list(base)
+    for key, value in BATTERY_POWER:
+        out.append((key, fields.get(f"k{key}", value)))
+    return out
+
+
+write("battery-snapshot-v1-power.hex",
+      battery_frame(battery_power_with()),
+      "Battery absent with CPU package (25,313 mW) and GPU (34,560 mW) power draw (age 250 ms)")
+write("battery-snapshot-v1-power-cpu-only.hex",
+      battery_frame(battery_power_with(k12=u(2), k13=u(0))),
+      "Battery absent with CPU package power only; GPU absent (0 mW)")
+write("battery-snapshot-v1-power-gpu-only.hex",
+      battery_frame(battery_power_with(k10=u(1), k11=u(0))),
+      "Battery absent with GPU power only; CPU package unsupported (0 mW)")
+write("battery-snapshot-v1-power-unavailable.hex",
+      battery_frame(battery_power_with(k10=u(3), k11=u(0), k12=u(4), k13=u(0), k14=u(0))),
+      "Battery absent with CPU temporarily unavailable and GPU read error (both 0 mW)")
+write("battery-snapshot-v1-power-unsupported.hex",
+      battery_frame(battery_power_with(k10=u(1), k11=u(0), k12=u(2), k13=u(0), k14=u(0))),
+      "Battery absent with CPU unsupported and GPU absent (falls back to No battery on display)")
+write("battery-snapshot-v1-power-max.hex",
+      battery_frame([(0, u(4)), (1, u(1000)), (2, u(4)), (3, u(0xFFFF)), (4, u(0xffffffff)),
+                     (5, u(4)), (6, u(1000)), (7, u(3)), (8, u(0xFFFF)), (9, u(0xffffffff)),
+                     (10, u(0)), (11, u(0xffffffff)), (12, u(0)), (13, u(0xffffffff)),
+                     (14, u(0xffffffff))]),
+      "Battery plus power at every maximum: valid, the largest Battery group (60 bytes)")
+write("battery-snapshot-v1-power-unknown-field.hex",
+      battery_frame(battery_power_with() + [(15, uint(4, 2) + u(1) + u(2))]),
+      "Battery with power (15 fields) plus unknown optional field 15 (16 total): skipped, valid")
+write("battery-snapshot-v1-power-partial.hex",
+      battery_frame(BATTERY_ABSENT + BATTERY_POWER[:4]),
+      "Battery with only four of the five power keys (missing age key 14): malformed")
+write("battery-snapshot-v1-power-partial-single.hex",
+      battery_frame(BATTERY_ABSENT + BATTERY_POWER[:1]),
+      "Battery with only one power key (key 10): malformed")
+write("battery-snapshot-v1-power-cpu-value-when-unavailable.hex",
+      battery_frame(battery_power_with(k10=u(3), k11=u(1000))),
+      "Battery power with non-zero CPU mW while CPU power is temporarily unavailable: malformed")
+write("battery-snapshot-v1-power-gpu-value-when-absent.hex",
+      battery_frame(battery_power_with(k12=u(2), k13=u(1))),
+      "Battery power with non-zero GPU mW while GPU power is absent: malformed")
+write("battery-snapshot-v1-power-bad-cpu-availability.hex",
+      battery_frame(battery_power_with(k10=u(5), k11=u(0))),
+      "Battery power CPU availability 5 is not a defined value: malformed")
+write("battery-snapshot-v1-power-bad-gpu-availability.hex",
+      battery_frame(battery_power_with(k12=u(5), k13=u(0))),
+      "Battery power GPU availability 5 is not a defined value: malformed")
+write("battery-snapshot-v1-power-cpu-overflow.hex",
+      battery_frame(battery_power_with(k11=u(1 << 32))),
+      "Battery power CPU mW above 32 bits: malformed")
+write("battery-snapshot-v1-power-gpu-overflow.hex",
+      battery_frame(battery_power_with(k13=u(1 << 32))),
+      "Battery power GPU mW above 32 bits: malformed")
+write("battery-snapshot-v1-power-age-overflow.hex",
+      battery_frame(battery_power_with(k14=u(1 << 32))),
+      "Battery power source age above 32 bits: malformed")
+write("battery-snapshot-v1-power-duplicate-key.hex",
+      battery_frame(BATTERY_ABSENT + [BATTERY_POWER[0], BATTERY_POWER[0]] + BATTERY_POWER[1:]),
+      "Battery power key 10 present twice: malformed")
 
 
 # Agents group (TB07), key 8: availability, source age and five fixed agent

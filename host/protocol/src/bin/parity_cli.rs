@@ -85,8 +85,18 @@ fn summary(result: &Result<Decoded, String>) -> String {
                 );
             }
             if let Some(g) = &snapshot.battery {
+                let power = g.power.as_ref().map_or("-".to_string(), |p| {
+                    format!(
+                        "{},{},{},{},{}",
+                        p.cpu_availability as u8,
+                        p.cpu_mw,
+                        p.gpu_availability as u8,
+                        p.gpu_mw,
+                        p.source_age_ms
+                    )
+                });
                 text += &format!(
-                    ";battery={},{},{},{},{},{},{},{},{},{}",
+                    ";battery={},{},{},{},{},{},{},{},{},{},{power}",
                     g.charge_availability as u8,
                     g.charge_per_mille,
                     g.state,

@@ -17,6 +17,7 @@ pub mod lock;
 pub mod network;
 pub mod paths;
 pub mod ports;
+pub mod power;
 pub mod ram;
 pub mod random;
 pub mod serial;

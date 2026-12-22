@@ -505,6 +505,7 @@ fn a_battery_group_reaches_the_firmware_state_and_absence_is_not_zero() {
         condition: 1,
         cycle_count: 312,
         condition_age_ms: 1_800_000,
+        power: None,
     };
     let frame = client
         .snapshot(
@@ -530,6 +531,7 @@ fn a_battery_group_reaches_the_firmware_state_and_absence_is_not_zero() {
         condition: 0,
         cycle_count: protocol::BATTERY_UNKNOWN_U16,
         condition_age_ms: 0,
+        power: None,
     };
     let frame = client
         .snapshot(
