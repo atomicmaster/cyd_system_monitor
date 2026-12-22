@@ -43,6 +43,10 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub use platform_macos::time::NowMs;
 
+/// [`LinkError::Timeout`]'s text when a handshake gets no (or no final) answer.
+const PAIR_TIMEOUT: &str = crate::link::PAIR_TIMEOUT;
+const DID_NOT_ANSWER: &str = "the display did not answer; retrying";
+
 /// Monotonic milliseconds since the daemon started, counting time the Mac
 /// spent asleep ([`platform_macos::time::monotonic_ms`]), with an injectable
 /// skew so tests can jump time (provider staleness, sleep/wake) without
@@ -155,6 +159,10 @@ pub struct DaemonConfig {
     /// Pause before reconnecting after a lost link.
     pub retry_wait: Duration,
     pub handshake_deadline: Duration,
+    /// How long a handshake step may go unanswered before it is repeated.
+    pub handshake_retry: Duration,
+    /// Pause between `CYD:LINK` and the first frame.
+    pub link_settle: Duration,
     pub logger: Arc<Logger>,
     /// Reads each agent's hook config for the `hooks` part of `status`;
     /// `None` leaves it empty.
@@ -176,6 +184,8 @@ impl DaemonConfig {
             boot_wait: crate::link::BOOT_WAIT,
             retry_wait: Duration::from_secs(2),
             handshake_deadline: Duration::from_secs(75),
+            handshake_retry: crate::link::HANDSHAKE_RETRY,
+            link_settle: crate::link::LINK_SETTLE,
             logger,
             hooks: None,
             hooks_interval: hooks::CHECK_INTERVAL,
@@ -597,6 +607,9 @@ impl Supervisor {
             .take()
             .unwrap_or_else(|| Box::new(FixtureProvider::absent()));
         let mut collectors = Collectors::new(provider);
+        // Why the Host is connecting again, shown in `status` until a session
+        // is up: a reconnect is not a first connection.
+        let mut reconnecting: Option<&'static str> = None;
         while !self.stopped() {
             let choice = self.pick_port();
             let port = match choice {
@@ -649,12 +662,8 @@ impl Supervisor {
                 self.idle_wait(Duration::from_millis(500));
                 continue;
             }
-            self.set_link(
-                LinkState::DeviceFound,
-                Some("connecting"),
-                Some(&port),
-                None,
-            );
+            let connecting = reconnecting.unwrap_or("connecting");
+            self.set_link(LinkState::DeviceFound, Some(connecting), Some(&port), None);
             let channel = match self.config.opener.open(&port) {
                 Ok(channel) => channel,
                 Err(e) => {
@@ -690,12 +699,9 @@ impl Supervisor {
                     false
                 };
                 let mut progress = |p: Progress| match p {
-                    Progress::Opened | Progress::Negotiated { .. } => self.set_link(
-                        LinkState::DeviceFound,
-                        Some("connecting"),
-                        Some(&port),
-                        None,
-                    ),
+                    Progress::Opened | Progress::Negotiated { .. } => {
+                        self.set_link(LinkState::DeviceFound, Some(connecting), Some(&port), None)
+                    }
                     Progress::AwaitingConfirmation { code } => self.set_link(
                         LinkState::PairingRequired,
                         Some("confirm the matching code on the display"),
@@ -710,6 +716,8 @@ impl Supervisor {
                     ConnectOptions {
                         boot_wait: self.config.boot_wait,
                         deadline: self.config.handshake_deadline,
+                        retry: self.config.handshake_retry,
+                        settle: self.config.link_settle,
                         cancel: &mut cancel,
                         on_progress: &mut progress,
                         save_identity: &mut |id| identity::save_in(&self.config.state_dir, id),
@@ -719,10 +727,12 @@ impl Supervisor {
             let mut link = match connected {
                 Ok(link) => link,
                 Err(error) => {
-                    self.after_failed_connect(error, &port);
+                    let retrying = self.after_failed_connect(error, &port, id.device.is_some());
+                    reconnecting = retrying.then_some(DID_NOT_ANSWER);
                     continue;
                 }
             };
+            reconnecting = None;
             {
                 let mut pair = lock(&self.pair);
                 pair.requested = false;
@@ -745,12 +755,20 @@ impl Supervisor {
             match outcome {
                 Ok(ServeEnd::Stopped) => break,
                 Ok(ServeEnd::Resync) => {
-                    self.set_link(
-                        LinkState::Stale,
-                        Some("resynchronizing after sleep/wake"),
-                        Some(&port),
-                        None,
-                    );
+                    reconnecting = Some("resynchronizing after sleep/wake");
+                    self.set_link(LinkState::Stale, reconnecting, Some(&port), None);
+                }
+                Ok(ServeEnd::DisplayRestarted) => {
+                    reconnecting = Some("the display restarted; reconnecting");
+                    self.set_link(LinkState::Stale, reconnecting, Some(&port), None);
+                    self.idle_wait(self.config.retry_wait);
+                }
+                Ok(ServeEnd::CalibrationReset) => {
+                    // It restarts into guided touch calibration, which may
+                    // not answer a Hello for minutes: the retries are patient.
+                    reconnecting = Some("the display is restarting after a calibration reset");
+                    self.set_link(LinkState::Stale, reconnecting, Some(&port), None);
+                    self.idle_wait(self.config.retry_wait);
                 }
                 Ok(ServeEnd::Unpaired) => {
                     if let Err(e) = self.forget() {
@@ -784,7 +802,9 @@ impl Supervisor {
         self.set_link(LinkState::NoDevice, Some("daemon stopped"), None, None);
     }
 
-    fn after_failed_connect(&self, error: LinkError, port: &str) {
+    /// Reports a failed connection attempt. Returns whether the attempt will
+    /// simply be repeated (the display is known and did not answer).
+    fn after_failed_connect(&self, error: LinkError, port: &str, stored_device: bool) -> bool {
         match error {
             LinkError::Cancelled => {}
             LinkError::Io(e) => {
@@ -795,6 +815,15 @@ impl Supervisor {
                     None,
                 );
                 self.idle_wait(self.config.retry_wait);
+            }
+            // A paired display that does not answer is busy (guided
+            // calibration, a slow boot), not unpaired: only an explicit
+            // refusal parks the port. Parking would also make `pair_start`
+            // fail with `already_paired`, leaving nothing the Operator can do.
+            LinkError::Timeout(PAIR_TIMEOUT) if stored_device => {
+                self.set_link(LinkState::Stale, Some(DID_NOT_ANSWER), Some(port), None);
+                self.idle_wait(self.config.retry_wait);
+                return true;
             }
             LinkError::Refused(Refusal::Incompatible) => {
                 self.set_link(
@@ -809,7 +838,7 @@ impl Supervisor {
                 let pairing = matches!(
                     other,
                     LinkError::Refused(Refusal::NotPairedWithYou | Refusal::Declined)
-                        | LinkError::Timeout("waiting for the display to pair")
+                        | LinkError::Timeout(PAIR_TIMEOUT)
                 );
                 self.set_link(
                     if pairing {
@@ -827,6 +856,7 @@ impl Supervisor {
                 pair.parked = Some(port.into());
             }
         }
+        false
     }
 }
 

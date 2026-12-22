@@ -13,7 +13,7 @@ use protocol::{
     CommandOperation, CommandResult, ControlBody, CpuSnapshot, Envelope, Freshness, HelloBody,
     MessageType, NetworkSnapshot, RamSnapshot, RouteKind, Snapshot, StorageSnapshot, WifiCoverage,
 };
-use transport::client::{Event, HostClient, Phase, Refusal};
+use transport::client::{Event, HostClient, Phase, Refusal, LINK_LINE};
 
 const HOST: [u8; 16] = [0xA1; 16];
 const DEVICE: [u8; 16] = [0xD0; 16];
@@ -619,4 +619,57 @@ fn a_network_group_reaches_the_firmware_state_and_context_is_independent_of_rate
         .unwrap();
     let (_, state) = device.push(&frame);
     assert_eq!(state.network, Some([3, 1, 1, 0, 0, 2, 2, 149]));
+}
+
+/// The Host sends `LINK_LINE` before every Hello, also to a board that is
+/// already in link mode, where those bytes are stream noise to the frame
+/// scanner: it must resync at once, whether the line arrives apart from the
+/// frame, glued to it, or in the middle of a live session.
+#[test]
+fn the_link_line_is_noise_the_firmware_frame_scanner_skips_at_once() {
+    let mut device = Device::spawn();
+    let mut client = HostClient::new(HOST, None, CODE, SESSION_A);
+
+    // Apart, then glued, then twice in a row (a retried Hello).
+    let hello = client.start(Some(1_700_000_000_000)).unwrap();
+    device.push(LINK_LINE);
+    let (frames, _) = device.push(&hello);
+    assert_eq!(frames.len(), 1, "HelloReply after the line sent apart");
+
+    let mut glued = LINK_LINE.to_vec();
+    glued.extend(LINK_LINE);
+    glued.extend(&hello);
+    let (frames, _) = device.push(&glued);
+    assert_eq!(frames.len(), 1, "HelloReply after the line glued to Hello");
+    let (events, replies) = deliver(&mut client, &frames);
+    assert!(matches!(events[0], Event::Negotiated { .. }));
+
+    // Pair, confirm, and a snapshot; then the line again mid-session.
+    let (_, _) = device.push(&replies[0]);
+    let (frames, _) = device.command("CONFIRM 1");
+    let (events, _) = deliver(&mut client, &frames);
+    assert_eq!(
+        events,
+        vec![Event::Paired {
+            device_identity: DEVICE
+        }]
+    );
+    let mut wire = LINK_LINE.to_vec();
+    wire.extend(
+        client
+            .snapshot(&Snapshot::new(snapshot(321)), None)
+            .unwrap(),
+    );
+    let (_, state) = device.push(&wire);
+    assert_eq!(state.cpu, 321, "the snapshot behind the line was applied");
+
+    // A one-byte push of just the newline leaves the scanner able to take
+    // the next frame (nothing is left half-waiting).
+    device.push(b"\n");
+    let (_, state) = device.push(
+        &client
+            .snapshot(&Snapshot::new(snapshot(654)), None)
+            .unwrap(),
+    );
+    assert_eq!(state.cpu, 654);
 }

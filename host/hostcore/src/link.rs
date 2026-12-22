@@ -5,13 +5,14 @@
 //! and the unpair / calibration-reset commands. The byte channel is a trait so
 //! the daemon's integration tests can drive a scripted device.
 
+use std::collections::VecDeque;
 use std::io;
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use metrics::wifi_context::WifiContextProvider;
 use protocol::{Availability, CommandOperation, CommandResult, CpuSnapshot, Freshness, Snapshot};
-use transport::client::{Event, HostClient, Phase, Refusal};
+use transport::client::{Event, HostClient, Phase, Refusal, LINK_LINE};
 use transport::serial::SerialPort;
 
 use crate::groups::{self, Group, Report};
@@ -19,10 +20,28 @@ use crate::identity::{self, Identity};
 
 /// Opening the port resets the ESP32; give it time to boot to the console.
 pub const BOOT_WAIT: Duration = Duration::from_millis(3_000);
-const HELLO_RETRY: Duration = Duration::from_millis(1_500);
+/// How long a handshake step may go unanswered before it is repeated.
+pub const HANDSHAKE_RETRY: Duration = Duration::from_millis(1_500);
+/// Pause between `CYD:LINK` and the first frame.
+pub const LINK_SETTLE: Duration = Duration::from_millis(150);
 /// Longer than the board's own touch-confirmation timeout.
 const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(75);
 const SNAPSHOT_PERIOD: Duration = Duration::from_secs(1);
+/// A first pairing repeats its `Pair` this many times at most. Every copy
+/// restarts the display's own confirmation timer, so unbounded repeats would
+/// let that timer outlive the Host's deadline.
+const MAX_PAIR_RESENDS: u32 = 3;
+/// In a live session the board sends only frames, and its logs are silenced
+/// (link mode), so any text is the board speaking from its console again: it
+/// restarted. A booting or unlinked board prints hundreds of bytes at once
+/// (ROM banner, bootloader, app start). This many non-frame bytes inside
+/// [`RESTART_WINDOW`] mean the display restarted. It is far above a few
+/// corrupted bytes, and above any frame the board sends in a session, which a
+/// partial frame sitting in the buffer may briefly add (see the tests); the
+/// ESP32 ROM's reset banner alone (about 330 bytes, printed on every reset
+/// whatever the firmware's log level) is more than twice it.
+const RESTART_BYTES: usize = 128;
+const RESTART_WINDOW: Duration = Duration::from_secs(2);
 /// A gap this much longer than the snapshot period between two ticks means the
 /// Mac slept: the link is resynchronized with a fresh session.
 const WAKE_GAP_MS: u64 = 5_000;
@@ -31,6 +50,57 @@ const WAKE_GAP_MS: u64 = 5_000;
 fn slept(last: u64, now: u64) -> bool {
     now.saturating_sub(last) > SNAPSHOT_PERIOD.as_millis() as u64 + WAKE_GAP_MS
 }
+
+/// When the next snapshot is due after one scheduled for `due` was sent at
+/// `now`. One period after `due` normally; after a stall that left it more
+/// than a period behind, one period from now: late snapshots are not made up
+/// in a burst, the display just gets the latest one.
+fn following_deadline(due: Instant, now: Instant) -> Instant {
+    let next = due + SNAPSHOT_PERIOD;
+    if next > now {
+        next
+    } else {
+        now + SNAPSHOT_PERIOD
+    }
+}
+
+/// Counts the bytes of a live session that are not part of any frame.
+struct TextWatch {
+    /// `(when, how many)` of recent discards, oldest first.
+    recent: VecDeque<(Instant, usize)>,
+    discarded: usize,
+}
+
+impl TextWatch {
+    /// Counts from `discarded`, the framer's total at the session's start.
+    fn new(discarded: usize) -> Self {
+        Self {
+            recent: VecDeque::new(),
+            discarded,
+        }
+    }
+
+    /// Whether the display has restarted, given the framer's running totals:
+    /// bytes it discarded inside the window plus bytes it is still undecided
+    /// about (text can sit there, waiting to be a frame's length).
+    fn restarted(&mut self, now: Instant, discarded: usize, undecided: usize) -> bool {
+        if discarded > self.discarded {
+            self.recent.push_back((now, discarded - self.discarded));
+        }
+        self.discarded = discarded;
+        while self
+            .recent
+            .front()
+            .is_some_and(|&(at, _)| now.saturating_duration_since(at) > RESTART_WINDOW)
+        {
+            self.recent.pop_front();
+        }
+        self.recent.iter().map(|&(_, n)| n).sum::<usize>() + undecided >= RESTART_BYTES
+    }
+}
+
+/// [`LinkError::Timeout`]'s subject when the handshake ran out of time.
+pub const PAIR_TIMEOUT: &str = "waiting for the display to pair";
 
 /// The byte channel to the display: a serial port, or a scripted device.
 pub trait Channel: Send {
@@ -116,6 +186,11 @@ pub enum Progress {
 pub struct ConnectOptions<'a> {
     pub boot_wait: Duration,
     pub deadline: Duration,
+    /// How long a handshake step may go unanswered before it is repeated.
+    pub retry: Duration,
+    /// Pause between the `CYD:LINK` line and the first frame, so the board
+    /// has left its console before binary bytes arrive.
+    pub settle: Duration,
     /// Polled about every 100 ms; `true` abandons the attempt.
     pub cancel: &'a mut dyn FnMut() -> bool,
     pub on_progress: &'a mut dyn FnMut(Progress),
@@ -127,6 +202,9 @@ pub struct ConnectOptions<'a> {
 pub struct Link {
     port: Box<dyn Channel>,
     client: HostClient,
+    watch: TextWatch,
+    /// The board was heard speaking text: it restarted.
+    restarted: bool,
 }
 
 impl Link {
@@ -156,6 +234,8 @@ impl Link {
             ConnectOptions {
                 boot_wait: BOOT_WAIT,
                 deadline: HANDSHAKE_DEADLINE,
+                retry: HANDSHAKE_RETRY,
+                settle: LINK_SETTLE,
                 cancel: &mut cancel,
                 on_progress: &mut progress,
                 save_identity: &mut |id| identity::save(id),
@@ -173,6 +253,8 @@ impl Link {
         let ConnectOptions {
             boot_wait,
             deadline,
+            retry,
+            settle,
             cancel,
             on_progress,
             save_identity,
@@ -182,9 +264,12 @@ impl Link {
 
         let code = matching_code()?;
         let session = identity::random_bytes()?;
+        let first_pairing = identity.device.is_none();
         let mut client = HostClient::new(identity.host, identity.device, code, session);
         let started = Instant::now();
-        let mut last_hello: Option<Instant> = None;
+        // When the last Hello or Pair went out.
+        let mut last_sent: Option<Instant> = None;
+        let mut pair_resends = 0;
         let mut announced = false;
         let mut buf = [0u8; 512];
 
@@ -192,20 +277,35 @@ impl Link {
             if cancel() {
                 return Err(LinkError::Cancelled);
             }
-            if client.phase() != Phase::PairSent
-                && last_hello.is_none_or(|t| t.elapsed() >= HELLO_RETRY)
-            {
-                // Idempotent: harmless if the board is already in link mode.
-                port.write_all(b"CYD:LINK\n")?;
-                sleep(Duration::from_millis(150));
-                client.set_local_offset_minutes(platform_macos::time::local_offset_minutes());
-                port.write_all(&client.start(Some(utc_ms())).map_err(protocol_error)?)?;
-                last_hello = Some(Instant::now());
+            if last_sent.is_none_or(|t| t.elapsed() >= retry) {
+                if client.phase() == Phase::PairSent && first_pairing {
+                    // The Pair or its answer may have been lost, but a new
+                    // Hello would cancel the prompt on the display: send the
+                    // same Pair again (a few times), never restart.
+                    if pair_resends < MAX_PAIR_RESENDS {
+                        if let Some(frame) = client.resend_pair() {
+                            port.write_all(&frame)?;
+                            pair_resends += 1;
+                        }
+                        last_sent = Some(Instant::now());
+                    }
+                } else {
+                    // A known display answers a Pair at once, so a Pair left
+                    // unanswered (lost, or the display busy) restarts the
+                    // handshake. `CYD:LINK` is idempotent: harmless if the
+                    // board is already in link mode.
+                    port.write_all(LINK_LINE)?;
+                    sleep(settle);
+                    client.set_local_offset_minutes(platform_macos::time::local_offset_minutes());
+                    port.write_all(&client.start(Some(utc_ms())).map_err(protocol_error)?)?;
+                    last_sent = Some(Instant::now());
+                }
             }
             let n = port.read_timeout(&mut buf, Duration::from_millis(100))?;
             let out = client.receive(&buf[..n]);
             for frame in &out.frames {
                 port.write_all(frame)?;
+                last_sent = Some(Instant::now());
             }
             for event in out.events {
                 match event {
@@ -223,21 +323,43 @@ impl Link {
                             save_identity(identity)?;
                         }
                         on_progress(Progress::Paired);
-                        return Ok(Link { port, client });
+                        return Ok(Link {
+                            port,
+                            client,
+                            watch: TextWatch::new(0),
+                            restarted: false,
+                        });
                     }
                     Event::CommandReply { .. } => {}
                 }
             }
-            if client.phase() == Phase::PairSent && !announced {
+            if client.phase() == Phase::PairSent && first_pairing && !announced {
                 announced = true;
                 on_progress(Progress::AwaitingConfirmation { code });
             }
         }
-        Err(LinkError::Timeout("waiting for the display to pair"))
+        Err(LinkError::Timeout(PAIR_TIMEOUT))
+    }
+
+    /// Reads for up to `wait` and feeds the framer: the events decoded, and a
+    /// note if the board has been heard speaking text (see [`RESTART_BYTES`]).
+    fn read_events(&mut self, wait: Duration) -> Result<Vec<Event>, LinkError> {
+        let mut buf = [0u8; 512];
+        let n = self.port.read_timeout(&mut buf, wait)?;
+        let out = self.client.receive(&buf[..n]);
+        if self.watch.restarted(
+            Instant::now(),
+            self.client.discarded_bytes(),
+            self.client.undecided_bytes(),
+        ) {
+            self.restarted = true;
+        }
+        Ok(out.events)
     }
 
     /// Sends one complete snapshot per second until the link fails, the
-    /// observer asks to stop, or a sleep/wake gap requires a fresh session.
+    /// observer asks to stop, a sleep/wake gap requires a fresh session, or
+    /// the display restarts.
     pub fn serve(
         &mut self,
         collectors: &mut Collectors,
@@ -245,9 +367,13 @@ impl Link {
         wall: &dyn Fn() -> u64,
         observer: &mut dyn ServeObserver,
     ) -> Result<ServeEnd, LinkError> {
+        // Whatever the board printed while it booted is not part of the
+        // session; only text from here on says it restarted.
+        self.client.discard_undecided();
+        self.watch = TextWatch::new(self.client.discarded_bytes());
+        self.restarted = false;
         let mut next = Instant::now();
         let (mut last_wall, mut last_mono) = (wall(), clock());
-        let mut buf = [0u8; 512];
         loop {
             let (wall_now, mono_now) = (wall(), clock());
             // The pacing `Instant` stops while the Mac sleeps; the wall clock
@@ -270,8 +396,11 @@ impl Link {
                 .ok_or(LinkError::Timeout("sending: the link is no longer paired"))?;
             self.port.write_all(&frame)?;
             observer.on_snapshot(&collected);
-            next += SNAPSHOT_PERIOD;
+            next = following_deadline(next, Instant::now());
             while Instant::now() < next {
+                if self.restarted {
+                    return Ok(ServeEnd::DisplayRestarted);
+                }
                 match observer.poll() {
                     ServeAction::Continue => {}
                     ServeAction::Stop => return Ok(ServeEnd::Stopped),
@@ -282,8 +411,14 @@ impl Link {
                             Ok(CommandResult::Applied | CommandResult::AlreadyApplied)
                         );
                         observer.on_command(operation, result);
-                        if done && operation == CommandOperation::Unpair {
-                            return Ok(ServeEnd::Unpaired);
+                        if done {
+                            match operation {
+                                CommandOperation::Unpair => return Ok(ServeEnd::Unpaired),
+                                // The board restarts 300 ms after it replies.
+                                CommandOperation::CalibrationReset => {
+                                    return Ok(ServeEnd::CalibrationReset)
+                                }
+                            }
                         }
                         // The command may have taken seconds: restart the pace.
                         next = Instant::now();
@@ -291,13 +426,13 @@ impl Link {
                     }
                 }
                 let wait = next.saturating_duration_since(Instant::now());
-                let n = self
-                    .port
-                    .read_timeout(&mut buf, wait.min(Duration::from_millis(100)))?;
-                for event in self.client.receive(&buf[..n]).events {
+                for event in self.read_events(wait.min(Duration::from_millis(100)))? {
                     if let Event::Refused(reason) = event {
                         return Err(LinkError::Refused(reason));
                     }
+                }
+                if self.restarted {
+                    return Ok(ServeEnd::DisplayRestarted);
                 }
             }
         }
@@ -311,14 +446,10 @@ impl Link {
             .command(operation)
             .ok_or(LinkError::Timeout("sending: the link is not paired"))?;
         self.port.write_all(&frame)?;
-        let mut buf = [0u8; 512];
         for _attempt in 0..5 {
             let deadline = Instant::now() + Duration::from_secs(1);
             while Instant::now() < deadline {
-                let n = self
-                    .port
-                    .read_timeout(&mut buf, Duration::from_millis(100))?;
-                for event in self.client.receive(&buf[..n]).events {
+                for event in self.read_events(Duration::from_millis(100))? {
                     if let Event::CommandReply {
                         command_identity,
                         result,
@@ -329,6 +460,11 @@ impl Link {
                             return Ok(result);
                         }
                     }
+                }
+                if self.restarted {
+                    return Err(LinkError::Timeout(
+                        "waiting for the command reply: the display restarted",
+                    ));
                 }
             }
             if let Some(retry) = self.client.retry_command(identity, operation) {
@@ -361,6 +497,14 @@ pub enum ServeEnd {
     Resync,
     /// The display accepted an unpair.
     Unpaired,
+    /// The display accepted a calibration reset and restarts into guided
+    /// touch calibration, where it may not answer a Hello for minutes:
+    /// reconnect with a fresh session, patiently.
+    CalibrationReset,
+    /// Text arrived in a live session: the board restarted (reset button,
+    /// crash, watchdog) and is back in its console, so it is no longer
+    /// listening to frames. Reconnect with a fresh session.
+    DisplayRestarted,
 }
 
 pub enum ServeAction {
@@ -465,6 +609,127 @@ mod tests {
     use platform_macos::ram::RamCollector;
     use platform_macos::storage::StorageCollector;
     use protocol::AssociationContext;
+
+    const BOOT_TEXT: &[u8] = b"ESP-ROM:esp32-20220101\r\nBuild:Jan  1 2022\r\nrst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)\r\nconfigsip: 0, SPIWP:0xee\r\nI (29) boot: ESP-IDF v5.4 2nd stage bootloader\r\nI (29) boot: compile time Jan  1 2022 00:00:00\r\nI (190) boot: Loaded app from partition at offset 0x10000\r\nI (320) fw.main: CYD System Monitor starting\r\n";
+
+    /// Feeds `bytes` to a client the way `Link::read_events` does and says
+    /// whether the watch calls it a restart.
+    fn restarted_after(
+        watch: &mut TextWatch,
+        client: &mut HostClient,
+        bytes: &[u8],
+        now: Instant,
+    ) -> bool {
+        client.receive_at(bytes, now);
+        watch.restarted(now, client.discarded_bytes(), client.undecided_bytes())
+    }
+
+    fn live_client() -> HostClient {
+        HostClient::new([1; 16], None, 123_456, [2; 16])
+    }
+
+    #[test]
+    fn boot_text_is_a_restart_whole_or_in_pieces_but_a_few_corrupted_bytes_are_not() {
+        let t0 = Instant::now();
+        assert!(
+            BOOT_TEXT.len() >= 2 * RESTART_BYTES,
+            "boot text is well over the bar"
+        );
+
+        let (mut client, mut watch) = (live_client(), TextWatch::new(0));
+        assert!(restarted_after(&mut watch, &mut client, BOOT_TEXT, t0));
+
+        // However the UART chunks it, within the window.
+        let (mut client, mut watch) = (live_client(), TextWatch::new(0));
+        let mut hit = false;
+        for (i, chunk) in BOOT_TEXT.chunks(7).enumerate() {
+            hit |= restarted_after(
+                &mut watch,
+                &mut client,
+                chunk,
+                t0 + Duration::from_millis(10 * i as u64),
+            );
+        }
+        assert!(hit);
+
+        // A few bytes of line noise, then a clean frame: nothing.
+        let (mut client, mut watch) = (live_client(), TextWatch::new(0));
+        for noise in [&b"\xff\x00\x13"[..], b"\x80\x81\x82\x83\x84", b"zz"] {
+            assert!(!restarted_after(&mut watch, &mut client, noise, t0));
+        }
+        // Even fifty such bytes in one window stay under the bar...
+        assert!(!restarted_after(&mut watch, &mut client, &[0xAA; 50], t0));
+        // ...and corruption spread over a long session never adds up.
+        for second in 1..200u64 {
+            let at = t0 + Duration::from_secs(3 * second);
+            assert!(!restarted_after(&mut watch, &mut client, &[0xAA; 50], at));
+        }
+        assert!(client.discarded_bytes() > 10 * RESTART_BYTES);
+    }
+
+    #[test]
+    fn text_waiting_undecided_in_the_framer_counts_before_it_is_ever_dropped() {
+        // `07 fe` reads as the length of a 2,046-byte frame: the text behind
+        // it is neither a frame nor discarded, it just sits in the buffer.
+        let t0 = Instant::now();
+        let (mut client, mut watch) = (live_client(), TextWatch::new(0));
+        let mut text = vec![0x07, 0xfe];
+        text.extend(BOOT_TEXT);
+        client.receive_at(&text, t0);
+        assert_eq!(client.discarded_bytes(), 0);
+        assert!(client.undecided_bytes() > RESTART_BYTES);
+        assert!(watch.restarted(t0, client.discarded_bytes(), client.undecided_bytes()));
+    }
+
+    #[test]
+    fn no_frame_the_board_sends_in_a_live_session_comes_near_the_bar() {
+        use protocol::{encode_control, CommandReplyBody, ControlBody, Envelope, MessageType};
+        let envelope = |kind| Envelope {
+            major: 1,
+            minor: 255,
+            kind,
+            session: [0xFF; 16],
+            sequence: u32::MAX,
+            utc_ms: Some(u64::MAX),
+            utc_uncertainty_ms: Some(u32::MAX),
+            local_offset_minutes: Some(-720),
+        };
+        let reply = encode_control(
+            &envelope(MessageType::CommandReply),
+            &ControlBody::CommandReply(CommandReplyBody {
+                command_identity: u32::MAX,
+                operation: CommandOperation::CalibrationReset,
+                result: CommandResult::AlreadyApplied,
+            }),
+        )
+        .unwrap();
+        let error =
+            encode_control(&envelope(MessageType::Error), &ControlBody::Error(vec![4])).unwrap();
+        // A frame still arriving is counted as undecided, with up to a few
+        // stray bytes beside it: that must stay well under the bar.
+        assert!(
+            reply.len().max(error.len()) + 16 < RESTART_BYTES,
+            "{} / {}",
+            reply.len(),
+            error.len()
+        );
+    }
+
+    #[test]
+    fn snapshots_that_fall_behind_are_not_made_up_in_a_burst() {
+        let t0 = Instant::now();
+        // On time: the schedule holds, with no drift.
+        assert_eq!(
+            following_deadline(t0, t0 + Duration::from_millis(40)),
+            t0 + SNAPSHOT_PERIOD
+        );
+        // Two periods late: one period from now, not three snapshots at once.
+        let now = t0 + Duration::from_secs(5);
+        assert_eq!(following_deadline(t0, now), now + SNAPSHOT_PERIOD);
+        // Exactly one period late is also not "due immediately".
+        let now = t0 + SNAPSHOT_PERIOD;
+        assert_eq!(following_deadline(t0, now), now + SNAPSHOT_PERIOD);
+    }
 
     #[test]
     fn a_gap_on_either_clock_means_the_mac_slept() {

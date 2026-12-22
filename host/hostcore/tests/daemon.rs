@@ -10,7 +10,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,7 @@ use hostcore::daemon::{Clock, Daemon, DaemonConfig, PortDiscovery, PortOpener, S
 use hostcore::hooks::{HookReport, HooksProbe};
 use hostcore::link::Channel;
 use hostcore::logging::Logger;
+use protocol::{decode, Message, MessageType};
 
 const PORT: &str = "/dev/cu.usbserial-FAKE";
 
@@ -38,7 +39,15 @@ struct DeviceProcess {
     seen: bool,
     phase: u32,
     pushes: u64,
+    /// The board's UART: `false` is the ASCII dev console (frames are text
+    /// to it), `true` once it has seen a `CYD:LINK` line, until a reset.
+    link_mode: bool,
+    /// The console's line buffer.
+    line: Vec<u8>,
 }
+
+/// What a board prints while it boots: far more than a few stray bytes.
+const BOOT_TEXT: &[u8] = b"ESP-ROM:esp32-20220101\r\nBuild:Jan  1 2022\r\nrst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)\r\nconfigsip: 0, SPIWP:0xee\r\nI (29) boot: ESP-IDF v5.4 2nd stage bootloader\r\nI (29) boot: compile time Jan  1 2022 00:00:00\r\nI (190) boot: Loaded app from partition at offset 0x10000\r\nI (320) fw.main: CYD System Monitor starting\r\n";
 
 impl Drop for DeviceProcess {
     fn drop(&mut self) {
@@ -81,6 +90,57 @@ impl DeviceProcess {
             }
         }
     }
+
+    /// The board restarts: a new link state machine over the same flash, the
+    /// console back in text mode, and whatever it printed so far gone.
+    fn reset(&mut self, boot_text: bool) {
+        self.command("REBOOT");
+        self.inbox.clear();
+        self.link_mode = false;
+        self.line.clear();
+        if boot_text {
+            self.inbox.extend(BOOT_TEXT);
+        }
+    }
+
+    /// A write from the Host: console text until `CYD:LINK`, frames after it.
+    fn host_bytes(&mut self, device: &FakeDevice, bytes: &[u8]) {
+        for (at, &byte) in bytes.iter().enumerate() {
+            if self.link_mode {
+                self.frames(device, &bytes[at..]);
+                return;
+            }
+            if byte == b'\n' || byte == b'\r' {
+                if self.line == b"CYD:LINK" {
+                    self.link_mode = true;
+                } else if !self.line.is_empty() {
+                    self.inbox
+                        .extend(b"W (4000) fw.dev_console: unrecognized dev console line\r\n");
+                }
+                self.line.clear();
+            } else if self.line.len() < 127 {
+                self.line.push(byte);
+            } else {
+                self.line.clear(); // overlong: dropped, like the firmware
+            }
+        }
+    }
+
+    fn frames(&mut self, device: &FakeDevice, bytes: &[u8]) {
+        if let Ok(Message::Control(envelope, _)) = decode(bytes) {
+            device.received.lock().unwrap().push(envelope.kind);
+            if envelope.kind == MessageType::Pair
+                && device
+                    .lose_pairs
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                    .is_ok()
+            {
+                return; // lost on the wire
+            }
+        }
+        self.pushes += 1;
+        self.command(&format!("PUSH {}", to_hex(bytes)));
+    }
 }
 
 /// The scripted display: one persistent firmware instance (its pairing
@@ -89,6 +149,15 @@ struct FakeDevice {
     process: Mutex<DeviceProcess>,
     plugged: AtomicBool,
     generation: AtomicU64,
+    /// A board stuck in guided calibration: it hears nothing and answers
+    /// nothing until released.
+    deaf: AtomicBool,
+    /// How many Pair frames to lose on the wire.
+    lose_pairs: AtomicU32,
+    /// The control messages the board's link received, in order.
+    received: Mutex<Vec<MessageType>>,
+    /// Console bytes that survive a reset (a line buffer holding junk).
+    leftover: Mutex<Vec<u8>>,
 }
 
 impl FakeDevice {
@@ -116,10 +185,50 @@ impl FakeDevice {
                 seen: false,
                 phase: 0,
                 pushes: 0,
+                link_mode: false,
+                line: Vec::new(),
             }),
             plugged: AtomicBool::new(false),
             generation: AtomicU64::new(0),
+            deaf: AtomicBool::new(false),
+            lose_pairs: AtomicU32::new(0),
+            received: Mutex::new(Vec::new()),
+            leftover: Mutex::new(Vec::new()),
         })
+    }
+
+    /// The board restarts by itself (a crash, a watchdog, the touch UI).
+    fn reboot(&self) {
+        self.process.lock().unwrap().reset(true);
+    }
+
+    /// What opening the serial port does: the bridge toggles DTR/RTS and the
+    /// board restarts.
+    fn reset_on_open(&self) {
+        let mut p = self.process.lock().unwrap();
+        p.reset(true);
+        p.line.extend(self.leftover.lock().unwrap().iter());
+    }
+
+    fn set_deaf(&self, deaf: bool) {
+        self.deaf.store(deaf, Ordering::SeqCst);
+    }
+
+    fn link_mode(&self) -> bool {
+        self.process.lock().unwrap().link_mode
+    }
+
+    fn phase(&self) -> u32 {
+        self.process.lock().unwrap().phase
+    }
+
+    fn received(&self, kind: MessageType) -> usize {
+        self.received
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|&&k| k == kind)
+            .count()
     }
 
     fn plug(&self) {
@@ -163,7 +272,7 @@ impl Channel for FakeChannel {
     fn read_timeout(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
         self.check()?;
         let mut p = self.device.process.lock().unwrap();
-        if p.inbox.is_empty() {
+        if p.inbox.is_empty() || self.device.deaf.load(Ordering::SeqCst) {
             drop(p);
             std::thread::sleep(timeout.min(Duration::from_millis(20)));
             return Ok(0);
@@ -177,12 +286,11 @@ impl Channel for FakeChannel {
 
     fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.check()?;
-        if bytes.starts_with(b"CYD:LINK") {
-            return Ok(()); // the console line, not a frame
+        if self.device.deaf.load(Ordering::SeqCst) {
+            return Ok(());
         }
         let mut p = self.device.process.lock().unwrap();
-        p.pushes += 1;
-        p.command(&format!("PUSH {}", to_hex(bytes)));
+        p.host_bytes(&self.device, bytes);
         Ok(())
     }
 }
@@ -196,6 +304,7 @@ impl PortOpener for Handle {
         if !self.0.plugged.load(Ordering::SeqCst) {
             return Err(io::Error::new(io::ErrorKind::NotFound, "no such device"));
         }
+        self.0.reset_on_open();
         Ok(Box::new(FakeChannel {
             device: self.0.clone(),
             generation: self.0.generation.load(Ordering::SeqCst),
@@ -243,6 +352,8 @@ fn config(dir: &Path, device: &Arc<FakeDevice>, clock: &Clock) -> DaemonConfig {
         boot_wait: Duration::from_millis(10),
         retry_wait: Duration::from_millis(50),
         handshake_deadline: Duration::from_secs(20),
+        handshake_retry: Duration::from_millis(150),
+        link_settle: Duration::from_millis(5),
         logger: Arc::new(Logger::Null),
         hooks: None,
         hooks_interval: Duration::from_secs(60),
@@ -251,16 +362,22 @@ fn config(dir: &Path, device: &Arc<FakeDevice>, clock: &Clock) -> DaemonConfig {
 
 impl Rig {
     fn new(name: &str) -> Rig {
-        Rig::with_hooks(name, None, Duration::from_secs(60))
+        Rig::with_config(name, |_| {})
     }
 
     fn with_hooks(name: &str, hooks: Option<Arc<dyn HooksProbe>>, hooks_interval: Duration) -> Rig {
+        Rig::with_config(name, |config| {
+            config.hooks = hooks;
+            config.hooks_interval = hooks_interval;
+        })
+    }
+
+    fn with_config(name: &str, tweak: impl FnOnce(&mut DaemonConfig)) -> Rig {
         let dir = temp_dir(name);
         let device = FakeDevice::new();
         let clock = Clock::new();
         let mut config = config(&dir, &device, &clock);
-        config.hooks = hooks;
-        config.hooks_interval = hooks_interval;
+        tweak(&mut config);
         let daemon = Daemon::start(config).expect("daemon starts");
         Rig {
             dir,
@@ -284,7 +401,16 @@ impl Rig {
 
     /// Polls `status` until `check` accepts it.
     fn wait_status(&self, what: &str, check: impl Fn(&str) -> bool) -> String {
-        let end = Instant::now() + Duration::from_secs(15);
+        self.wait_status_for(Duration::from_secs(15), what, check)
+    }
+
+    fn wait_status_for(
+        &self,
+        within: Duration,
+        what: &str,
+        check: impl Fn(&str) -> bool,
+    ) -> String {
+        let end = Instant::now() + within;
         loop {
             let status = self.status();
             if check(&status) {
@@ -656,4 +782,210 @@ fn status_reports_hooks_and_the_periodic_check_notices_drift() {
 fn status_without_a_probe_has_an_empty_hooks_object() {
     let rig = Rig::new("nohooks");
     assert!(rig.status().ends_with("\"hooks\":{}}}"), "{}", rig.status());
+}
+
+fn detail(status: &str) -> &str {
+    field(status, "detail")
+}
+
+#[test]
+fn a_display_that_restarts_mid_session_is_noticed_and_relinked() {
+    let rig = Rig::new("restart");
+    rig.pair();
+    assert_eq!(number(&rig.status(), "sessions"), 1);
+    assert!(rig.device.link_mode());
+
+    // The board resets (watchdog, crash, someone's finger on RESET): it is
+    // back in its text console, printing its boot log, and hears nothing it
+    // is sent as frames.
+    rig.device.reboot();
+    assert!(!rig.device.link_mode());
+    rig.wait_status_for(
+        Duration::from_secs(8),
+        "a new session after the restart",
+        |s| field(s, "state") == "paired_connected" && number(s, "sessions") == 2,
+    );
+    assert!(rig.device.link_mode(), "the board is linked again");
+    let status = rig.wait_status("snapshots on the new session", |s| {
+        field(s, "state") == "paired_connected" && field(s, "snapshots") != "0"
+    });
+    assert_eq!(field(&status, "pairing_code"), "null", "no touch needed");
+    let (paired, seen, _) = rig.device.state();
+    assert!(paired && seen);
+}
+
+#[test]
+fn while_a_restarted_display_is_being_reconnected_the_status_says_so() {
+    // A long pause before reconnecting leaves time to look at the status.
+    let rig = Rig::with_config("restart-detail", |config| {
+        config.retry_wait = Duration::from_millis(800);
+    });
+    rig.pair();
+    rig.device.reboot();
+    let status = rig.wait_status_for(Duration::from_secs(8), "the restart to show", |s| {
+        field(s, "state") != "paired_connected"
+    });
+    assert!(
+        detail(&status).contains("restart"),
+        "the detail names the cause: {status}"
+    );
+    assert!(status.contains("\"metrics\":{}"), "no stale summary");
+    // The display is slow to answer (guided calibration): through the whole
+    // reconnection the status must not claim a connection or forget why.
+    rig.device.set_deaf(true);
+    std::thread::sleep(Duration::from_millis(1_200));
+    let status = rig.status();
+    assert_ne!(field(&status, "state"), "paired_connected", "{status}");
+    assert!(detail(&status).contains("restart"), "{status}");
+    rig.device.set_deaf(false);
+    let status = rig.wait_status("the link to return", |s| {
+        field(s, "state") == "paired_connected"
+    });
+    assert_eq!(field(&status, "detail"), "null", "the reason is cleared");
+}
+
+#[test]
+fn a_console_line_buffer_holding_junk_does_not_stop_the_board_from_linking() {
+    let rig = Rig::new("junk");
+    *rig.device.leftover.lock().unwrap() = b"stray bytes".to_vec();
+    rig.pair();
+    assert!(rig.device.link_mode());
+    rig.wait_status("snapshots", |s| field(s, "snapshots") != "0");
+}
+
+#[test]
+fn a_successful_calibration_reset_ends_the_session_for_reconnection() {
+    let rig = Rig::new("calibration");
+    rig.pair();
+    assert_eq!(number(&rig.status(), "sessions"), 1);
+    let reply = rig.ask(&simple_request("reset_calibration"));
+    assert!(reply.contains("\"ok\":true"), "{reply}");
+    // The board restarts 300 ms after it replies; the Host starts over with a
+    // new session without being asked.
+    rig.wait_status_for(
+        Duration::from_secs(8),
+        "a new session after the reset",
+        |s| field(s, "state") == "paired_connected" && number(s, "sessions") == 2,
+    );
+}
+
+#[test]
+fn a_display_busy_in_calibration_is_retried_and_not_parked() {
+    let rig = Rig::with_config("busy", |config| {
+        config.handshake_deadline = Duration::from_millis(600);
+    });
+    rig.pair();
+    // The board is in guided calibration: it answers no Hello for minutes.
+    rig.device.set_deaf(true);
+    rig.clock.advance(30_000); // the Mac woke: a fresh session is needed
+    let status = rig.wait_status_for(
+        Duration::from_secs(8),
+        "a handshake that gave up once",
+        |s| detail(s).contains("did not answer"),
+    );
+    assert_ne!(
+        field(&status, "state"),
+        "pairing_required",
+        "a paired display is not asked to pair again: {status}"
+    );
+    // Let it time out several times over: it is never parked.
+    std::thread::sleep(Duration::from_millis(1_800));
+    let status = rig.status();
+    assert_ne!(field(&status, "state"), "pairing_required", "{status}");
+    let sessions = number(&status, "sessions");
+    assert!(sessions >= 3, "it kept retrying: {status}");
+    // Calibration done: the next attempt links again, with no operator action.
+    rig.device.set_deaf(false);
+    rig.wait_status_for(Duration::from_secs(8), "the link to return", |s| {
+        field(s, "state") == "paired_connected"
+    });
+}
+
+#[test]
+fn a_lost_pair_frame_for_a_known_display_restarts_the_handshake() {
+    let rig = Rig::new("lost-pair-known");
+    rig.pair();
+    assert_eq!(rig.device.received(MessageType::Hello), 1);
+    // The next connection loses its Pair on the wire.
+    rig.device.lose_pairs.store(1, Ordering::SeqCst);
+    rig.clock.advance(30_000); // wake: a fresh session
+    rig.wait_status_for(Duration::from_secs(8), "the second session", |s| {
+        field(s, "state") == "paired_connected" && number(s, "sessions") == 2
+    });
+    assert!(
+        rig.device.received(MessageType::Hello) >= 3,
+        "Hello was repeated after the lost Pair"
+    );
+    assert_eq!(rig.device.lose_pairs.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_lost_pair_frame_in_a_first_pairing_is_resent_not_restarted() {
+    let rig = Rig::new("lost-pair-first");
+    rig.device.lose_pairs.store(1, Ordering::SeqCst);
+    rig.device.plug();
+    rig.wait_status("pairing_required", |s| {
+        field(s, "state") == "pairing_required"
+    });
+    assert!(rig
+        .ask(&simple_request("pair_start"))
+        .contains("\"ok\":true"));
+    // The display shows the prompt only once a Pair has really reached it.
+    let end = Instant::now() + Duration::from_secs(8);
+    while rig.device.phase() != 2 {
+        assert!(
+            Instant::now() < end,
+            "the display never got the Pair: {}",
+            rig.status()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        rig.device.received(MessageType::Hello),
+        1,
+        "a new Hello would cancel the prompt on the display"
+    );
+    rig.device.confirm(true);
+    rig.wait_status("paired_connected", |s| {
+        field(s, "state") == "paired_connected"
+    });
+}
+
+#[test]
+fn a_declined_pairing_is_an_explicit_refusal_and_parks_the_port() {
+    let rig = Rig::new("declined");
+    rig.device.plug();
+    rig.wait_status("pairing_required", |s| {
+        field(s, "state") == "pairing_required"
+    });
+    assert!(rig
+        .ask(&simple_request("pair_start"))
+        .contains("\"ok\":true"));
+    rig.wait_status("a matching code", |s| field(s, "pairing_code") != "null");
+    rig.device.confirm(false);
+    rig.wait_status("the refusal", |s| {
+        field(s, "state") == "pairing_required" && field(s, "pairing_code") == "null"
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(number(&rig.status(), "sessions"), 1, "not retried");
+}
+
+#[test]
+fn a_first_pairing_nobody_confirms_gives_up_and_parks() {
+    let rig = Rig::with_config("unconfirmed", |config| {
+        config.handshake_deadline = Duration::from_millis(700);
+    });
+    rig.device.plug();
+    rig.wait_status("pairing_required", |s| {
+        field(s, "state") == "pairing_required"
+    });
+    assert!(rig
+        .ask(&simple_request("pair_start"))
+        .contains("\"ok\":true"));
+    rig.wait_status("a matching code", |s| field(s, "pairing_code") != "null");
+    rig.wait_status("the timeout", |s| {
+        field(s, "pairing_code") == "null" && detail(s).contains("timed out")
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(number(&rig.status(), "sessions"), 1, "not retried");
 }

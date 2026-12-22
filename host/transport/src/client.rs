@@ -4,12 +4,28 @@
 //! "Link handshake and pairing"). Pure state machine: bytes in, frames and
 //! events out, so it is testable without a serial port.
 
+use std::time::{Duration, Instant};
+
 use protocol::{
     decode, encode_control, encode_groups, CommandBody, CommandOperation, CommandResult,
     ControlBody, Envelope, Error, FrameStream, HelloBody, Message, MessageType, PairBody, Snapshot,
 };
 
 const ZERO: [u8; 16] = [0; 16];
+
+/// What switches the board from its ASCII console to frames (CORE_PROTOCOL.md,
+/// "Link handshake and pairing"). The leading newline ends whatever the
+/// console's line buffer already holds, so leftover bytes there cannot glue
+/// themselves to `CYD:LINK`. A board already in link mode reads these bytes as
+/// stream noise: `0x0a` can never start a frame (a frame's first byte is at
+/// most `0x07`), so its frame scanner discards it at once.
+pub const LINK_LINE: &[u8] = b"\nCYD:LINK\n";
+
+/// A partial frame is abandoned after this long without new bytes
+/// (CORE_PROTOCOL.md, "Stream framing and resynchronization"): a corrupted
+/// length such as `07 fe` would otherwise hide every frame behind it until
+/// 2,048 bytes arrived.
+pub const PARTIAL_FRAME_IDLE: Duration = Duration::from_millis(250);
 
 /// The device's reason for refusing the Host (one-byte `Error` body).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +94,8 @@ pub struct HostClient {
     session: [u8; 16],
     phase: Phase,
     stream: FrameStream,
+    /// When bytes last arrived (monotonic), for [`PARTIAL_FRAME_IDLE`].
+    last_bytes: Instant,
     sequence: u32,
     next_command: u32,
     minor: u8,
@@ -100,6 +118,7 @@ impl HostClient {
             session,
             phase: Phase::Idle,
             stream: FrameStream::default(),
+            last_bytes: Instant::now(),
             sequence: 0,
             next_command: 1,
             minor: 0,
@@ -118,7 +137,7 @@ impl HostClient {
         self.phase
     }
 
-    fn envelope(&mut self, kind: MessageType, session: [u8; 16], sequence: u32) -> Envelope {
+    fn envelope(&self, kind: MessageType, session: [u8; 16], sequence: u32) -> Envelope {
         Envelope {
             major: 1,
             minor: self.minor,
@@ -148,16 +167,81 @@ impl HostClient {
         )
     }
 
-    /// Feeds bytes from the device (frames interleaved with log text).
+    /// Feeds bytes from the device (frames interleaved with log text). Call
+    /// it with no bytes while the line is quiet so a stalled partial frame is
+    /// abandoned on time.
     pub fn receive(&mut self, bytes: &[u8]) -> Output {
-        self.stream.push(bytes);
+        self.receive_at(bytes, Instant::now())
+    }
+
+    /// [`HostClient::receive`] at a given monotonic instant (tests).
+    pub fn receive_at(&mut self, bytes: &[u8], now: Instant) -> Output {
+        if !bytes.is_empty() {
+            self.stream.push(bytes);
+            self.last_bytes = now;
+        }
         let mut out = Output::default();
-        while let Some(frame) = self.stream.next_frame() {
-            if let Ok(message) = decode(&frame) {
-                self.handle(message, &mut out);
-            }
+        self.drain(&mut out);
+        // The device writes each frame in one burst: bytes still undecided
+        // after a quiet gap are not going to be completed.
+        while self.stream.buffered_bytes() > 0
+            && now.saturating_duration_since(self.last_bytes) >= PARTIAL_FRAME_IDLE
+        {
+            self.stream.drop_leading_byte();
+            self.drain(&mut out);
         }
         out
+    }
+
+    fn drain(&mut self, out: &mut Output) {
+        while let Some(frame) = self.stream.next_frame() {
+            if let Ok(message) = decode(&frame) {
+                self.handle(message, out);
+            }
+        }
+    }
+
+    /// Bytes the framer discarded as not part of any frame, in total.
+    pub fn discarded_bytes(&self) -> usize {
+        self.stream.dropped_bytes()
+    }
+
+    /// Bytes received but not yet decided: a partial frame, or text whose
+    /// first byte could still be a frame's length.
+    pub fn undecided_bytes(&self) -> usize {
+        self.stream.buffered_bytes()
+    }
+
+    /// Forgets undecided input (the start of a session: whatever the board
+    /// printed while it booted is not part of it).
+    pub fn discard_undecided(&mut self) {
+        while self.stream.buffered_bytes() > 0 {
+            self.stream.drop_leading_byte();
+        }
+    }
+
+    /// The `Pair` frame again (same session, same matching code), for a first
+    /// pairing whose first copy may have been lost. It does
+    /// not restart the handshake: a new `Hello` would cancel the prompt on the
+    /// display. `None` unless a `Pair` is outstanding.
+    pub fn resend_pair(&self) -> Option<Vec<u8>> {
+        (self.phase == Phase::PairSent)
+            .then(|| self.pair_frame())
+            .flatten()
+    }
+
+    fn pair_frame(&self) -> Option<Vec<u8>> {
+        let intended = self.known_device.unwrap_or(ZERO);
+        let pair = self.envelope(MessageType::Pair, self.session, 2);
+        encode_control(
+            &pair,
+            &ControlBody::Pair(PairBody {
+                pairing_identity: self.host,
+                intended_peer_identity: intended,
+                matching_code: self.code,
+            }),
+        )
+        .ok()
     }
 
     fn handle(&mut self, message: Message, out: &mut Output) {
@@ -171,16 +255,7 @@ impl HostClient {
                     device_major: reply.supported_major,
                     device_minor: reply.supported_minor,
                 });
-                let intended = self.known_device.unwrap_or(ZERO);
-                let pair = self.envelope(MessageType::Pair, self.session, 2);
-                if let Ok(frame) = encode_control(
-                    &pair,
-                    &ControlBody::Pair(PairBody {
-                        pairing_identity: self.host,
-                        intended_peer_identity: intended,
-                        matching_code: self.code,
-                    }),
-                ) {
+                if let Some(frame) = self.pair_frame() {
                     out.frames.push(frame);
                     self.phase = Phase::PairSent;
                 }
@@ -259,6 +334,99 @@ impl HostClient {
 mod tests {
     use super::*;
     use protocol::{decode, Availability, CpuSnapshot, Freshness};
+
+    fn hello_reply(session: [u8; 16]) -> Vec<u8> {
+        let envelope = Envelope {
+            major: 1,
+            minor: 0,
+            kind: MessageType::HelloReply,
+            session,
+            sequence: 1,
+            utc_ms: None,
+            utc_uncertainty_ms: None,
+            local_offset_minutes: None,
+        };
+        encode_control(
+            &envelope,
+            &ControlBody::HelloReply(HelloBody {
+                supported_major: 1,
+                supported_minor: 0,
+                capabilities: 0,
+                configuration_revision: 0,
+                utc_ms: None,
+                utc_uncertainty_ms: None,
+            }),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_corrupted_length_hides_the_reply_behind_it_only_until_250_ms_of_silence() {
+        let mut client = HostClient::new([1; 16], None, 123_456, [2; 16]);
+        client.start(None).unwrap();
+        let t0 = Instant::now();
+        // `07 fe` reads as a 2,046-byte frame: the whole reply is "inside" it.
+        let mut wire = vec![0x07, 0xfe];
+        wire.extend(hello_reply(ZERO));
+        let out = client.receive_at(&wire, t0);
+        assert!(out.events.is_empty() && out.frames.is_empty());
+        assert_eq!(client.phase(), Phase::HelloSent);
+
+        let out = client.receive_at(&[], t0 + Duration::from_millis(249));
+        assert!(out.events.is_empty(), "not yet: 249 ms");
+        // A byte arriving restarts the quiet period.
+        let out = client.receive_at(&[0x00], t0 + Duration::from_millis(400));
+        assert!(out.events.is_empty());
+        let out = client.receive_at(&[], t0 + Duration::from_millis(649));
+        assert!(out.events.is_empty(), "249 ms since the last byte");
+
+        let out = client.receive_at(&[], t0 + Duration::from_millis(650));
+        assert_eq!(
+            out.events,
+            vec![Event::Negotiated {
+                device_major: 1,
+                device_minor: 0
+            }]
+        );
+        assert_eq!(out.frames.len(), 1, "the Pair that answers it");
+        assert_eq!(client.phase(), Phase::PairSent);
+        assert_eq!(client.undecided_bytes(), 0);
+    }
+
+    #[test]
+    fn text_is_all_discarded_and_an_idle_line_then_changes_nothing() {
+        let mut client = HostClient::new([1; 16], None, 123_456, [2; 16]);
+        let t0 = Instant::now();
+        client.receive_at(b"boot text", t0);
+        // The last byte could still start a frame: undecided until the gap.
+        assert_eq!((client.discarded_bytes(), client.undecided_bytes()), (8, 1));
+        client.receive_at(&[], t0 + Duration::from_secs(10));
+        assert_eq!((client.discarded_bytes(), client.undecided_bytes()), (9, 0));
+        client.receive_at(&[], t0 + Duration::from_secs(20));
+        assert_eq!((client.discarded_bytes(), client.undecided_bytes()), (9, 0));
+    }
+
+    #[test]
+    fn the_pair_can_be_resent_unchanged_only_while_it_is_outstanding() {
+        let mut client = HostClient::new([1; 16], None, 123_456, [2; 16]);
+        assert!(client.resend_pair().is_none(), "nothing sent yet");
+        client.start(None).unwrap();
+        assert!(client.resend_pair().is_none(), "still negotiating");
+        let out = client.receive(&hello_reply(ZERO));
+        let pair = out.frames[0].clone();
+        assert_eq!(client.phase(), Phase::PairSent);
+        assert_eq!(client.resend_pair(), Some(pair), "same session and code");
+        assert_eq!(
+            client.phase(),
+            Phase::PairSent,
+            "no new Hello, no new phase"
+        );
+    }
+
+    #[test]
+    fn the_link_line_starts_with_a_newline_that_ends_any_junk_in_the_console() {
+        assert_eq!(LINK_LINE, b"\nCYD:LINK\n");
+    }
 
     #[test]
     fn the_local_offset_rides_every_envelope_once_set() {

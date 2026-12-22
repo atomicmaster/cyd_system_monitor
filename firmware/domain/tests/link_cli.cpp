@@ -7,6 +7,8 @@
 //   CONFIRM 1|0    touch confirmation
 //   TICK <ms>      advance the clock, then tick
 //   UNPAIR         local unpair
+//   REBOOT         the board restarts: a new HostLink (no session, no pending
+//                  pairing) over the same persistent PairingStore
 // After each command: zero or more "OUT <hex>" frames, then one
 // "STATE phase=<n> paired=<0|1> seen=<0|1> cpu=<per-mille> ram=<used>/<total>|-
 // storage=<total>/<avail>/<read>/<write>|-
@@ -16,6 +18,7 @@
 // code=<n|->" line.
 #include <cstdio>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <string>
 
@@ -59,14 +62,20 @@ std::vector<uint8_t> FromHex(const std::string& hex) {
 int main() {
   Clock clock;
   Store store;
-  HostLink link(clock, store, 1);
-  link.SetCalibrationResetHandler([] { return true; });
+  std::unique_ptr<HostLink> board;
+  const auto boot = [&] {
+    board = std::make_unique<HostLink>(clock, store, 1);
+    board->SetCalibrationResetHandler([] { return true; });
+  };
+  boot();
 
   std::string line;
   while (std::getline(std::cin, line)) {
     std::istringstream in(line);
     std::string verb, arg;
     in >> verb >> arg;
+    if (verb == "REBOOT") boot();
+    HostLink& link = *board;
     if (verb == "PUSH") {
       link.Push(FromHex(arg));
     } else if (verb == "CONFIRM") {
