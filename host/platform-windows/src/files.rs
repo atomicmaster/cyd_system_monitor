@@ -30,8 +30,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, CreateFileW, GetFileInformationByHandle, ReOpenFile,
     BY_HANDLE_FILE_INFORMATION, CREATE_NEW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_GENERIC_WRITE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA,
-    OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
+    FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_WRITE_DATA, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
 };
 use windows_sys::Win32::System::SystemServices::{
     ACCESS_ALLOWED_ACE_TYPE, ACCESS_ALLOWED_CALLBACK_ACE_TYPE, ACCESS_DENIED_ACE_TYPE,
@@ -359,7 +359,10 @@ pub fn create_private_dirs(dir: &Path) -> io::Result<()> {
 }
 
 /// Creates `dir`, or tightens it, so it is a real directory of the current
-/// user that no other user can enter.
+/// user that no other user can enter, and so is each entry in it: Windows lets
+/// a user open a file they have access to by its full path, whatever its
+/// directory says. An entry of another user's is an error, because its owner
+/// could change it at any time. What is in a subdirectory is not looked at.
 pub fn private_dir(dir: &Path) -> io::Result<()> {
     // A link at `dir` itself is not followed: it is refused below.
     if fs::symlink_metadata(dir).is_err() {
@@ -383,10 +386,44 @@ pub fn private_dir(dir: &Path) -> io::Result<()> {
             dir.display()
         )));
     }
+    let directory = directory_descriptor()?;
+    if !security.private_to(user.sid()) {
+        set_protected_dacl(&object, &directory)?;
+    }
+    let file = file_descriptor()?;
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        match tighten_entry(&path, &user, &directory, &file) {
+            // It went while we looked.
+            Err(_) if fs::symlink_metadata(&path).is_err() => {}
+            other => other?,
+        }
+    }
+    Ok(())
+}
+
+/// One entry of [`private_dir`]. These rights are granted also while somebody
+/// holds the file open and shares nothing.
+fn tighten_entry(
+    path: &Path,
+    user: &UserId,
+    directory: &Descriptor,
+    file: &Descriptor,
+) -> io::Result<()> {
+    const LOOK: u32 = READ_CONTROL | FILE_READ_ATTRIBUTES;
+    let object = open_object(path, LOOK | WRITE_DAC).or_else(|_| open_object(path, LOOK))?;
+    let security = Security::of(&object, SE_FILE_OBJECT)?;
+    if !security.owned_by(user) && security.owner != SYSTEM {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} belongs to another user; remove it", path.display()),
+        ));
+    }
     if security.private_to(user.sid()) {
         return Ok(());
     }
-    set_protected_dacl(&object, &directory_descriptor()?)
+    let is_directory = attributes(&object)? & FILE_ATTRIBUTE_DIRECTORY != 0;
+    set_protected_dacl(&object, if is_directory { directory } else { file })
 }
 
 /// Replaces the DACL of `object`, cutting inheritance from above.
@@ -668,6 +705,38 @@ mod tests {
         assert!(is_private(&dir).unwrap());
         assert!(is_private(&dir.join("file")).unwrap(), "handed down");
         assert_eq!(entries(&dacl(&dir)).len(), 3);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn an_entry_with_access_of_its_own_is_tightened_also_in_a_private_directory() {
+        let base = temp("entries");
+        let dir = base.join("run");
+        private_dir(&dir).unwrap();
+        let (file, inner) = (dir.join("file"), dir.join("inner"));
+        fs::write(&file, "x").unwrap();
+        fs::create_dir(&inner).unwrap();
+        fs::write(inner.join("deep"), "x").unwrap();
+        for open in [&file, &inner] {
+            set_dacl(open, "*S-1-1-0:F");
+            assert!(!is_private(open).unwrap());
+        }
+        assert!(is_private(&dir).unwrap());
+        // Held by somebody who shares nothing, as a scanner may.
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap();
+        private_dir(&dir).unwrap();
+        drop(held);
+        for closed in [&file, &inner, &inner.join("deep")] {
+            assert!(is_private(closed).unwrap(), "{}", closed.display());
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), "x");
+        let descriptor = file_descriptor().unwrap();
+        let error = tighten_entry(&file, &UserId::stranger(), &descriptor, &descriptor);
+        assert!(error.unwrap_err().to_string().contains("another user"));
         fs::remove_dir_all(&base).unwrap();
     }
 

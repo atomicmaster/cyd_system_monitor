@@ -4,15 +4,18 @@
 //! user can reach. The DACL names that user alone, remote clients are refused,
 //! and the peer's user is checked at both ends.
 //!
-//! The pipe namespace is shared by every user of the computer, so a name
-//! carries the user's SID and a hash of the run directory, and a client trusts
-//! a pipe only after it has checked who owns and serves it. Unlike a socket a
-//! pipe is not a file: it is gone when its last handle closes, so nothing
-//! stale is ever left to reclaim.
+//! The pipe namespace is shared by every user of the computer, so a listener
+//! takes a new random name each time and writes it to a file in the private
+//! run directory: nobody can take the name first, and whoever can read the
+//! directory finds the pipe, however they spell its path. A client still trusts
+//! a pipe only after it has checked who owns it. The listener holds a lock on
+//! the file, so there is one for each name. A pipe is gone when its last handle
+//! closes; a name left in the file by a killed daemon leads nowhere.
 //!
 //! All I/O is overlapped, which is how a wait can be bounded.
 
-use std::io::{self, Read, Write};
+use std::fs::File;
+use std::io::{self, Read, Seek, Write};
 use std::os::windows::io::OwnedHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -20,9 +23,9 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY,
-    ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE,
-    INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
+    ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::SE_KERNEL_OBJECT;
 use windows_sys::Win32::Storage::FileSystem::{
@@ -37,7 +40,8 @@ use windows_sys::Win32::System::Pipes::{
 use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
-use crate::files::{directory_security, private_dir, Descriptor, Security};
+use crate::files::{directory_security, open_private, private_dir, Descriptor, Open, Security};
+use crate::lock;
 use crate::user::{owned, process_user, raw, UserId};
 
 /// Byte stream, and nobody from another computer.
@@ -47,34 +51,54 @@ const PIPE_MODE: u32 = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_RE
 const BUFFER: u32 = 16 * 1024;
 /// The system's bound on a pipe name.
 const MAX_PIPE_NAME: usize = 256;
+/// The random part of a pipe name: 128 bits in hexadecimal.
+const ID_CHARS: usize = 32;
 /// How long `connect` waits while every instance is taken.
 const CONNECT_WAIT: Duration = Duration::from_secs(2);
 
-/// FNV-1a, 64 bits.
-fn hash(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    })
+/// The file in the run directory that says which pipe is `name` now.
+fn name_file(dir: &Path, name: &str) -> io::Result<PathBuf> {
+    match name.contains(['\\', '/', '\0']) {
+        true => Err(io::Error::other(
+            "the socket name does not make a pipe name",
+        )),
+        false => Ok(dir.join(format!("{name}.pipe"))),
+    }
 }
 
-/// The pipe that is `name` of the run directory `dir`. The directory is made
-/// absolute and its case and separators evened out, so that whoever names it
-/// (the daemon, the CLI) arrives at the same pipe.
-fn pipe_path(dir: &Path, name: &str) -> io::Result<PathBuf> {
-    let full = std::path::absolute(dir)?;
-    let text = full.to_string_lossy().replace('/', r"\").to_lowercase();
-    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
-    let path = format!(
-        r"\\.\pipe\cyd-system-monitor-{}-{:016x}-{name}",
-        UserId::current().sid(),
-        hash(text.trim_end_matches('\\').as_bytes())
-    );
-    if path.len() > MAX_PIPE_NAME || name.contains(['\\', '/', '\0']) {
-        return Err(io::Error::other(
+/// A new random name for a pipe, as `name_file` holds it.
+fn new_id() -> io::Result<String> {
+    let mut bytes = [0; ID_CHARS / 2];
+    crate::random::fill(&mut bytes)?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn pipe_path(id: &str, name: &str) -> io::Result<PathBuf> {
+    let path = format!(r"\\.\pipe\cyd-system-monitor-{id}-{name}");
+    match path.len() > MAX_PIPE_NAME {
+        true => Err(io::Error::other(
             "the socket name does not make a pipe name",
-        ));
+        )),
+        false => Ok(path.into()),
     }
-    Ok(path.into())
+}
+
+/// The pipe that is `name` of the run directory `dir` now; `NotFound` when no
+/// daemon has said.
+fn published_path(dir: &Path, name: &str) -> io::Result<PathBuf> {
+    let mut id = Vec::new();
+    File::open(name_file(dir, name)?)?
+        .take(ID_CHARS as u64 + 1)
+        .read_to_end(&mut id)?;
+    match std::str::from_utf8(&id) {
+        Ok(id) if id.len() == ID_CHARS && id.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            pipe_path(id, name)
+        }
+        _ => Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("no daemon listens on {name}"),
+        )),
+    }
 }
 
 fn wide(path: &Path) -> Vec<u16> {
@@ -293,6 +317,16 @@ pub struct Listener {
     path: PathBuf,
     security: Descriptor,
     waiting: Mutex<Waiting>,
+    /// Holds the pipe's random name, and the lock that makes this the only
+    /// listener.
+    published: File,
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        let _ = self.published.set_len(0);
+        lock::unlock(&self.published);
+    }
 }
 
 // SAFETY: the descriptor is memory of our own that is only read, and it is not
@@ -301,10 +335,19 @@ unsafe impl Send for Listener {}
 
 impl Listener {
     /// Listens as `name` for the run directory `dir`, which is prepared; a
-    /// name a live daemon answers on is `AddrInUse`.
+    /// name a live daemon listens as is `AddrInUse`.
     pub fn bind(dir: &Path, name: &str) -> io::Result<Listener> {
-        let path = pipe_path(dir, name)?;
+        let file = name_file(dir, name)?;
         private_dir(dir)?;
+        let mut published = open_private(&file, Open::ReadWrite)?;
+        if !lock::try_exclusive(&published)? {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                format!("another daemon already owns the socket {name}"),
+            ));
+        }
+        let id = new_id()?;
+        let path = pipe_path(&id, name)?;
         let user = UserId::current();
         let user = user.sid();
         // The owner is named too: an elevated process would otherwise leave
@@ -312,20 +355,16 @@ impl Listener {
         // user's own sandboxed (low integrity) processes, and they cannot put
         // it on a pipe of theirs, which clients check as well.
         let security = Descriptor::new(&format!("O:{user}D:P(A;;FA;;;{user})S:(ML;;NWNRNX;;;ME)"))?;
-        let waiting = Waiting::new(&wide(&path), &security, true).map_err(|error| {
-            // What FIRST_PIPE_INSTANCE answers when the name exists.
-            match is_code(&error, ERROR_ACCESS_DENIED) || is_code(&error, ERROR_PIPE_BUSY) {
-                true => io::Error::new(
-                    io::ErrorKind::AddrInUse,
-                    format!("another daemon already owns the socket {name}"),
-                ),
-                false => error,
-            }
-        })?;
+        let waiting = Waiting::new(&wide(&path), &security, true)?;
+        // Only now, so a client never reads a name that is not there yet.
+        published.rewind()?;
+        published.write_all(id.as_bytes())?;
+        published.set_len(ID_CHARS as u64)?;
         Ok(Listener {
             path,
             security,
             waiting: Mutex::new(waiting),
+            published,
         })
     }
 
@@ -440,14 +479,16 @@ impl Stream {
 
     /// Connects to `name` of `dir` as it is, with no check of who serves it.
     pub fn connect(dir: &Path, name: &str) -> io::Result<Stream> {
-        let pipe = open_client(&pipe_path(dir, name)?)?;
+        let pipe = open_client(&published_path(dir, name)?)?;
         Stream::new(pipe, Operation::new()?, false)
     }
 
     /// Connects to `user`'s own daemon and nobody else: the run directory must
-    /// be private and `user`'s, the pipe owned by `user` and labelled as no
-    /// sandboxed process can, and the process at the other end `user`'s. Anything else is `PermissionDenied`, before a
-    /// byte is sent; no daemon is `NotFound`.
+    /// be private and `user`'s, and the pipe owned by `user` and labelled as no
+    /// sandboxed process can. The process at the other end must be `user`'s if
+    /// that can be told; if not, the pipe's owner says enough, because only an
+    /// administrator can make a pipe in another user's name. Anything else is
+    /// `PermissionDenied`, before a byte is sent; no daemon is `NotFound`.
     pub fn connect_trusted(dir: &Path, name: &str, user: &UserId) -> io::Result<Stream> {
         check_directory(dir, user)?;
         let stream = Stream::connect(dir, name)?;
@@ -462,21 +503,26 @@ impl Stream {
                 "the control socket is not the daemon's; not sending".into(),
             ));
         }
-        match stream.peer() {
-            Some(peer) if peer == *user => Ok(stream),
-            Some(_) => Err(denied(
+        match stream.process_owner() {
+            Some(peer) if peer != *user => Err(denied(
                 "the control socket is served by another user's process; not sending".into(),
             )),
-            None => Err(denied(
-                "cannot tell who serves the control socket; not sending".into(),
-            )),
+            _ => Ok(stream),
         }
+    }
+
+    /// The user at the other end. An elevated process of the user can refuse to
+    /// say whose it is; the server then goes by the pipe's DACL, which lets
+    /// nobody else connect.
+    pub fn peer(&self) -> Option<UserId> {
+        self.process_owner()
+            .or_else(|| self.server.then(UserId::current))
     }
 
     /// The user the process at the other end runs as, if that can be told. The
     /// pid can be another process's by now, so this only adds to what the
     /// pipe's DACL and label already refuse.
-    pub fn peer(&self) -> Option<UserId> {
+    fn process_owner(&self) -> Option<UserId> {
         let mut pid = 0;
         // SAFETY: our own handle and a valid out pointer.
         let known = unsafe {
@@ -576,6 +622,7 @@ impl Write for Stream {
 mod tests {
     use super::*;
     use std::thread;
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("cyd-pipe-{name}-{}", std::process::id()));
@@ -643,6 +690,7 @@ mod tests {
         let dir = temp("sandbox");
         let me = UserId::current();
         let listener = Listener::bind(&dir, "t.sock").unwrap();
+        let id = std::fs::read_to_string(dir.join("t.sock.pipe")).unwrap();
         let name = wide(listener.path());
         for access in [GENERIC_READ, GENERIC_WRITE, GENERIC_READ | GENERIC_WRITE] {
             let error = crate::user::at_low_integrity(|| {
@@ -665,7 +713,9 @@ mod tests {
         }
         drop(listener);
 
-        // The same owner and access, made by a sandboxed process.
+        // The same owner and access, made by a sandboxed process, under the name
+        // a killed daemon left behind.
+        std::fs::write(dir.join("t.sock.pipe"), id).unwrap();
         let posing = Descriptor::new(&format!("O:{0}D:P(A;;FA;;;{0})", me.sid())).unwrap();
         let _posing = crate::user::at_low_integrity(|| Waiting::new(&name, &posing, true).unwrap());
         let error = Stream::connect_trusted(&dir, "t.sock", &me).err().unwrap();
@@ -789,13 +839,58 @@ mod tests {
         let first = Listener::bind(&one, "t.sock").unwrap();
         let second = Listener::bind(&two, "t.sock").unwrap();
         assert_ne!(first.path(), second.path());
-        let written = PathBuf::from(format!(
-            "{}/x/../ONE/",
-            base.to_string_lossy().to_uppercase()
-        ));
-        assert_eq!(pipe_path(&written, "t.sock").unwrap(), first.path());
-        assert!(Listener::bind(&written, "t.sock").is_err());
+        let link = temp("two-link");
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&link, &base])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let upper = format!("{}/x/../ONE/", base.to_string_lossy().to_uppercase());
+        for written in [PathBuf::from(upper), link.join("one")] {
+            let _client = Stream::connect_trusted(&written, "t.sock", &UserId::current()).unwrap();
+            let _server = accept(&first);
+            let error = Listener::bind(&written, "t.sock").err().unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+        }
+        std::fs::remove_dir(&link).unwrap();
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_name_taken_by_somebody_else_is_never_needed_again() {
+        let dir = temp("squat");
+        let first = Listener::bind(&dir, "t.sock").unwrap();
+        let old = first.path().to_path_buf();
+        drop(first);
+        let squatter = Descriptor::new("D:P(A;;FA;;;WD)").unwrap();
+        let _squatter = Waiting::new(&wide(&old), &squatter, true).unwrap();
+        let second = Listener::bind(&dir, "t.sock").unwrap();
+        assert_ne!(second.path(), old);
+        let (client, server) = pair(&dir, &second);
+        assert_eq!(client.peer(), server.peer());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_name_file_that_is_empty_cut_or_stale_is_no_daemon() {
+        let dir = temp("stale");
+        private_dir(&dir).unwrap();
+        let long = "a".repeat(ID_CHARS + 1);
+        let (cut, dead) = (&long[..ID_CHARS - 1], &long[..ID_CHARS]);
+        for id in ["", cut, dead, &long, &"\\".repeat(ID_CHARS)] {
+            std::fs::write(dir.join("t.sock.pipe"), id).unwrap();
+            let error = Stream::connect(&dir, "t.sock").err().unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::NotFound, "{id}");
+        }
+        // The next daemon writes its own over it.
+        std::fs::write(dir.join("t.sock.pipe"), &long).unwrap();
+        let listener = Listener::bind(&dir, "t.sock").unwrap();
+        pair(&dir, &listener);
+        for name in [r"..\t", "a/b"] {
+            assert!(Listener::bind(&dir, name).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

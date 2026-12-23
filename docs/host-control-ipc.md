@@ -44,21 +44,25 @@ On Windows the same two channels are named pipes; the JSON protocol below does
 not change ([ADR 0029](adr/0029-support-windows-behind-one-platform-crate.md),
 `host/platform-windows/src/ipc.rs`).
 
-- **Names:** `\\.\pipe\cyd-system-monitor-<user SID>-<hash>-control.sock`, where
-  the hash is of the run directory (made absolute, case and separators evened
-  out), so each run directory has its own pipes. The run directory is
+- **Names:** `\\.\pipe\cyd-system-monitor-<id>-control.sock`, where the id is 32
+  random hexadecimal digits, new each time the daemon starts. The daemon writes
+  it to `control.sock.pipe` in the run directory and holds a lock on that file,
+  so a second daemon is refused. A client reads it there, so each run directory
+  has its own pipes however its path is spelled. Pipe names are shared by every
+  user of the computer; since nobody can know the next one, nobody can take it
+  first. The run directory is
   `$CYD_RUN_DIR`, else `%LOCALAPPDATA%\CYD System Monitor\run`, private to the
   user by its access list; a directory the Host creates carries the same label.
+  Files already in it are made private too, and one that belongs to another
+  user stops the daemon with an error that names it.
 - **Access:** the pipe's access list admits only that user, remote clients are
-  refused, and the first instance claims the name, so a second daemon is
-  refused. Each end checks that the other runs as the same user before anything
-  is sent. The user's own sandboxed (low integrity) processes are shut out too:
+  refused, and a client checks that the user owns the pipe. Each end also
+  checks that the other runs as the same user before anything is sent, unless
+  Windows does not say, as for some elevated processes; then the pipe's owner
+  and access list decide. The user's own sandboxed (low integrity) processes are shut out too:
   the pipe carries a medium integrity label against reading and writing from
   below, and a client refuses a pipe without one. A pipe is gone when its last
   handle closes, so nothing stale is left.
-- **Limit:** pipe names are shared by every user of the computer, so another
-  user could take ours first. Nothing is sent to such a pipe, but the daemon
-  then runs without its control channel, and says so in its log.
 - **Lock:** `daemon.lock` in the run directory holds the owner's pid, with a
   byte-range lock far beyond the text in place of `flock`.
 
