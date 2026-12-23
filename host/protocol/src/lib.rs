@@ -780,7 +780,7 @@ fn parse_envelope(frame: &[u8]) -> Result<(Envelope, &[u8]), Error> {
             5 => {
                 let kind = message_type(kind.ok_or(Error::Malformed)? as u64)?;
                 let start = p;
-                skip_body(c, &mut p)?;
+                skip_body(c, &mut p, kind)?;
                 if kind != MessageType::Snapshot && p - start > 512 {
                     return Err(Error::TooLarge);
                 }
@@ -1335,14 +1335,23 @@ fn message_type(value: u64) -> Result<MessageType, Error> {
     }
 }
 
+/// The bytes of a string (`major` 2 or 3) at `p`, which moves past it. The
+/// length is the sender's word, up to 2^64 - 1, so it is never added unchecked.
+fn string<'a>(input: &'a [u8], p: &mut usize, major: u8) -> Result<&'a [u8], Error> {
+    let len = read_uint(input, p, major).ok_or(Error::Malformed)?;
+    let end = usize::try_from(len).ok().and_then(|len| p.checked_add(len));
+    let value = end
+        .and_then(|end| input.get(*p..end))
+        .ok_or(Error::Malformed)?;
+    *p += value.len();
+    Ok(value)
+}
+
 fn bytes(input: &[u8], p: &mut usize, expected_len: usize) -> Result<Vec<u8>, Error> {
-    let len = read_uint(input, p, 2).ok_or(Error::Malformed)? as usize;
-    if len != expected_len || *p + len > input.len() {
-        return Err(Error::Malformed);
+    match string(input, p, 2)? {
+        value if value.len() == expected_len => Ok(value.to_vec()),
+        _ => Err(Error::Malformed),
     }
-    let result = input[*p..*p + len].to_vec();
-    *p += len;
-    Ok(result)
 }
 
 // Unknown fields are permitted only where the core protocol says they are
@@ -1350,10 +1359,10 @@ fn bytes(input: &[u8], p: &mut usize, expected_len: usize) -> Result<Vec<u8>, Er
 // malformed extension cannot cause unbounded parser work.
 /// Skips a message body to find where it ends; the typed decoders then
 /// enforce the exact rules. A body's own map is not a nesting level, and
-/// neither is a metric group map directly inside it: an unknown value's depth
-/// is counted from that value, wherever it sits. Deliberately at least as
+/// neither is a metric group map directly inside a snapshot's: an unknown
+/// value's depth is counted from that value, wherever it sits. Deliberately at least as
 /// permissive as any typed decoder, so it never rejects what they accept.
-fn skip_body(input: &[u8], p: &mut usize) -> Result<(), Error> {
+fn skip_body(input: &[u8], p: &mut usize, kind: MessageType) -> Result<(), Error> {
     match input.get(*p).map(|first| first >> 5) {
         Some(5) => {
             let count = read_uint(input, p, 5).ok_or(Error::Malformed)?;
@@ -1363,7 +1372,7 @@ fn skip_body(input: &[u8], p: &mut usize) -> Result<(), Error> {
             for _ in 0..count {
                 skip_value(input, p, 0)?;
                 match input.get(*p).map(|first| first >> 5) {
-                    Some(5) => {
+                    Some(5) if kind == MessageType::Snapshot => {
                         let inner = read_uint(input, p, 5).ok_or(Error::Malformed)?;
                         if inner > 16 {
                             return Err(Error::Malformed);
@@ -1392,11 +1401,7 @@ fn skip_value(input: &[u8], p: &mut usize, depth: u8) -> Result<(), Error> {
             read_uint(input, p, major).ok_or(Error::Malformed)?;
         }
         2 | 3 => {
-            let len = read_uint(input, p, major).ok_or(Error::Malformed)? as usize;
-            if *p + len > input.len() {
-                return Err(Error::Malformed);
-            }
-            *p += len;
+            string(input, p, major)?;
         }
         4 | 5 => {
             let count = read_uint(input, p, major).ok_or(Error::Malformed)?;
@@ -1597,11 +1602,11 @@ fn result(value: u64) -> Result<CommandResult, Error> {
 fn decode_control_body(kind: MessageType, c: &[u8]) -> Result<ControlBody, Error> {
     let mut p = 0;
     if kind == MessageType::Error {
-        let len = read_uint(c, &mut p, 2).ok_or(Error::Malformed)? as usize;
-        if p + len != c.len() {
+        let message = string(c, &mut p, 2)?;
+        if p != c.len() {
             return Err(Error::Malformed);
         }
-        return Ok(ControlBody::Error(c[p..].to_vec()));
+        return Ok(ControlBody::Error(message.to_vec()));
     }
     // Keys above a type's last known key are unknown optional fields.
     let known_max = match kind {
@@ -1633,14 +1638,11 @@ fn decode_control_body(kind: MessageType, c: &[u8]) -> Result<ControlBody, Error
         if kind == MessageType::Pair && key < 2 {
             identities[key] = Some(bytes(c, &mut p, 16)?.try_into().unwrap());
         } else if kind == MessageType::Pair && key == 3 {
-            let len = read_uint(c, &mut p, 2).ok_or(Error::Malformed)?;
-            let end = usize::try_from(len).ok().and_then(|len| p.checked_add(len));
-            let value = end.and_then(|end| c.get(p..end)).ok_or(Error::Malformed)?;
+            let value = string(c, &mut p, 2)?;
             if !valid_host_name(value) {
                 return Err(Error::Malformed);
             }
             name = String::from_utf8(value.to_vec()).map_err(|_| Error::Malformed)?;
-            p += value.len();
         } else {
             fields[key] = Some(read_uint(c, &mut p, 0).ok_or(Error::Malformed)?);
         }
@@ -1730,6 +1732,34 @@ mod tests {
             .chunks_exact(2)
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect()
+    }
+
+    /// A frame around any payload, with the right length and checksum.
+    fn sealed(payload: &[u8]) -> Vec<u8> {
+        let mut frame = ((payload.len() + 4) as u16).to_be_bytes().to_vec();
+        frame.extend_from_slice(payload);
+        frame.extend_from_slice(&crc32(payload).to_be_bytes());
+        frame
+    }
+
+    #[test]
+    fn a_length_near_2_to_the_64_never_moves_the_decoder_back() {
+        // Envelope of a snapshot whose body is one byte string, or one inside
+        // an unknown value, of a length that wraps the position around.
+        for kind in 1..=7u8 {
+            for back in 1..=40u64 {
+                for wrap in [&[][..], &[0x82][..], &[0xa1, 0x00][..]] {
+                    let mut payload = vec![0xa6, 0, 1, 1, 0, 2, kind, 3, 0x50];
+                    payload.extend_from_slice(&[0; 16]);
+                    payload.extend_from_slice(&[4, 1, 5]);
+                    payload.extend_from_slice(wrap);
+                    payload.push(0x5b);
+                    payload.extend_from_slice(&back.wrapping_neg().to_be_bytes());
+                    payload.extend_from_slice(&[0; 4]);
+                    assert_eq!(decode(&sealed(&payload)).err(), Some(Error::Malformed));
+                }
+            }
+        }
     }
 
     #[test]

@@ -416,7 +416,7 @@ pub mod tests {
     fn a_hooks_list_reply_is_read() {
         let reply = json::parse(
             r#"{"data":[{"cwd":"/h","hooks":[
-              {"key":"/h/.codex/hooks.json:stop:0:0","trustStatus":"untrusted","currentHash":"sha256:1","command":"'/b' agent-event codex idle 2>/dev/null || true"},
+              {"key":"/h/.codex/hooks.json:stop:0:0","trustStatus":"untrusted","currentHash":"sha256:1","command":"'/b/cyd-host' agent-event codex idle 2>/dev/null || true"},
               {"key":"other","trustStatus":"trusted","currentHash":"sha256:2","command":"herdr"},
               {"trustStatus":"trusted"}
             ]}]}"#,

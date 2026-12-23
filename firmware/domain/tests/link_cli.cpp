@@ -88,7 +88,7 @@ int main() {
       link.Tick();
     } else if (verb == "FORGET") {
       const size_t index = std::stoul(arg);
-      if (index < link.hosts().size()) link.Forget(Identity(link.hosts()[index].identity));
+      if (index < link.hosts().size()) link.Forget(link.hosts()[index].identity);
     }
     for (const auto& frame : link.TakeOutgoing()) {
       std::printf("OUT ");

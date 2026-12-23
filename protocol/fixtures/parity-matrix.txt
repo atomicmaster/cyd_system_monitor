@@ -60,6 +60,14 @@ cpu-unknown-body-nested|cpu-snapshot-v1-unknown-body-nested.hex|cpu|none
 cpu-unknown-body-too-deep|cpu-snapshot-v1-unknown-body-too-deep.hex|cpu|malformed
 hello-unknown-body-nested|hello-v1-unknown-body-nested.hex|control|none
 hello-unknown-body-too-deep|hello-v1-unknown-body-too-deep.hex|control|malformed
+hello-unknown-body-map-too-deep|hello-v1-unknown-body-map-too-deep.hex|control|malformed
+any-hello-unknown-body-map-too-deep|hello-v1-unknown-body-map-too-deep.hex|any|malformed
+cpu-wrapping-body|cpu-snapshot-v1-wrapping-body.hex|cpu|malformed
+any-wrapping-body|cpu-snapshot-v1-wrapping-body.hex|any|malformed
+hello-wrapping-unknown|hello-v1-wrapping-unknown.hex|control|malformed
+any-hello-wrapping-unknown|hello-v1-wrapping-unknown.hex|any|malformed
+any-error-wrapping-body|error-v1-wrapping-body.hex|any|malformed
+any-no-kind-oversized|hello-v1-no-kind-oversized.hex|any|malformed
 any-hello-unknown-body-field|hello-v1-unknown-body-field.hex|any|none
 any-cpu-unknown-body-nested|cpu-snapshot-v1-unknown-body-nested.hex|any|none
 ram-golden|ram-snapshot-v1.hex|cpu|none

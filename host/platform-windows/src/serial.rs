@@ -16,6 +16,7 @@ use std::io;
 use std::mem::size_of;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Devices::Communication::{
@@ -200,12 +201,39 @@ struct Transfer {
 
 /// An owned [`Transfer`] behind a raw pointer, because the kernel writes to it
 /// while an operation is pending and no Rust reference may claim it then. It
-/// stays put, and is leaked if the driver never lets go of it.
+/// stays put, and goes to [`ABANDONED`] if the driver does not let go of it.
 struct Slot {
     /// Null once abandoned: that direction of the port is dead.
     transfer: *mut Transfer,
     /// An operation was started and its end not yet collected.
     pending: bool,
+}
+
+/// Transfers a driver would not end, which the kernel may still write to. Each
+/// is freed once its operation has ended, so a port that keeps failing this way
+/// adds none for good unless the driver never ends any.
+static ABANDONED: Mutex<Vec<Abandoned>> = Mutex::new(Vec::new());
+
+struct Abandoned(*mut Transfer);
+
+// SAFETY: the pointer is the only one to its transfer besides the kernel's, and
+// nothing in a transfer is tied to a thread.
+unsafe impl Send for Abandoned {}
+
+/// Frees the abandoned transfers whose operations have ended since.
+fn free_abandoned() {
+    let mut abandoned = ABANDONED.lock().unwrap_or_else(PoisonError::into_inner);
+    abandoned.retain(|&Abandoned(transfer)| {
+        // SAFETY: a live transfer, whose event the kernel signals when it is
+        // done with it.
+        let ended =
+            unsafe { WaitForSingleObject((*transfer).event.as_raw_handle(), 0) } == WAIT_OBJECT_0;
+        if ended {
+            // SAFETY: from `Box::into_raw`, freed once, with nothing pending.
+            drop(unsafe { Box::from_raw(transfer) });
+        }
+        !ended
+    });
 }
 
 // SAFETY: a slot owns its transfer, and nothing in it is tied to the thread
@@ -215,7 +243,7 @@ unsafe impl Send for Slot {}
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        // Leaked rather than freed under the kernel; `Io` ends operations first.
+        // Kept rather than freed under the kernel; `Io` ends operations first.
         if !self.transfer.is_null() && !self.pending {
             // SAFETY: from `Box::into_raw`, freed once, with nothing pending.
             drop(unsafe { Box::from_raw(self.transfer) });
@@ -324,7 +352,7 @@ impl Slot {
     }
 
     /// Ends a pending operation. If the driver will not let go, the transfer is
-    /// leaked, because the kernel may still write to it at any later time.
+    /// abandoned, because the kernel may still write to it at any later time.
     fn cancel(&mut self, handle: HANDLE) {
         if !self.pending {
             return;
@@ -334,8 +362,12 @@ impl Slot {
         unsafe { CancelIoEx(handle, &raw mut (*self.transfer).overlapped) };
         let _ = self.finish(handle, CANCEL_GRACE);
         if self.pending {
-            self.transfer = null_mut();
+            let transfer = std::mem::replace(&mut self.transfer, null_mut());
             self.pending = false;
+            ABANDONED
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(Abandoned(transfer));
         }
     }
 }
@@ -370,6 +402,7 @@ impl Drop for Io {
 
 impl Io {
     fn new(handle: OwnedHandle) -> io::Result<Io> {
+        free_abandoned();
         Ok(Io {
             handle,
             read: Slot::new()?,

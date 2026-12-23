@@ -68,6 +68,16 @@ pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to)
 }
 
+/// [`replace`], unless `check` fails first.
+pub fn replace_while(
+    from: &Path,
+    to: &Path,
+    mut check: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
+    check()?;
+    replace(from, to)
+}
+
 /// Who may read and write a file that is not ours alone (an agent's config),
 /// so a new version of it can be given the same access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -53,8 +53,8 @@ not change ([ADR 0029](adr/0029-support-windows-behind-one-platform-crate.md),
   first. The run directory is
   `$CYD_RUN_DIR`, else `%LOCALAPPDATA%\CYD System Monitor\run`, private to the
   user by its access list; a directory the Host creates carries the same label.
-  Files already in it are made private too, and one that belongs to another
-  user stops the daemon with an error that names it.
+  Files already in it are made private and labelled too, and one that belongs
+  to another user stops the daemon with an error that names it.
 - **Access:** the pipe's access list admits only that user, remote clients are
   refused, and a client checks that the user owns the pipe. Each end also
   checks that the other runs as the same user before anything is sent, unless
@@ -80,7 +80,8 @@ sign-in (`cyd-host service`, no administrator, no Windows service).
   supervisor leaves no daemon behind.
 - `service stop` sends `stop` over this pipe and also writes `supervisor.stop`
   in the run directory, which the supervisor reads while it waits between
-  starts, when no daemon is there to ask. A daemon still running 10 s after the
+  starts, when no daemon is there to ask. The command itself gives up after
+  about 20 s. A daemon still running 10 s after the
   request is ended.
 - The supervisor logs starts, exits and restarts to `supervisor.log` in the log
   directory, with the last lines a failing daemon printed (1 MiB, one previous

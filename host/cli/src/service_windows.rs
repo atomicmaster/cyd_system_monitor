@@ -11,7 +11,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hostcore::control::{self, simple_request};
 use hostcore::lock::{InstanceLock, LOCK_NAME};
@@ -76,13 +76,12 @@ pub struct RealSystem {
     pub run_dir: PathBuf,
 }
 
+/// How long the daemon may take to answer one question.
+const ANSWER_WAIT: Duration = Duration::from_secs(5);
+
 impl RealSystem {
     fn ask(&self, command: &str) -> io::Result<String> {
-        control::request(
-            &self.run_dir,
-            &simple_request(command),
-            Duration::from_secs(5),
-        )
+        control::request(&self.run_dir, &simple_request(command), ANSWER_WAIT)
     }
 }
 
@@ -123,6 +122,9 @@ impl System for RealSystem {
             {
                 Daemon::Absent
             }
+            // Something refused us or did not answer. Without the daemon's
+            // lock it is no daemon, only a pipe under a name one left behind.
+            Err(_) if !InstanceLock::is_held(&self.run_dir) => Daemon::Absent,
             Err(_) => Daemon::Silent,
         }
     }
@@ -225,11 +227,20 @@ pub struct Report {
 }
 
 /// How long to wait for the programs to start or end: a bounded number of
-/// looks with a pause between them, so tests run with no pause.
+/// looks with a pause between them, so tests run with no pause. A daemon that
+/// does not answer makes a look slow, so the time all pauses take is a limit
+/// too.
 pub struct Pacing {
     pub stop_polls: u32,
     pub start_polls: u32,
     pub delay: Duration,
+}
+
+impl Pacing {
+    /// Whether `polls` looks since `started` have taken their time.
+    fn is_over(&self, polls: u32, started: Instant) -> bool {
+        !self.delay.is_zero() && started.elapsed() >= self.delay * polls
+    }
 }
 
 impl Default for Pacing {
@@ -263,8 +274,12 @@ fn stop(system: &dyn System, pacing: &Pacing, lines: &mut Vec<String>) -> Result
         return Ok(());
     }
     lines.push("asking the Host to stop".into());
+    let started = Instant::now();
     for poll in 0..pacing.stop_polls {
         if poll > 0 {
+            if pacing.is_over(pacing.stop_polls, started) {
+                break;
+            }
             std::thread::sleep(pacing.delay);
         }
         // Asked again each time: a supervisor that was still starting clears
@@ -308,8 +323,12 @@ fn start(
                 .into(),
         );
     }
+    let asked = Instant::now();
     for poll in 0..pacing.start_polls {
         if poll > 0 {
+            if pacing.is_over(pacing.start_polls, asked) {
+                break;
+            }
             std::thread::sleep(pacing.delay);
         }
         if matches!(system.daemon(), Daemon::Answering(_)) {
@@ -497,6 +516,8 @@ mod tests {
         ignores_stop: bool,
         start_dies: bool,
         held_by_job: bool,
+        /// How long the daemon keeps every question waiting.
+        answers_after: Duration,
         calls: RefCell<Vec<String>>,
     }
 
@@ -548,7 +569,9 @@ mod tests {
             self.supervisor.get().then_some(Some(10))
         }
         fn daemon(&self) -> Daemon {
+            std::thread::sleep(self.answers_after);
             match self.daemon.get() {
+                true if !self.answers_after.is_zero() => Daemon::Silent,
                 true => Daemon::Answering("{\"ok\":true}".into()),
                 false => Daemon::Absent,
             }
@@ -720,6 +743,36 @@ mod tests {
         assert_eq!(fake.called("delete"), 0);
         let again = act(&fake, Action::Stop).unwrap();
         assert_eq!(again.lines[0], "already stopped");
+    }
+
+    #[test]
+    fn a_daemon_that_never_answers_does_not_hold_stop_up_for_long() {
+        let fake = Fake {
+            ignores_stop: true,
+            answers_after: Duration::from_millis(50),
+            ..Fake::installed_and_running()
+        };
+        let pacing = Pacing {
+            stop_polls: 100,
+            start_polls: 100,
+            delay: Duration::from_millis(1),
+        };
+        let asked = Instant::now();
+        assert!(stop(&fake, &pacing, &mut Vec::new()).is_err());
+        assert!(asked.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_pipe_without_the_daemons_lock_is_no_daemon() {
+        let run_dir = std::env::temp_dir().join(format!("cyd-fakepipe-{}", std::process::id()));
+        let _pipe = platform::ipc::Listener::bind(&run_dir, control::SOCKET_NAME).unwrap();
+        // The pipe is there, but nobody answers and nobody holds the lock.
+        let system = RealSystem {
+            run_dir: run_dir.clone(),
+        };
+        assert_eq!(system.daemon(), Daemon::Absent);
+        drop(_pipe);
+        let _ = std::fs::remove_dir_all(&run_dir);
     }
 
     #[test]

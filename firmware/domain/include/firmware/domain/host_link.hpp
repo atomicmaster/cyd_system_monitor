@@ -83,7 +83,8 @@ class HostLink {
   // Forgets a computer by touch: its readings leave the display and, if it is
   // connected, it is told and its session ends. False, with nothing changed, when
   // the store could not forget it.
-  bool Forget(const Identity& host);
+  // By value: the caller may name an entry of `hosts()`, which this replaces.
+  bool Forget(Identity host);
   // Runs when a Host asks for a calibration reset; returns whether it applied
   // durably. A refusal is not cached, so the Host may ask again.
   void SetCalibrationResetHandler(std::function<bool()> handler) {

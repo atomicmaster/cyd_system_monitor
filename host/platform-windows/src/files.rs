@@ -21,22 +21,23 @@ use windows_sys::Win32::Security::Authorization::{
     SDDL_REVISION_1, SE_FILE_OBJECT, SE_OBJECT_TYPE,
 };
 use windows_sys::Win32::Security::{
-    GetAce, GetSecurityDescriptorDacl, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
-    DACL_SECURITY_INFORMATION, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
-    SYSTEM_MANDATORY_LABEL_ACE,
+    GetAce, GetSecurityDescriptorDacl, GetSecurityDescriptorSacl, ACCESS_ALLOWED_ACE, ACE_HEADER,
+    ACL, DACL_SECURITY_INFORMATION, LABEL_SECURITY_INFORMATION, OBJECT_SECURITY_INFORMATION,
+    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_ATTRIBUTES, SYSTEM_MANDATORY_LABEL_ACE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, CreateFileW, GetFileInformationByHandle, ReOpenFile,
     BY_HANDLE_FILE_INFORMATION, CREATE_NEW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_WRITE_DATA, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
+    FILE_WRITE_DATA, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::SystemServices::{
     ACCESS_ALLOWED_ACE_TYPE, ACCESS_ALLOWED_CALLBACK_ACE_TYPE, ACCESS_DENIED_ACE_TYPE,
     ACCESS_DENIED_CALLBACK_ACE_TYPE, ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE,
     ACCESS_DENIED_OBJECT_ACE_TYPE, SECURITY_MANDATORY_MEDIUM_RID, SYSTEM_MANDATORY_LABEL_ACE_TYPE,
+    SYSTEM_MANDATORY_LABEL_NO_READ_UP, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
 };
 
 use crate::user::{holds_group, owned, raw, sid_string, Local, UserId, ADMINISTRATORS, SYSTEM};
@@ -77,6 +78,20 @@ impl Descriptor {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: self.0 .0,
             bInheritHandle: 0,
+        }
+    }
+
+    /// The label, as the SACL that holds it alone.
+    fn label(&self) -> io::Result<*mut ACL> {
+        let (mut present, mut defaulted) = (0, 0);
+        let mut label: *mut ACL = std::ptr::null_mut();
+        // SAFETY: a valid descriptor and valid out pointers.
+        let ok = unsafe {
+            GetSecurityDescriptorSacl(self.0 .0, &mut present, &mut label, &mut defaulted)
+        };
+        match ok != 0 && present != 0 {
+            true => Ok(label),
+            false => Err(io::Error::last_os_error()),
         }
     }
 
@@ -172,8 +187,9 @@ pub(crate) struct Security {
     /// The SIDs the DACL allows anything, or `None` for an entry (or a missing
     /// DACL) that cannot be vouched for.
     allowed: Option<Vec<String>>,
-    /// The integrity level of its label, if it has one.
-    integrity: Option<u32>,
+    /// The integrity level of its label, if it has one, and what the label
+    /// refuses to processes below that level.
+    integrity: Option<(u32, u32)>,
 }
 
 impl Security {
@@ -211,7 +227,17 @@ impl Security {
     /// one. A sandboxed process cannot give an object this label.
     pub(crate) fn at_least_medium(&self) -> bool {
         self.integrity
-            .is_some_and(|level| level >= SECURITY_MANDATORY_MEDIUM_RID as u32)
+            .is_some_and(|(level, _)| level >= SECURITY_MANDATORY_MEDIUM_RID as u32)
+    }
+
+    /// Whether the user's own sandboxed processes can neither read nor write
+    /// it. Without a label of its own, Windows lets them read.
+    fn shut_to_sandboxes(&self) -> bool {
+        const BOTH: u32 = SYSTEM_MANDATORY_LABEL_NO_READ_UP | SYSTEM_MANDATORY_LABEL_NO_WRITE_UP;
+        self.at_least_medium()
+            && self
+                .integrity
+                .is_some_and(|(_, refused)| refused & BOTH == BOTH)
     }
 
     /// Who the DACL lets in, if that can be vouched for.
@@ -277,8 +303,9 @@ fn allowed(dacl: *const ACL) -> Option<Vec<String>> {
     Some(sids)
 }
 
-/// The integrity level in a label (a SACL read for its label alone).
-fn integrity(label: *const ACL) -> Option<u32> {
+/// The integrity level and the policy in a label (a SACL read for its label
+/// alone).
+fn integrity(label: *const ACL) -> Option<(u32, u32)> {
     if label.is_null() {
         return None;
     }
@@ -294,12 +321,16 @@ fn integrity(label: *const ACL) -> Option<u32> {
         return None;
     }
     // SAFETY: this kind has this layout, the SID starting at `SidStart`.
-    let sid = unsafe { std::ptr::addr_of!((*ace.cast::<SYSTEM_MANDATORY_LABEL_ACE>()).SidStart) };
+    let (sid, policy) = unsafe {
+        let ace = ace.cast::<SYSTEM_MANDATORY_LABEL_ACE>();
+        (std::ptr::addr_of!((*ace).SidStart), (*ace).Mask)
+    };
     // S-1-16-<level>
-    sid_string(sid as PSID)?
+    let level = sid_string(sid as PSID)?
         .strip_prefix("S-1-16-")?
         .parse()
-        .ok()
+        .ok()?;
+    Some((level, policy))
 }
 
 /// Attributes of what a handle is open on.
@@ -368,28 +399,23 @@ pub fn private_dir(dir: &Path) -> io::Result<()> {
     if fs::symlink_metadata(dir).is_err() {
         create_private_dirs(dir)?;
     }
-    // One handle for the checks and the change, so they are about one object.
-    // Without the right to change it, it can still pass as it is.
-    let object =
-        open_object(dir, GENERIC_READ | WRITE_DAC).or_else(|_| open_object(dir, GENERIC_READ))?;
-    if !is_real_directory(&object)? {
-        return Err(io::Error::other(format!(
-            "{} is not a directory",
-            dir.display()
-        )));
-    }
-    let security = Security::of(&object, SE_FILE_OBJECT)?;
     let user = UserId::current();
-    if !security.owned_by(&user) {
-        return Err(io::Error::other(format!(
-            "{} belongs to another user",
-            dir.display()
-        )));
-    }
     let directory = directory_descriptor()?;
-    if !security.private_to(user.sid()) {
-        set_protected_dacl(&object, &directory)?;
-    }
+    secure(dir, GENERIC_READ, |object, security| {
+        if !is_real_directory(object)? {
+            return Err(io::Error::other(format!(
+                "{} is not a directory",
+                dir.display()
+            )));
+        }
+        match security.owned_by(&user) {
+            true => Ok(&directory),
+            false => Err(io::Error::other(format!(
+                "{} belongs to another user",
+                dir.display()
+            ))),
+        }
+    })?;
     let file = file_descriptor()?;
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
@@ -410,34 +436,96 @@ fn tighten_entry(
     directory: &Descriptor,
     file: &Descriptor,
 ) -> io::Result<()> {
-    const LOOK: u32 = READ_CONTROL | FILE_READ_ATTRIBUTES;
-    let object = open_object(path, LOOK | WRITE_DAC).or_else(|_| open_object(path, LOOK))?;
-    let security = Security::of(&object, SE_FILE_OBJECT)?;
-    if !security.owned_by(user) && security.owner != SYSTEM {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("{} belongs to another user; remove it", path.display()),
-        ));
-    }
-    if security.private_to(user.sid()) {
-        return Ok(());
-    }
-    let is_directory = attributes(&object)? & FILE_ATTRIBUTE_DIRECTORY != 0;
-    set_protected_dacl(&object, if is_directory { directory } else { file })
+    secure(
+        path,
+        READ_CONTROL | FILE_READ_ATTRIBUTES,
+        |object, security| {
+            if !security.owned_by(user) && security.owner != SYSTEM {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("{} belongs to another user; remove it", path.display()),
+                ));
+            }
+            let is_directory = attributes(object)? & FILE_ATTRIBUTE_DIRECTORY != 0;
+            Ok(if is_directory { directory } else { file })
+        },
+    )
 }
 
-/// Replaces the DACL of `object`, cutting inheritance from above.
-fn set_protected_dacl(object: &OwnedHandle, descriptor: &Descriptor) -> io::Result<()> {
-    // SAFETY: an open handle and a DACL that lives in `descriptor`.
+/// Gives what is at `path` the DACL and label it lacks of the descriptor that
+/// `accept` chooses for it, if `accept` takes it at all. One handle serves the
+/// checks and the change, so they are about one object.
+fn secure<'a>(
+    path: &Path,
+    look: u32,
+    accept: impl Fn(&OwnedHandle, &Security) -> io::Result<&'a Descriptor>,
+) -> io::Result<()> {
+    // Its present DACL may not give the right to change the label; ours does,
+    // to a handle opened after it is set.
+    for last in [false, true] {
+        // Without the right to change it, it can still pass as it is.
+        let object = open_object(path, look | WRITE_DAC | WRITE_OWNER)
+            .or_else(|_| open_object(path, look | WRITE_DAC))
+            .or_else(|_| open_object(path, look))?;
+        let security = Security::of(&object, SE_FILE_OBJECT)?;
+        let descriptor = accept(&object, &security)?;
+        if !security.private_to(UserId::current().sid()) {
+            set_dacl(&object, descriptor)?;
+        }
+        if security.shut_to_sandboxes() {
+            break;
+        }
+        match set_label(&object, descriptor) {
+            Err(e) if !last && e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {}
+            other => return other,
+        }
+    }
+    Ok(())
+}
+
+fn set_dacl(object: &OwnedHandle, descriptor: &Descriptor) -> io::Result<()> {
+    set_security(
+        object,
+        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+        descriptor.dacl()?,
+    )
+}
+
+fn set_label(object: &OwnedHandle, descriptor: &Descriptor) -> io::Result<()> {
+    set_security(object, LABEL_SECURITY_INFORMATION, descriptor.label()?)
+}
+
+/// Another handle to the very file `file` is open on.
+fn reopen(file: &OwnedHandle, access: u32) -> io::Result<OwnedHandle> {
+    // SAFETY: an open file and no pointers.
+    let again = unsafe { ReOpenFile(raw(file), READ_CONTROL | access, SHARE_ALL, 0) };
+    match again == INVALID_HANDLE_VALUE {
+        true => Err(io::Error::last_os_error()),
+        false => owned(again),
+    }
+}
+
+/// Sets one list of `object`: its DACL or, for a label, its SACL. The caller
+/// keeps the descriptor `list` points into.
+fn set_security(
+    object: &OwnedHandle,
+    what: OBJECT_SECURITY_INFORMATION,
+    list: *mut ACL,
+) -> io::Result<()> {
+    let (dacl, label) = match what {
+        LABEL_SECURITY_INFORMATION => (std::ptr::null_mut(), list),
+        _ => (list, std::ptr::null_mut()),
+    };
+    // SAFETY: an open handle and a list that lives across the call.
     let status = unsafe {
         SetSecurityInfo(
             raw(object),
             SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            what,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            descriptor.dacl()?,
-            std::ptr::null(),
+            dacl,
+            label,
         )
     };
     match status {
@@ -447,12 +535,12 @@ fn set_protected_dacl(object: &OwnedHandle, descriptor: &Descriptor) -> io::Resu
 }
 
 /// Whether `path` is the current user's and nobody else (but the system itself)
-/// has access to it.
+/// has access to it, nor a sandboxed process of the user.
 pub fn is_private(path: &Path) -> io::Result<bool> {
     let object = open_object(path, GENERIC_READ)?;
     let security = Security::of(&object, SE_FILE_OBJECT)?;
     let user = UserId::current();
-    Ok(security.owned_by(&user) && security.private_to(user.sid()))
+    Ok(security.owned_by(&user) && security.private_to(user.sid()) && security.shut_to_sandboxes())
 }
 
 /// How [`open_private`] opens a file.
@@ -469,7 +557,8 @@ pub enum Open {
 /// Opens `path`, private to the current user. A file this makes has its own
 /// protected DACL from the start, whatever its directory hands down. One that
 /// exists is tightened if others can reach it, and refused if it is another
-/// user's. The directory is left alone.
+/// user's or no ordinary file: in a directory others can write to, a link could
+/// lead to any file of the user's. The directory is left alone.
 pub fn open_private(path: &Path, how: Open) -> io::Result<File> {
     let (access, disposition) = match how {
         Open::New => (GENERIC_READ | GENERIC_WRITE, CREATE_NEW),
@@ -479,16 +568,16 @@ pub fn open_private(path: &Path, how: Open) -> io::Result<File> {
     };
     let name = wide(path)?;
     let descriptor = file_descriptor()?;
-    let attributes = descriptor.attributes();
+    let creation = descriptor.attributes();
     // SAFETY: a NUL-terminated path and attributes that live across the call.
     let handle = unsafe {
         CreateFileW(
             name.as_ptr(),
             access,
             SHARE_ALL,
-            &attributes,
+            &creation,
             disposition,
-            FILE_ATTRIBUTE_NORMAL,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
             std::ptr::null_mut(),
         )
     };
@@ -500,6 +589,12 @@ pub fn open_private(path: &Path, how: Open) -> io::Result<File> {
     let made = how == Open::New || outcome.raw_os_error() != Some(ERROR_ALREADY_EXISTS as i32);
     let file = owned(handle)?;
     // All about the open file itself: its name may lead elsewhere by now.
+    if attributes(&file)? & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) != 0 {
+        return Err(io::Error::other(format!(
+            "{} is not an ordinary file",
+            path.display()
+        )));
+    }
     let security = Security::of(&file, SE_FILE_OBJECT)?;
     let user = UserId::current();
     if !security.owned_by(&user) {
@@ -509,12 +604,11 @@ pub fn open_private(path: &Path, how: Open) -> io::Result<File> {
         ));
     }
     if !security.private_to(user.sid()) {
-        // SAFETY: an open file and no pointers.
-        let again = unsafe { ReOpenFile(raw(&file), READ_CONTROL | WRITE_DAC, SHARE_ALL, 0) };
-        if again == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
-        }
-        set_protected_dacl(&owned(again)?, &descriptor)?;
+        set_dacl(&reopen(&file, WRITE_DAC)?, &descriptor)?;
+    }
+    // After the DACL, which gives the right to do this.
+    if !security.shut_to_sandboxes() {
+        set_label(&reopen(&file, WRITE_OWNER)?, &descriptor)?;
     }
     let file = File::from(file);
     if made {
@@ -529,8 +623,18 @@ pub fn open_private(path: &Path, how: Open) -> io::Result<File> {
 /// open for a moment, which Windows answers with a refusal, so it is tried for
 /// a few seconds (just over one was needed in a stress test).
 pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    replace_while(from, to, || Ok(()))
+}
+
+/// [`replace`], asking `check` before every try; its error ends it.
+pub fn replace_while(
+    from: &Path,
+    to: &Path,
+    mut check: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
     let end = Instant::now() + REPLACE_FOR;
     loop {
+        check()?;
         let error = match fs::rename(from, to) {
             Ok(()) => return Ok(()),
             Err(error) => error,
@@ -692,6 +796,67 @@ mod tests {
     }
 
     #[test]
+    fn what_was_there_before_is_shut_to_sandboxed_processes_too() {
+        let base = temp("relabel");
+        let dir = base.join("run");
+        // Made by anyone but us: no label, or a sandbox's own.
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("plain"), "x").unwrap();
+        fs::write(base.join("log"), "x").unwrap();
+        for low in [&dir, &dir.join("plain")] {
+            let set = std::process::Command::new("icacls")
+                .arg(low)
+                .args(["/setintegritylevel", "L"])
+                .output()
+                .unwrap();
+            assert!(set.status.success());
+        }
+        at_low_integrity(|| fs::write(dir.join("planted"), "x").unwrap());
+        private_dir(&dir).unwrap();
+        drop(open_private(&base.join("log"), Open::Append).unwrap());
+        for path in [
+            &dir,
+            &dir.join("plain"),
+            &dir.join("planted"),
+            &base.join("log"),
+        ] {
+            assert!(is_private(path).unwrap(), "{}", path.display());
+        }
+        at_low_integrity(|| {
+            assert!(File::open(dir.join("plain")).is_err());
+            assert!(File::open(base.join("log")).is_err());
+            assert!(OpenOptions::new()
+                .write(true)
+                .open(dir.join("plain"))
+                .is_err());
+            assert!(fs::write(dir.join("new"), "x").is_err());
+        });
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_link_or_a_directory_is_not_opened_as_a_private_file() {
+        let base = temp("filelink");
+        fs::write(base.join("victim"), "x").unwrap();
+        fs::create_dir(base.join("dir")).unwrap();
+        assert!(open_private(&base.join("dir"), Open::Append).is_err());
+        // Making a file link needs a right that not every account has; a
+        // junction is the same kind of object.
+        let link = base.join("log");
+        if std::os::windows::fs::symlink_file(base.join("victim"), &link).is_err() {
+            let made = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .args([&link, &base.join("dir")])
+                .output()
+                .unwrap();
+            assert!(made.status.success());
+        }
+        assert!(open_private(&link, Open::Append).is_err());
+        assert_eq!(fs::read_to_string(base.join("victim")).unwrap(), "x");
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn a_directory_open_to_others_is_tightened() {
         let base = temp("open");
         let dir = base.join("run");
@@ -835,6 +1000,31 @@ mod tests {
         let security = directory_security(&target).unwrap().unwrap();
         assert!(!security.owned_by(&UserId::stranger()));
         fs::remove_dir(&link).unwrap();
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_check_that_fails_between_tries_ends_the_replacement() {
+        let base = temp("recheck");
+        let (from, to) = (base.join("from"), base.join("to"));
+        fs::write(&from, "new").unwrap();
+        fs::write(&to, "old").unwrap();
+        let _editor = OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(&to)
+            .unwrap();
+        let mut looks = 0;
+        let result = replace_while(&from, &to, || {
+            looks += 1;
+            match looks {
+                3 => Err(io::Error::other("edited")),
+                _ => Ok(()),
+            }
+        });
+        assert_eq!(result.unwrap_err().to_string(), "edited");
+        assert_eq!(fs::read_to_string(&to).unwrap(), "old");
+        drop(_editor);
         fs::remove_dir_all(&base).unwrap();
     }
 

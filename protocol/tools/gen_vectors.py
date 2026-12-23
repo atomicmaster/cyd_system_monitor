@@ -172,6 +172,22 @@ write("hello-v1-unknown-body-nested.hex",
 write("hello-v1-unknown-body-too-deep.hex",
       frame(envelope(1, with_unknown(HELLO, 9, nest(4)))),
       "unknown Hello-body field nested four arrays deep: malformed")
+write("hello-v1-unknown-body-map-too-deep.hex",
+      frame(envelope(1, with_unknown(HELLO, 9, uint(5, 1) + u(0) + nest(3)))),
+      "unknown Hello-body field holding a map of three arrays: only a snapshot's group map is not a level, malformed")
+# A length that wraps a 64-bit position back to the start of the string.
+WRAP = b"\x5b" + (2**64 - 9).to_bytes(8, "big")
+write("cpu-snapshot-v1-wrapping-body.hex", frame(envelope(4, WRAP + bytes(4))),
+      "snapshot body with a byte string of length 2^64 - 9: malformed, the decoder never moves back")
+write("hello-v1-wrapping-unknown.hex",
+      frame(envelope(1, with_unknown(HELLO, 9, uint(4, 2) + WRAP + u(1)))),
+      "unknown Hello-body field holding a byte string of length 2^64 - 9: malformed")
+write("error-v1-wrapping-body.hex", frame(envelope(7, WRAP)),
+      "Error body of length 2^64 - 9: malformed")
+write("hello-v1-no-kind-oversized.hex",
+      frame(envelope(1, b"", keys=[(0, u(1)), (1, u(0)), (3, uint(2, 16) + SESSION), (4, u(1)),
+                                   (5, uint(2, 600) + bytes(600))])),
+      "no message type and a body over 512 bytes: malformed, not too large")
 
 # Metric groups (C02): the snapshot body carries CPU at keys 0-4 and each further
 # metric as an optional nested group at keys 5 and up. RAM is the first group.

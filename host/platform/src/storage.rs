@@ -11,6 +11,8 @@ use metrics::cache::{RefreshPolicy, SampleCache};
 use metrics::storage::{DiskCounters, DiskIoSampler, DiskRate, StorageCapacityReading};
 use metrics::{Collector, MetricAvailability, MetricSample};
 use std::collections::HashMap;
+use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
+use std::time::Duration;
 
 /// How long a capacity sample is reused before the system volume is asked again.
 pub const CAPACITY_REFRESH_MS: u64 = 30_000;
@@ -32,6 +34,45 @@ pub type CapacitySource = Box<dyn FnMut() -> Option<StorageCapacityReading>>;
 /// if the devices cannot be listed.
 pub type CounterSource = Box<dyn FnMut() -> Option<Vec<(String, DiskCounters)>>>;
 
+/// How long one collection waits for a disk. Usually an answer takes a
+/// millisecond or two.
+const DISK_WAIT: Duration = Duration::from_millis(250);
+
+/// `read` on a thread of its own, because a driver can hold a disk request for
+/// as long as it likes (a disk that is being removed, or waking up) and the
+/// display must not wait for it. A read that is late is `None`, as is every
+/// further one until it ends; its answer is then too old and is dropped. There
+/// is never a second thread.
+fn bounded<T: Send + 'static>(
+    mut read: impl FnMut() -> Option<T> + Send + 'static,
+    wait: Duration,
+) -> Box<dyn FnMut() -> Option<T>> {
+    let (ask, asked) = mpsc::channel::<()>();
+    let (answer, answers) = mpsc::channel();
+    // It ends once the collector is gone. If it cannot start, every answer is
+    // `None`.
+    let _ = std::thread::Builder::new()
+        .name("disk-reads".into())
+        .spawn(move || {
+            while asked.recv().is_ok() {
+                if answer.send(read()).is_err() {
+                    break;
+                }
+            }
+        });
+    let mut late = false;
+    Box::new(move || {
+        if late && matches!(answers.try_recv(), Err(TryRecvError::Empty)) {
+            return None;
+        }
+        late = false;
+        ask.send(()).ok()?;
+        let result = answers.recv_timeout(wait);
+        late = matches!(result, Err(RecvTimeoutError::Timeout));
+        result.ok()?
+    })
+}
+
 pub struct StorageCollector {
     capacity_source: CapacitySource,
     counter_source: CounterSource,
@@ -42,8 +83,8 @@ pub struct StorageCollector {
 impl StorageCollector {
     pub fn new() -> Self {
         Self::with_sources(
-            Box::new(crate::os::storage::read_capacity),
-            Box::new(crate::os::storage::physical_disk_counters),
+            bounded(crate::os::storage::read_capacity, DISK_WAIT),
+            bounded(crate::os::storage::physical_disk_counters, DISK_WAIT),
         )
     }
 
@@ -165,6 +206,38 @@ mod tests {
                 write_bytes: write,
             },
         )])
+    }
+
+    #[test]
+    fn a_disk_that_hangs_costs_one_short_wait_and_its_late_answer_is_dropped() {
+        let (release, gate) = mpsc::channel::<()>();
+        let mut calls = 0;
+        let mut read = bounded(
+            move || {
+                calls += 1;
+                if calls == 2 {
+                    let _ = gate.recv();
+                }
+                Some(calls)
+            },
+            Duration::from_millis(400),
+        );
+        assert_eq!(read(), Some(1));
+        assert_eq!(read(), None);
+        let started = std::time::Instant::now();
+        for _ in 0..100 {
+            assert_eq!(read(), None);
+        }
+        assert!(started.elapsed() < Duration::from_millis(400), "no wait");
+        release.send(()).unwrap();
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        let next = loop {
+            assert!(std::time::Instant::now() < end);
+            if let Some(n) = read() {
+                break n;
+            }
+        };
+        assert_eq!(next, 3, "the second answer was late");
     }
 
     #[test]

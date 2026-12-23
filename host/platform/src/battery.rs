@@ -129,24 +129,31 @@ impl PowerWorker {
             slot.request_seq = slot.request_seq.wrapping_add(1);
             slot.request_now_ms = now_ms;
             slot.next_read_ms = now_ms.saturating_add(POWER_REFRESH_MS);
-            if slot.latest.is_none() && slot.first_request_ms.is_none() {
+            if slot.first_request_ms.is_none() {
                 slot.first_request_ms = Some(now_ms);
             }
             wake.notify_one();
         }
+        // A driver that hangs, also in the first read after a wake.
+        let stalled = slot
+            .first_request_ms
+            .is_some_and(|start| now_ms.saturating_sub(start) > POWER_STALL_MS);
         match &slot.latest {
             Some((sampled_ms, reading)) => {
                 let has_any = reading.cpu.value.is_some() || reading.gpu.value.is_some();
+                let source = |sample: &MetricSample<u32>| match sample.availability {
+                    MetricAvailability::TemporarilyUnavailable if stalled => {
+                        MetricSample::unavailable(MetricAvailability::Error)
+                    }
+                    _ => sample.clone(),
+                };
                 PowerSample {
-                    cpu: reading.cpu.clone(),
-                    gpu: reading.gpu.clone(),
+                    cpu: source(&reading.cpu),
+                    gpu: source(&reading.gpu),
                     age_ms: if has_any { age(now_ms, *sampled_ms) } else { 0 },
                 }
             }
             None => {
-                let stalled = slot
-                    .first_request_ms
-                    .is_some_and(|start| now_ms.saturating_sub(start) > POWER_STALL_MS);
                 let availability = if stalled {
                     MetricAvailability::Error
                 } else {
@@ -308,8 +315,9 @@ impl BatteryCollector {
 
     fn power(&mut self, charge_absent: bool, now_ms: u64) -> Option<PowerSample> {
         if !charge_absent {
-            // Stop any worker if a battery appears; never probe on laptops.
-            self.power_worker = None;
+            // Never probed beside a battery. A worker there is keeps waiting:
+            // one stuck in a driver could not be stopped, and a new one for
+            // each change would add up.
             return None;
         }
         if !self.power_supported {
@@ -978,5 +986,93 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(*wakes.lock().unwrap(), 1);
+    }
+
+    /// A reader whose reads never end, counted.
+    fn hung_power(
+        charge_source: ChargeSource,
+        power: PowerSourceProbe,
+        good_reads: u32,
+    ) -> (BatteryCollector, Arc<Mutex<u32>>) {
+        struct Hung(u32);
+        impl PowerReader for Hung {
+            fn read(&mut self) -> PowerReading {
+                if self.0 == 0 {
+                    loop {
+                        std::thread::park();
+                    }
+                }
+                self.0 -= 1;
+                PowerReading {
+                    cpu: MetricSample::available(1_000),
+                    gpu: MetricSample::available(2_000),
+                }
+            }
+            fn on_wake(&mut self) {}
+        }
+        let started = Arc::new(Mutex::new(0));
+        let count = Arc::clone(&started);
+        let collector = BatteryCollector::with_sources(
+            charge_source,
+            power,
+            quick_runner(Ok(PowerProfile::NoBattery)),
+        )
+        .with_power_source(
+            true,
+            Arc::new(move || {
+                *count.lock().unwrap() += 1;
+                Box::new(Hung(good_reads))
+            }),
+        );
+        (collector, started)
+    }
+
+    #[test]
+    fn a_driver_that_hangs_after_a_wake_reads_as_an_error() {
+        let (charge_source, power) = fixed_charge(ChargeProbe::NoBattery);
+        let (mut c, _) = hung_power(charge_source, power, 1);
+        let mut read = |now| c.collect(now).value.unwrap().power.unwrap().cpu;
+        for _ in 0..200 {
+            if read(1_000).value.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(read(1_000).value, Some(1_000));
+        c.on_wake();
+        let mut read = |now| c.collect(now).value.unwrap().power.unwrap().cpu;
+        assert_eq!(
+            read(50_000).availability,
+            MetricAvailability::TemporarilyUnavailable
+        );
+        assert_eq!(
+            read(50_001 + POWER_STALL_MS).availability,
+            MetricAvailability::Error
+        );
+    }
+
+    #[test]
+    fn a_battery_that_comes_and_goes_never_adds_a_second_worker() {
+        let probes = Arc::new(Mutex::new(0u32));
+        let count = Arc::clone(&probes);
+        let (_, power) = fixed_charge(ChargeProbe::NoBattery);
+        let (mut c, started) = hung_power(
+            Box::new(move || {
+                let mut n = count.lock().unwrap();
+                *n += 1;
+                match *n % 2 {
+                    1 => ChargeProbe::NoBattery,
+                    _ => ChargeProbe::Failed,
+                }
+            }),
+            power,
+            0,
+        );
+        for round in 0..20 {
+            c.collect(1_000 + round * CHARGE_REFRESH_MS);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(*probes.lock().unwrap() >= 20);
+        assert_eq!(*started.lock().unwrap(), 1);
     }
 }

@@ -60,11 +60,16 @@ impl Log {
     }
 
     fn write(&self, text: &str) -> io::Result<()> {
-        fs::create_dir_all(&self.dir)?;
+        files::create_private_dirs(&self.dir)?;
         let path = self.dir.join(LOG_FILE);
-        if fs::metadata(&path).is_ok_and(|m| m.len() >= self.max_bytes) {
-            // A reader may hold it in place; the line matters more.
-            let _ = fs::rename(&path, self.dir.join(format!("{LOG_FILE}.1")));
+        let size = fs::metadata(&path).map_or(0, |m| m.len());
+        if size >= self.max_bytes {
+            // A reader may hold it in place; the line matters more, until the
+            // file has twice its size.
+            let renamed = fs::rename(&path, self.dir.join(format!("{LOG_FILE}.1")));
+            if renamed.is_err() && size >= self.max_bytes.saturating_mul(2) {
+                return renamed;
+            }
         }
         let mut file = files::open_private(&path, files::Open::Append)?;
         writeln!(file, "{} {text}", utc_ms())

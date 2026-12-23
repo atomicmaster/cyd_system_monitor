@@ -9,7 +9,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use platform::files::{create_private_dirs, replace, Access};
+use platform::files::{create_private_dirs, replace_while, Access};
 
 use super::adapters::Edit;
 use super::json::MAX_BYTES;
@@ -293,7 +293,20 @@ fn write_atomic(
         file.sync_all().map_err(io)?;
         drop(file);
         unchanged_since_read(path, expected)?;
-        replace(&temp, path).map_err(io)
+        // Asked again before each try: an editor that held the file may have
+        // saved it. A file that cannot be read now cannot be replaced either.
+        let mut changed = None;
+        let replaced = replace_while(&temp, path, || {
+            if read_config(path).is_ok_and(|now| now.as_deref() != expected) {
+                changed = unchanged_since_read(path, expected).err();
+                return Err(io::Error::other("changed"));
+            }
+            Ok(())
+        });
+        match (replaced, changed) {
+            (Err(_), Some(why)) => Err(why),
+            (result, _) => result.map_err(io),
+        }
     })();
     if written.is_err() {
         let _ = fs::remove_file(&temp);

@@ -129,7 +129,7 @@ fn contents(identity: &Identity) -> String {
 
 /// A new private file in `dir`, written and synced, ready to be put in place.
 fn write_temporary(dir: &Path, identity: &Identity) -> io::Result<PathBuf> {
-    fs::create_dir_all(dir)?;
+    files::create_private_dirs(dir)?;
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());

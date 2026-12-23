@@ -457,7 +457,9 @@ mod real {
     fn a_mark_codex_cannot_read_and_a_lost_last_newline_are_mended_by_install() {
         let home = std::env::temp_dir().join(format!("cyd-hooks-mend-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
-        let binary = std::env::current_exe().unwrap();
+        fs::create_dir_all(&home).unwrap();
+        let binary = home.join("cyd-host.exe");
+        fs::write(&binary, "").unwrap();
         let ctx = Context {
             home: &home,
             binary: binary.to_str().unwrap(),

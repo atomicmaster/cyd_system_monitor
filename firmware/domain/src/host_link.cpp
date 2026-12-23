@@ -173,7 +173,7 @@ bool HostLink::Erase(const Identity& host) {
   return true;
 }
 
-bool HostLink::Forget(const Identity& host) {
+bool HostLink::Forget(Identity host) {
   if (!Erase(host)) return false;
   if (connected_host() != nullptr && host_ == host) {
     SendError(LinkErrorCode::kNotPairedWithYou, session_);

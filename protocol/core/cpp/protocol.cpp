@@ -949,7 +949,8 @@ Error Decode(std::span<const uint8_t> f, Decoded *r) {
       return Error::kMalformed;
     got[k] = true;
     uint64_t v;
-    if (k == 5 && (static_cast<uint8_t>(d.envelope.type) <
+    if (k == 5 && (!got[2] ||
+                   static_cast<uint8_t>(d.envelope.type) <
                        static_cast<uint8_t>(MessageType::kHello) ||
                    static_cast<uint8_t>(d.envelope.type) >
                        static_cast<uint8_t>(MessageType::kError)))

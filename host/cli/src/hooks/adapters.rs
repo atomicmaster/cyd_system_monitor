@@ -5,9 +5,8 @@
 //! outdated, and the install and remove edits. Nothing here touches the file
 //! system; `files.rs` reads and writes, `mod.rs` ties the two together.
 //!
-//! A hook is "ours" when its command contains `agent-event <slug> ` (the
-//! agent's slug followed by a space), or it runs a `cyd-host` with exactly our
-//! three `args`. That is how status, re-pointing and removal find our entries
+//! A hook is "ours" when it runs a `cyd-host`, wherever that is, with
+//! `agent-event <slug> <busy|idle>` in its command or as its three `args`. That is how status, re-pointing and removal find our entries
 //! among an agent's other hooks, which are never touched. Adding an agent is
 //! one entry in [`ADAPTERS`] plus a config fixture in `fixtures/hooks/`.
 //!
@@ -333,8 +332,20 @@ fn marker(slug: &str) -> String {
     format!("agent-event {slug} ")
 }
 
+/// Whether `command` runs `cyd-host agent-event <slug> <activity>`, wherever
+/// that `cyd-host` is. Another program may take the same words, so the program
+/// right before them counts.
 pub fn is_ours(command: &str, slug: &str) -> bool {
-    command.contains(&marker(slug))
+    let marker = marker(slug);
+    command.match_indices(&marker).any(|(at, _)| {
+        let program = command[..at].trim_end();
+        let program = program.trim_end_matches(['\'', '"']);
+        let name = program.rsplit(['/', '\\']).next().unwrap_or_default();
+        let word = command[at + marker.len()..]
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .next();
+        respelled(name) == "cyd-host" && word.and_then(activity_of).is_some()
+    })
 }
 
 /// The activity an exec form of ours reports. Someone else's program may take
@@ -957,14 +968,22 @@ mod tests {
 
     #[test]
     fn ours_means_the_slug_then_a_space() {
-        assert!(is_ours("'/x' agent-event claude busy", "claude"));
+        assert!(is_ours("'/x/cyd-host' agent-event claude busy", "claude"));
+        for foreign in [
+            "logger agent-event claude busy",
+            "'/x/cyd-host' status; logger agent-event claude busy",
+            "/x/not-cyd-host agent-event claude busy",
+            "/x/cyd-host agent-event claude busier",
+        ] {
+            assert!(!is_ours(foreign, "claude"), "{foreign}");
+        }
         assert!(is_ours(
-            "/x agent-event codex idle 2>/dev/null || true",
+            "/x/cyd-host agent-event codex idle 2>/dev/null || true",
             "codex"
         ));
-        assert!(!is_ours("/x agent-event claude busy", "codex"));
-        assert!(!is_ours("/x agent-event claudex busy", "claude"));
-        assert!(!is_ours("/x agent-event claude", "claude"));
+        assert!(!is_ours("/x/cyd-host agent-event claude busy", "codex"));
+        assert!(!is_ours("/x/cyd-host agent-event claudex busy", "claude"));
+        assert!(!is_ours("/x/cyd-host agent-event claude", "claude"));
         assert!(!is_ours("herdr agent report --agent claude", "claude"));
     }
 
@@ -1298,7 +1317,7 @@ mod tests {
 
     #[test]
     fn gemini_keeps_a_disabled_flag_when_repointing() {
-        let text = r#"{"cyd-activity":{"enabled":false,"Stop":[{"type":"command","command":"/old agent-event gemini idle"}]}}"#;
+        let text = r#"{"cyd-activity":{"enabled":false,"Stop":[{"type":"command","command":"/old/cyd-host agent-event gemini idle"}]}}"#;
         let after = installed("gemini", Some(text));
         assert!(after.contains("\"enabled\": false"));
         assert_eq!(state("gemini", Some(&after)), HookState::Installed);

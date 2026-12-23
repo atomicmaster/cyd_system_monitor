@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: CC0-1.0
+# unknown Hello-body field holding a map of three arrays: only a snapshot's group map is not a level, malformed
+0031a60001010002010350000102030405060708090a0b0c0d0e0f040105a500010100021821030909a10081818100a450350a

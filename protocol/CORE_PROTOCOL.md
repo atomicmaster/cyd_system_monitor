@@ -184,7 +184,7 @@ These were settled by the parity gate below; each has a fixture row in
   every control body (keys above the type's last known key: Hello 5, Pair 2,
   Command 1, CommandReply 2). A skipped value is an integer, string, or
   array/map of at most 16 items; its nesting is counted from that value (a
-  body's own map is not a level), so up to 3 arrays deep is accepted and 4 is
+  body's own map is not a level, nor is a snapshot's group map), so up to 3 arrays deep is accepted and 4 is
   `malformed`. Tags, floats, simple values, and indefinite lengths are outside
   the profile.
 - **No trailing bytes** after the envelope map or a body.
