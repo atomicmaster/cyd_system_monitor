@@ -27,6 +27,7 @@
 #include "firmware/domain/generated/profile.hpp"
 #include "firmware/domain/host_link.hpp"
 #include "firmware/domain/link_view.hpp"
+#include "firmware/domain/loop_sleep.hpp"
 #include "firmware/domain/profile_check.hpp"
 #include "firmware/domain/radio_messages.hpp"
 #include "firmware/ui/calibration/calibration_flow.hpp"
@@ -635,9 +636,7 @@ extern "C" void app_main(void) {
     PumpRadio();
     PumpLink();
     firmware::platform::esp32::capacity::ServeLvglSample();
-    const uint32_t sleep_ms = lv_timer_handler();
-    const uint32_t clamped_sleep_ms =
-        (sleep_ms > 0 && sleep_ms < kMaxLoopSleepMs) ? sleep_ms : kMaxLoopSleepMs;
-    vTaskDelay(pdMS_TO_TICKS(clamped_sleep_ms));
+    const uint32_t due_ms = lv_timer_handler();
+    vTaskDelay(firmware::domain::LoopSleepTicks(due_ms, kMaxLoopSleepMs, portTICK_PERIOD_MS));
   }
 }
