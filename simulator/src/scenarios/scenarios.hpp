@@ -85,6 +85,11 @@ int RunSystemScreen();
 // pairing prompt taking priority. Matches `./dev run simulator -- settings`.
 int RunSettings();
 
+// Counts the pixels the Overview redraws, waiting for a Host and with live
+// data: none when no reading changed, a small area when one did. Matches
+// `./dev run simulator -- redraw`.
+int RunRedraw();
+
 // Replays a scripted radio driver (lost windows, a disabled radio, a fault, a
 // silent driver, both radios off) through the observation scheduler and
 // coverage ledger, comparing each checkpoint with

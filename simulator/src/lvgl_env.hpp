@@ -3,6 +3,7 @@
 
 #include <lvgl.h>
 
+#include <cstdint>
 #include <string>
 
 namespace simulator {
@@ -16,6 +17,10 @@ lv_obj_t* InitLvglHeadless();
 
 // Forces one render pass (so the flush callback runs) and returns.
 void RenderOnce();
+
+// Pixels sent to the display since the last call: what a real panel would have
+// had to draw and transfer.
+uint64_t TakeFlushedPixels();
 
 // Redraws the whole screen and writes it to `path` as a 24-bit BMP, each
 // pixel enlarged to scale x scale. For looking at layouts; scenarios never

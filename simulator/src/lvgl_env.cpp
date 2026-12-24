@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <utility>
 
 namespace simulator {
 
@@ -20,9 +21,12 @@ uint16_t g_frame[kWidth * kHeight];
 
 lv_display_t* g_display = nullptr;
 
+uint64_t g_flushed_pixels = 0;
+
 void FlushCallback(lv_display_t* display, const lv_area_t* area, uint8_t* pixels) {
   // No real window to present to: copy the area into the frame and move on.
   const int32_t width = lv_area_get_width(area);
+  g_flushed_pixels += lv_area_get_size(area);
   for (int32_t y = area->y1; y <= area->y2; ++y) {
     std::memcpy(&g_frame[y * kWidth + area->x1], pixels + (y - area->y1) * width * 2, width * 2);
   }
@@ -45,6 +49,8 @@ lv_obj_t* InitLvglHeadless() {
 }
 
 void RenderOnce() { lv_refr_now(g_display); }
+
+uint64_t TakeFlushedPixels() { return std::exchange(g_flushed_pixels, 0); }
 
 bool SaveScreenshot(const std::string& path, int scale) {
   // Force a full redraw so the frame holds every pixel, not just the last

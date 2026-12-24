@@ -4,6 +4,7 @@
 #include <algorithm>
 
 #include "firmware/ui/pixel_art.hpp"
+#include "firmware/ui/set_changed.hpp"
 #include "firmware/ui/theme.hpp"
 
 namespace firmware::ui::system {
@@ -93,14 +94,6 @@ void Animate(lv_obj_t* object, lv_anim_exec_xcb_t exec, int32_t from, int32_t to
   lv_anim_start(&animation);
 }
 
-void SetHidden(lv_obj_t* object, bool hidden) {
-  if (hidden) {
-    lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
-  } else {
-    lv_obj_remove_flag(object, LV_OBJ_FLAG_HIDDEN);
-  }
-}
-
 // Fixed-size lines: text that is too long is clipped, never wrapped, so a card
 // cannot grow past its grid cell.
 lv_obj_t* Line(lv_obj_t* parent) {
@@ -153,7 +146,7 @@ lv_obj_t* Box(lv_obj_t* parent) {
 
 // Numbers are white so they read easily; words (causes, states) stay quiet.
 void SetNumberColor(lv_obj_t* label, bool number) {
-  lv_obj_set_style_text_color(label, theme::Color(number ? theme::kText : theme::kMuted), 0);
+  SetStyleColor(label, LV_STYLE_TEXT_COLOR, theme::Color(number ? theme::kText : theme::kMuted));
 }
 
 void SetMeter(lv_obj_t* meter, int32_t per_mille, bool decay) {
@@ -342,7 +335,7 @@ MetricCard::~MetricCard() {
 }
 
 void MetricCard::Update(const firmware::domain::MetricCardView& view) {
-  if (title_label_ != nullptr) lv_label_set_text(title_label_, view.title.c_str());
+  if (title_label_ != nullptr) SetText(title_label_, view.title.c_str());
   const bool dim_changed = view.dimmed != dimmed_;
   dimmed_ = view.dimmed;
   switch (layout_) {
@@ -350,8 +343,8 @@ void MetricCard::Update(const firmware::domain::MetricCardView& view) {
       UpdateDial(view, dim_changed);
       break;
     case CardLayout::kPanel: {
-      lv_label_set_text(value_label_, view.value.c_str());
-      lv_label_set_text(note_label_, view.note.c_str());
+      SetText(value_label_, view.value.c_str());
+      SetText(note_label_, view.note.c_str());
       // No value means no bar: an empty gauge would read as a measured zero.
       const bool gauge = view.has_value && view.show_bar;
       SetHidden(bar_, !gauge);
@@ -372,8 +365,8 @@ void MetricCard::Update(const firmware::domain::MetricCardView& view) {
 }
 
 void MetricCard::UpdateDial(const firmware::domain::MetricCardView& view, bool dim_changed) {
-  lv_label_set_text(value_label_, view.value.c_str());
-  lv_label_set_text(note_label_, view.note.c_str());
+  SetText(value_label_, view.value.c_str());
+  SetText(note_label_, view.note.c_str());
   SetNumberColor(note_label_, view.has_value);
   const bool rates = view.rates.has_value();
   SetHidden(rate_slots_, !rates);
@@ -381,15 +374,14 @@ void MetricCard::UpdateDial(const firmware::domain::MetricCardView& view, bool d
   if (!core_bars_ && !view.cores.empty()) core_bars_.emplace(root_);
   if (core_bars_) core_bars_->Update(view.cores, dimmed_);
   if (rates) {
-    lv_label_set_text(rate_value_[0], view.rates->first.c_str());
-    lv_label_set_text(rate_value_[1], view.rates->second.c_str());
+    SetText(rate_value_[0], view.rates->first.c_str());
+    SetText(rate_value_[1], view.rates->second.c_str());
   }
   SetHidden(arc_, !view.has_value);
   // Dimmed, "Last 62%" is two lines, so it drops to 14 pt to fit the ring; so
   // does "100%", which at 18 pt (46 px) would touch the 48 px opening's stroke.
   const bool small = dimmed_ || view.value.size() > 3;
-  lv_obj_set_style_text_font(value_label_, small ? &lv_font_montserrat_14 : &lv_font_montserrat_18,
-                             0);
+  SetFont(value_label_, small ? &lv_font_montserrat_14 : &lv_font_montserrat_18);
   // A retained reading decays to the neutral minimum once, on the way to dim;
   // its text still carries the last value, labelled "Last".
   if (dim_changed && dimmed_) {
@@ -401,9 +393,9 @@ void MetricCard::UpdateDial(const firmware::domain::MetricCardView& view, bool d
 }
 
 void MetricCard::UpdateBattery(const firmware::domain::MetricCardView& view, bool /*dim_changed*/) {
-  lv_label_set_text(value_label_, view.value.c_str());
+  SetText(value_label_, view.value.c_str());
   // The detail under the value, or the cause when there is no value.
-  lv_label_set_text(note_label_, view.has_value ? view.detail.c_str() : view.note.c_str());
+  SetText(note_label_, view.has_value ? view.detail.c_str() : view.note.c_str());
   if (view.power_mode) {
     // Power mode: power glyph replaces the battery cell, no bar, and the
     // breakdown or missing-source cause uses the full bottom line.
@@ -412,14 +404,12 @@ void MetricCard::UpdateBattery(const firmware::domain::MetricCardView& view, boo
     SetHidden(bar_, true);
     SetHidden(bolt_, true);
     SetHidden(power_icon_, false);
-    lv_obj_set_style_image_recolor(
-        power_icon_, theme::Color(!view.has_value || dimmed_ ? theme::kMuted : theme::kPowerBolt),
-        0);
-    lv_obj_set_style_opa(power_icon_, view.has_value ? LV_OPA_COVER : LV_OPA_40, 0);
+    SetStyleColor(power_icon_, LV_STYLE_IMAGE_RECOLOR,
+                  theme::Color(!view.has_value || dimmed_ ? theme::kMuted : theme::kPowerBolt));
+    SetStyleNumber(power_icon_, LV_STYLE_OPA, view.has_value ? LV_OPA_COVER : LV_OPA_40);
     // "Last 650W" or "Last 9999W" drops to 14 pt to fit the 90 px column.
     const bool small = view.value.size() > 5;
-    lv_obj_set_style_text_font(value_label_,
-                               small ? &lv_font_montserrat_14 : &lv_font_montserrat_18, 0);
+    SetFont(value_label_, small ? &lv_font_montserrat_14 : &lv_font_montserrat_18);
     lv_obj_set_y(value_label_, small ? 3 : 0);
 
     // With both readings, each name in its colour before its watts; with one,
@@ -429,21 +419,22 @@ void MetricCard::UpdateBattery(const firmware::domain::MetricCardView& view, boo
     const bool gpu = !view.gpu_watts.empty();
     const bool both = cpu && gpu;
     const uint32_t name = cpu ? theme::kPowerCpu : theme::kPowerGpu;
-    lv_obj_set_style_text_color(note_label_, theme::Color(cpu != gpu ? name : theme::kMuted), 0);
+    SetStyleColor(note_label_, LV_STYLE_TEXT_COLOR,
+                  theme::Color(cpu != gpu ? name : theme::kMuted));
     SetHidden(meter_caption_, !both && view.meter_caption.empty());
     SetHidden(meter_, true);
     SetHidden(meter_value_, !both);
     SetHidden(gpu_name_, !both);
     SetHidden(gpu_value_, !both);
-    lv_label_set_text(meter_caption_, both ? "CPU" : view.meter_caption.c_str());
-    lv_obj_set_style_text_color(meter_caption_,
-                                theme::Color(both ? theme::kPowerCpu : theme::kMuted), 0);
+    SetText(meter_caption_, both ? "CPU" : view.meter_caption.c_str());
+    SetStyleColor(meter_caption_, LV_STYLE_TEXT_COLOR,
+                  theme::Color(both ? theme::kPowerCpu : theme::kMuted));
     lv_obj_set_width(meter_caption_, both ? kCpuValueX : 146);
-    lv_label_set_text(meter_value_, view.cpu_watts.c_str());
+    SetText(meter_value_, view.cpu_watts.c_str());
     lv_obj_set_x(meter_value_, kCpuValueX);
     lv_obj_set_width(meter_value_, kPowerValueWidth);
-    lv_obj_set_style_text_align(meter_value_, LV_TEXT_ALIGN_LEFT, 0);
-    lv_label_set_text(gpu_value_, view.gpu_watts.c_str());
+    SetStyleNumber(meter_value_, LV_STYLE_TEXT_ALIGN, LV_TEXT_ALIGN_LEFT);
+    SetText(gpu_value_, view.gpu_watts.c_str());
     return;
   }
 
@@ -460,23 +451,23 @@ void MetricCard::UpdateBattery(const firmware::domain::MetricCardView& view, boo
   SetNumberColor(meter_caption_, false);
   lv_obj_set_x(meter_value_, 110);
   lv_obj_set_width(meter_value_, 36);
-  lv_obj_set_style_text_align(meter_value_, LV_TEXT_ALIGN_RIGHT, 0);
-  lv_obj_set_style_text_font(value_label_, &lv_font_montserrat_18, 0);
+  SetStyleNumber(meter_value_, LV_STYLE_TEXT_ALIGN, LV_TEXT_ALIGN_RIGHT);
+  SetFont(value_label_, &lv_font_montserrat_18);
   lv_obj_set_y(value_label_, 0);
   // No value: an empty, faded outline and no fill, never a flat battery.
   SetHidden(bar_, !view.has_value);
-  lv_obj_set_style_opa(cell_, view.has_value ? LV_OPA_COVER : LV_OPA_40, 0);
+  SetStyleNumber(cell_, LV_STYLE_OPA, view.has_value ? LV_OPA_COVER : LV_OPA_40);
   lv_bar_set_value(bar_, view.bar_per_mille, LV_ANIM_OFF);
-  lv_obj_set_style_bg_color(bar_, dimmed_ ? theme::Color(theme::kMuted) : accent_,
-                            LV_PART_INDICATOR);
+  SetStyleColor(bar_, LV_STYLE_BG_COLOR, dimmed_ ? theme::Color(theme::kMuted) : accent_,
+                LV_PART_INDICATOR);
   SetHidden(bolt_, !(view.has_value && view.charging));
 
   const bool line = view.has_value && !view.meter_caption.empty();
   SetHidden(meter_caption_, !line);
   SetHidden(meter_, !(line && view.show_meter));
   SetHidden(meter_value_, !(line && !view.meter_value.empty()));
-  lv_label_set_text(meter_caption_, view.meter_caption.c_str());
-  lv_label_set_text(meter_value_, view.meter_value.c_str());
+  SetText(meter_caption_, view.meter_caption.c_str());
+  SetText(meter_value_, view.meter_value.c_str());
   // A cause with no value or bar ("Health Unavailable") takes the whole line.
   lv_obj_set_width(meter_caption_, view.show_meter || !view.meter_value.empty() ? 50 : 146);
   lv_bar_set_value(meter_, view.meter_per_mille, LV_ANIM_OFF);
@@ -492,17 +483,17 @@ void MetricCard::UpdateRates(const firmware::domain::MetricCardView& view, bool 
     SetHidden(link_image_[slot], !used || wifi);
     if (used && !wifi) {
       const bool ethernet = view.links[slot] == firmware::domain::LinkGlyph::kEthernet;
-      lv_image_set_src(link_image_[slot], ethernet ? &kEthernetImage : &kOtherLinkImage);
+      SetImage(link_image_[slot], ethernet ? &kEthernetImage : &kOtherLinkImage);
       lv_obj_set_y(link_image_[slot], ethernet ? 4 : 3);
     }
   }
   const int32_t x = static_cast<int32_t>(shown) * kLinkSlotWidth;
   lv_obj_set_x(note_label_, x);
   lv_obj_set_width(note_label_, 146 - x);
-  lv_label_set_text(note_label_, view.note.c_str());
+  SetText(note_label_, view.note.c_str());
   const bool rates = view.rates.has_value();
-  lv_label_set_text(rate_value_[0], rates ? view.rates->first.c_str() : "--");
-  lv_label_set_text(rate_value_[1], rates ? view.rates->second.c_str() : "--");
+  SetText(rate_value_[0], rates ? view.rates->first.c_str() : "--");
+  SetText(rate_value_[1], rates ? view.rates->second.c_str() : "--");
   const int32_t levels[2] = {rates ? view.rates->first_per_mille : 0,
                              rates ? view.rates->second_per_mille : 0};
   for (int i = 0; i < 2; ++i) {

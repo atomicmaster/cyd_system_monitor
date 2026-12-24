@@ -3,6 +3,7 @@
 
 #include <cstdint>
 
+#include "firmware/ui/set_changed.hpp"
 #include "firmware/ui/system/agents/mascots.hpp"
 #include "firmware/ui/theme.hpp"
 
@@ -71,14 +72,6 @@ void Cycle(lv_obj_t* object, lv_anim_exec_xcb_t exec, int32_t frames, uint32_t d
   lv_anim_set_repeat_count(&animation, LV_ANIM_REPEAT_INFINITE);
   lv_anim_set_path_cb(&animation, lv_anim_path_linear);
   lv_anim_start(&animation);
-}
-
-void SetHidden(lv_obj_t* object, bool hidden) {
-  if (hidden) {
-    lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
-  } else {
-    lv_obj_remove_flag(object, LV_OBJ_FLAG_HIDDEN);
-  }
 }
 
 }  // namespace
@@ -156,11 +149,11 @@ void AgentsBar::Update(const firmware::domain::AgentsBarView& view, const std::s
   // "--" and its cause: no reading, so no mascot at all.
   const bool reading = !noticing && view.message.rfind("--", 0) != 0;
   SetHidden(notice_label_, !noticing);
-  lv_label_set_text(notice_label_, notice.c_str());
-  lv_label_set_text(message_label_, view.message.c_str());
+  SetText(notice_label_, notice.c_str());
+  SetText(message_label_, view.message.c_str());
   SetHidden(message_label_, noticing || view.message.empty());
   // The cause reads from the left; "Last" sits at the right end, clear of the mascots.
-  lv_obj_align(message_label_, reading ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID, 0, 0);
+  SetStyleNumber(message_label_, LV_STYLE_ALIGN, reading ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID);
 
   std::array<const firmware::domain::AgentBadge*, cyd::protocol::kAgentSlots> running{};
   for (const auto& badge : view.badges) {

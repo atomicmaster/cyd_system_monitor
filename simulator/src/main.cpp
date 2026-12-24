@@ -86,6 +86,9 @@ int main(int argc, char** argv) {
   if (scenario == "network-cards") {
     return simulator::scenarios::RunNetworkCards();
   }
+  if (scenario == "redraw") {
+    return simulator::scenarios::RunRedraw();
+  }
   if (scenario == "coverage") {
     return simulator::scenarios::RunCoverage();
   }
@@ -97,6 +100,6 @@ int main(int argc, char** argv) {
                "  scenario: smoke | display-smoke | calibration | peripherals | capacity | "
                "protocol-replay | cpu-lifecycle | cpu-replay | metric-cards | storage-cards | "
                "battery-cards | agents-bar | network-cards | system-screen | "
-               "settings | coverage | preview [dir]\n");
+               "settings | redraw | coverage | preview [dir]\n");
   return 2;
 }

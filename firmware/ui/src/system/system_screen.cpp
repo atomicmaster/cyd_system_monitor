@@ -3,6 +3,7 @@
 
 #include <string>
 
+#include "firmware/ui/set_changed.hpp"
 #include "firmware/ui/theme.hpp"
 
 namespace firmware::ui::system {
@@ -102,13 +103,6 @@ const char* SlotFlag(firmware::domain::RadioSlotState state) {
       return "";
   }
   return "";
-}
-void SetHidden(lv_obj_t* object, bool hidden) {
-  if (hidden) {
-    lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
-  } else {
-    lv_obj_remove_flag(object, LV_OBJ_FLAG_HIDDEN);
-  }
 }
 }  // namespace
 
@@ -301,12 +295,12 @@ void SystemScreen::ApplySlot(const RadioWidgets& widgets,
                              const firmware::domain::RadioSlotView& slot, uint32_t accent) {
   const lv_color_t color = theme::Color(SlotColor(slot.state, accent));
   if (lv_obj_check_type(widgets.icon, &lv_line_class)) {
-    lv_obj_set_style_line_color(widgets.icon, color, 0);
+    SetStyleColor(widgets.icon, LV_STYLE_LINE_COLOR, color);
   } else {
-    lv_obj_set_style_text_color(widgets.icon, color, 0);
+    SetStyleColor(widgets.icon, LV_STYLE_TEXT_COLOR, color);
   }
-  lv_obj_set_style_text_color(widgets.flag, color, 0);
-  lv_label_set_text_static(widgets.flag, SlotFlag(slot.state));
+  SetStyleColor(widgets.flag, LV_STYLE_TEXT_COLOR, color);
+  SetTextStatic(widgets.flag, SlotFlag(slot.state));
   const bool off = slot.state == firmware::domain::RadioSlotState::kOff;
   for (lv_obj_t* line : {widgets.slash_halo, widgets.slash}) {
     SetHidden(line, !off);
@@ -322,17 +316,16 @@ void SystemScreen::Update(const firmware::domain::CpuView& status,
                           const firmware::domain::CoverageStatus& coverage,
                           const std::string& notice) {
   // Live Host data needs no word: a cyan USB glyph. Every other state is spelled out.
-  lv_label_set_text(connection_label_,
-                    status.connected ? LV_SYMBOL_USB : status.connection.c_str());
-  lv_obj_set_style_text_color(connection_label_,
-                              theme::Color(status.connected ? theme::kCyan : theme::kText), 0);
+  SetText(connection_label_, status.connected ? LV_SYMBOL_USB : status.connection.c_str());
+  SetStyleColor(connection_label_, LV_STYLE_TEXT_COLOR,
+                theme::Color(status.connected ? theme::kCyan : theme::kText));
   if (!shown_coverage_ || shown_coverage_->wifi.state != coverage.wifi.state ||
       shown_coverage_->wifi.channel != coverage.wifi.channel) {
     ApplySlot(wifi_, coverage.wifi, theme::kCyan);
     const uint8_t channel = coverage.wifi.channel;
-    lv_label_set_text(wifi_channel_, channel == 0 ? "" : ("ch" + std::to_string(channel)).c_str());
-    lv_obj_set_style_text_color(wifi_channel_,
-                                theme::Color(SlotColor(coverage.wifi.state, theme::kCyan)), 0);
+    SetText(wifi_channel_, channel == 0 ? "" : ("ch" + std::to_string(channel)).c_str());
+    SetStyleColor(wifi_channel_, LV_STYLE_TEXT_COLOR,
+                  theme::Color(SlotColor(coverage.wifi.state, theme::kCyan)));
     // WiFi off has no channel: collapse the box with the flag (see ApplySlot).
     SetHidden(wifi_channel_, coverage.wifi.state == firmware::domain::RadioSlotState::kOff);
   }
@@ -340,7 +333,7 @@ void SystemScreen::Update(const firmware::domain::CpuView& status,
     ApplySlot(ble_, coverage.ble, theme::kBlue);
   }
   shown_coverage_ = coverage;
-  lv_label_set_text(clock_label_, status.clock.c_str());
+  SetText(clock_label_, status.clock.c_str());
   while (cards_.size() < cards.size()) {
     const size_t index = cards_.size();
     const auto layout = cards[index].layout;

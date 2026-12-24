@@ -68,6 +68,13 @@ CoreBars::CoreBars(lv_obj_t* parent) : root_(lv_obj_create(parent)) {
 }
 
 void CoreBars::Update(const std::vector<CoreBar>& bars, bool retained) {
+  const auto same = [](const CoreBar& a, const CoreBar& b) {
+    return a.load_percent == b.load_percent && a.kind == b.kind;
+  };
+  if (retained == retained_ &&
+      std::equal(bars.begin(), bars.end(), bars_.begin(), bars_.end(), same)) {
+    return;
+  }
   bars_ = bars;
   retained_ = retained;
   if (bars_.empty()) {

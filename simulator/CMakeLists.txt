@@ -68,6 +68,7 @@ add_executable(simulator
   src/scenarios/network_cards_scenario.cpp
   src/scenarios/system_screen_scenario.cpp
   src/scenarios/settings_scenario.cpp
+  src/scenarios/redraw_scenario.cpp
   src/scenarios/coverage_scenario.cpp
   src/scenarios/preview_scenario.cpp
   src/fixtures.cpp)
