@@ -10,7 +10,7 @@ This is the repository-local MVP backlog. The [implementation plan](../../IMPLEM
 
 The foundation sequence is complete: F01–F08 (M0, M1, M1a), then C01, TB01, TB02 and C02 in order. From here:
 
-1. Close **TB09**: run the [open items](TB09.md#remaining-slices-need-the-board) (dense traffic with the owner; the sniffer checks need a second radio). TB10 onward waits on it.
+1. Close **TB09**: run the [open items](TB09.md#remaining-slices-need-the-board) (a look at the live screen with the owner). TB10 onward waits on it.
 2. Run the open physical items of **TB03, TB04, TB05 and TB07** as their tickets list them, and **TB08**'s [signing, consent, launchd and hardware steps](TB08.md#remaining-human-and-physical-steps).
 3. **TB10 and TB11** are Executable and can start once TB09 is Done. They own separate parsers and views and can run in parallel; see [Parallel waves](#parallel-waves-after-the-first-path).
 4. **TB19**'s Host work is done; see [what remains](TB19.md#remaining).
