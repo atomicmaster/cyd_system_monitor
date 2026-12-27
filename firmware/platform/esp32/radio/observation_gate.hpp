@@ -9,6 +9,7 @@
 #include "firmware/domain/event_ring.hpp"
 #include "firmware/domain/label_arena.hpp"
 #include "firmware/domain/observation_record.hpp"
+#include "firmware/domain/receive_window.hpp"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "port_lock.hpp"
@@ -35,7 +36,8 @@ class ObservationGate {
 
   // The first two arrays are indexed by domain::Radio (and EventProtocol).
   struct Counts {
-    uint32_t outside_window[2] = {};
+    uint32_t outside_window[2] = {};  // late arrivals included
+    uint32_t late = 0;                // subset: arrived in time, processed after the close
     uint32_t wrong_radio[2] = {};  // subset of outside_window: a window of the other radio was open
     uint32_t drained[2] = {};      // samples folded by the radio task
     uint32_t unattributed_drops = 0;  // drops taken without a window of their own
@@ -44,7 +46,7 @@ class ObservationGate {
   // The task to notify with `bit` when a drain is due. Call before receiving.
   void SetDrainTask(TaskHandle_t task, uint32_t bit);
 
-  void BeginWindow(domain::Radio radio, uint32_t window_id, uint32_t generation, uint64_t start_us,
+  void BeginWindow(domain::Radio radio, uint32_t window_id, uint64_t start_us,
                    uint64_t deadline_us);
   void EndWindow();
 
@@ -61,6 +63,8 @@ class ObservationGate {
   // Radio task side: folds every queued sample (bounded batches) and the
   // control-frame counts into `accumulator`, moving labels to `labels`.
   void Drain(domain::WindowAccumulator& accumulator, domain::WindowLabels& labels);
+  // Packets of the window that just closed that were processed too late for it.
+  uint32_t late() const;
   uint32_t TakeDrops(uint32_t window_id);
   uint32_t TakeUnattributed();
 
@@ -71,14 +75,6 @@ class ObservationGate {
   uint32_t label_misses() const { return label_misses_.load(std::memory_order_relaxed); }
 
  private:
-  struct Window {
-    bool open = false;
-    domain::Radio radio = domain::Radio::kWifi;
-    uint32_t id = 0;
-    uint32_t generation = 0;
-    uint64_t start_us = 0;
-    uint64_t deadline_us = 0;
-  };
   // Samples carry no window ID: a drop is charged to the window that is open
   // while pushing. Set and read inside mux_ only; there is one gate.
   struct OpenWindowKey {
@@ -90,9 +86,11 @@ class ObservationGate {
   bool Covers(domain::Radio radio, uint64_t arrival_us);
 
   mutable portMUX_TYPE mux_ = portMUX_INITIALIZER_UNLOCKED;
-  Window window_;
+  domain::ReceiveWindow window_;
+  uint32_t window_id_ = 0;
   uint32_t outside_window_[2] = {};
   uint32_t wrong_radio_[2] = {};
+  uint32_t late_total_ = 0;
   uint32_t count_only_[4] = {};  // by WiFi frame type, since the last drain
   uint32_t count_only_airtime_us_[4] = {};
   bool drain_requested_ = false;

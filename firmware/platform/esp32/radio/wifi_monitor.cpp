@@ -9,6 +9,7 @@
 #include "esp_netif.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
+#include "firmware/domain/wifi_capture.hpp"
 
 namespace firmware::platform::esp32::radio {
 
@@ -16,6 +17,12 @@ namespace {
 
 using domain::DriverResult;
 using domain::FaultOp;
+
+static_assert(domain::kPromiscuousManagement == WIFI_PROMIS_FILTER_MASK_MGMT &&
+              domain::kPromiscuousControl == WIFI_PROMIS_FILTER_MASK_CTRL &&
+              domain::kPromiscuousData == WIFI_PROMIS_FILTER_MASK_DATA &&
+              domain::kPromiscuousFcsFail == WIFI_PROMIS_FILTER_MASK_FCSFAIL &&
+              domain::kPromiscuousControlFilter == WIFI_PROMIS_CTRL_FILTER_MASK_ALL);
 
 WifiMonitor* g_monitor = nullptr;
 
@@ -75,7 +82,7 @@ void WifiMonitor::OnPacket(void* buffer, int type) {
   const auto arrival_us = static_cast<uint64_t>(esp_timer_get_time());
   const size_t length = packet->rx_ctrl.sig_len;  // includes the FCS
   const uint8_t* payload = packet->payload;
-  const bool fcs_valid = packet->rx_ctrl.rx_state == 0;
+  const bool fcs_valid = domain::FcsValid(packet->rx_ctrl.rx_state);
   uint16_t airtime_us = 0;
   const bool timed = EstimateAirtimeUs(packet->rx_ctrl, static_cast<uint32_t>(length), airtime_us);
 
@@ -125,14 +132,11 @@ DriverResult WifiMonitor::Init() {
   if (err == ESP_OK) err = esp_wifi_set_mode(WIFI_MODE_NULL);
   if (err == ESP_OK) err = esp_wifi_start();
   if (err == ESP_OK) {
-    // Never WIFI_PROMIS_FILTER_MASK_FCSFAIL: damaged frames are not evidence.
-    wifi_promiscuous_filter_t filter = {.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT |
-                                                       WIFI_PROMIS_FILTER_MASK_CTRL |
-                                                       WIFI_PROMIS_FILTER_MASK_DATA};
+    wifi_promiscuous_filter_t filter = {.filter_mask = domain::kPromiscuousFilter};
     err = esp_wifi_set_promiscuous_filter(&filter);
   }
   if (err == ESP_OK) {
-    wifi_promiscuous_filter_t filter = {.filter_mask = WIFI_PROMIS_CTRL_FILTER_MASK_ALL};
+    wifi_promiscuous_filter_t filter = {.filter_mask = domain::kPromiscuousControlFilter};
     err = esp_wifi_set_promiscuous_ctrl_filter(&filter);
   }
   if (err == ESP_OK) {

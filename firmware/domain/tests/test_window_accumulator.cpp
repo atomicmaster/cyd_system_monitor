@@ -43,6 +43,8 @@ struct Consumer : RecordConsumer {
     totals = t;
     quiet_ok = quiet;
   }
+  void OnConfiguration(uint32_t) override {}
+  void OnFault(Radio) override {}
 };
 
 MacAddress Mac(uint32_t n) {

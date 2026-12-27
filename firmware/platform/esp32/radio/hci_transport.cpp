@@ -6,6 +6,7 @@
 
 #include "esp_bt.h"
 #include "esp_timer.h"
+#include "firmware/domain/receive_window.hpp"
 
 namespace firmware::platform::esp32::radio {
 
@@ -100,12 +101,15 @@ int HciTransport::OnReceive(const uint8_t* data, uint16_t length) {
     malformed_.fetch_add(1, std::memory_order_relaxed);
     return ESP_OK;
   }
-  Frame frame;
-  frame.arrival_us = NowUs();
-  std::memcpy(frame.bytes, data, length);
   // Routing only: LE Meta events (advertising floods) and everything else go to
   // different buffers so a flood cannot evict command completions.
   const bool advertising = data[0] == kH4Event && data[1] == kLeMetaEvent;
+  // Before the stamp, so a packet with an arrival earlier than SettleReceived's
+  // call is always one it waits for.
+  if (advertising) advertising_received_.fetch_add(1);
+  Frame frame;
+  frame.arrival_us = NowUs();
+  std::memcpy(frame.bytes, data, length);
   MessageBufferHandle_t buffer = advertising ? advertising_buffer_ : command_buffer_;
   const size_t size = sizeof(frame.arrival_us) + length;
   size_t sent = 0;
@@ -118,7 +122,10 @@ int HciTransport::OnReceive(const uint8_t* data, uint16_t length) {
     sent = xMessageBufferSend(buffer, &frame, size, 0);
     if (sent != 0) xTaskNotifyGive(worker_);
   }
-  if (sent == 0) rx_overflow_.fetch_add(1, std::memory_order_relaxed);
+  if (sent == 0) {
+    rx_overflow_.fetch_add(1, std::memory_order_relaxed);
+    if (advertising) advertising_settled_.fetch_add(1);
+  }
   return ESP_OK;
 }
 
@@ -130,16 +137,29 @@ void HciTransport::RunWorker() {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     for (;;) {
       size_t size = xMessageBufferReceive(command_buffer_, &frame, sizeof(frame), 0);
-      if (size == 0) size = xMessageBufferReceive(advertising_buffer_, &frame, sizeof(frame), 0);
+      const bool advertising = size == 0;
+      if (advertising) {
+        size = xMessageBufferReceive(advertising_buffer_, &frame, sizeof(frame), 0);
+      }
       if (size == 0) break;
       if (size <= sizeof(frame.arrival_us)) {
         malformed_.fetch_add(1, std::memory_order_relaxed);
-        continue;
+      } else {
+        ParseContext context{handler_, handler_context_, frame.arrival_us};
+        HandlePacket(frame.bytes, size - sizeof(frame.arrival_us), frame.arrival_us, &context);
       }
-      ParseContext context{handler_, handler_context_, frame.arrival_us};
-      HandlePacket(frame.bytes, size - sizeof(frame.arrival_us), frame.arrival_us, &context);
+      if (advertising) advertising_settled_.fetch_add(1);
     }
   }
+}
+
+bool HciTransport::SettleReceived() {
+  const uint32_t target = advertising_received_.load();
+  for (int waited = 0; !domain::WorkerCaughtUp(advertising_settled_.load(), target); ++waited) {
+    if (waited == kSettleTicks) return false;
+    vTaskDelay(1);
+  }
+  return true;
 }
 
 void HciTransport::HandlePacket(const uint8_t* bytes, size_t length, uint64_t arrival_us,

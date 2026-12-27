@@ -344,6 +344,26 @@ void RunRadioStatus() {
            static_cast<unsigned long>(status.unattributed_drops),
            static_cast<unsigned long>(status.message_overflows),
            static_cast<unsigned long>(status.control_overflows));
+  const auto& receive = status.receive;
+  ESP_LOGI(kTag,
+           "DEV:RADIO_STATUS: windows eligible=%lu quiet=%lu samples=%lu records=%lu "
+           "unrecorded=%lu label_misses=%lu misc_frames=%lu late=%lu settle_timeouts=%lu",
+           static_cast<unsigned long>(receive.eligible_windows),
+           static_cast<unsigned long>(receive.quiet_windows),
+           static_cast<unsigned long>(receive.samples), static_cast<unsigned long>(receive.records),
+           static_cast<unsigned long>(receive.unrecorded),
+           static_cast<unsigned long>(receive.label_misses),
+           static_cast<unsigned long>(receive.misc_frames),
+           static_cast<unsigned long>(receive.late),
+           static_cast<unsigned long>(receive.settle_timeouts));
+  ESP_LOGI(kTag,
+           "DEV:RADIO_STATUS: ring_peak=%lu live_drains=%lu drain_max_us=%lu "
+           "drain_window_max_us=%lu finalize_max_us=%lu",
+           static_cast<unsigned long>(receive.ring_peak),
+           static_cast<unsigned long>(receive.live_drains),
+           static_cast<unsigned long>(receive.drain_max_us),
+           static_cast<unsigned long>(receive.drain_window_max_us),
+           static_cast<unsigned long>(receive.finalize_max_us));
   const auto& hci = status.hci;
   ESP_LOGI(kTag,
            "DEV:RADIO_STATUS: hci vhci_rx_overflow=%lu malformed=%lu commands_sent=%lu "

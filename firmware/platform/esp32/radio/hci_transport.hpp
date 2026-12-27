@@ -73,6 +73,9 @@ class HciTransport {
   // A command's deadline covers waiting for the controller to accept it plus its completion.
   static constexpr uint64_t kCommandTimeoutUs = 500'000;
   static constexpr uint64_t kResetTimeoutUs = 1'000'000;
+  // The worker outranks the radio task on the same core, so it has normally
+  // settled before the first check; this bounds the wait when it is blocked.
+  static constexpr int kSettleTicks = 2;
   // Bring-up attempts (initial boot plus controller resets) before the radio is faulted.
   static constexpr int kMaxBootAttempts = 3;
 
@@ -99,6 +102,10 @@ class HciTransport {
   // stats().rx_overflow alone, cheap enough for every window.
   uint32_t rx_overflow() const { return rx_overflow_.load(std::memory_order_relaxed); }
   TaskHandle_t worker() const { return worker_; }
+
+  // Waits until the worker has dealt with every advertising packet received
+  // before the call. False if it has not within kSettleTicks.
+  bool SettleReceived();
 
   // Used by the VHCI callbacks (file scope in the .cpp).
   int OnReceive(const uint8_t* data, uint16_t length);
@@ -129,6 +136,10 @@ class HciTransport {
   uint64_t reset_us_ = 0;  // when the controller was last disabled; 0: never
   domain::hci::Result result_;
 
+  // Advertising packets received, counted before their arrival is stamped, and
+  // those the worker finished or that found no room. Both wrap.
+  std::atomic<uint32_t> advertising_received_{0};
+  std::atomic<uint32_t> advertising_settled_{0};
   std::atomic<uint32_t> rx_overflow_{0};
   std::atomic<uint32_t> malformed_{0};
   std::atomic<uint32_t> stale_dropped_{0};

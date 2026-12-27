@@ -48,6 +48,7 @@ RadioRunner::RadioRunner(RadioDriver& driver, ControlSource& control, RadioSink&
     : driver_(driver), control_(control), sink_(sink), scheduler_(std::move(config)) {}
 
 void RadioRunner::EmitConfig() {
+  driver_.ConfigurationChanged(config_generation_);
   sink_.Emit(RadioMessage::ConfigApplied(ToConfigApplied(config_generation_, scheduler_.config())));
 }
 
@@ -100,6 +101,7 @@ DriverResult RadioRunner::StopReceiver(Radio radio) {
 }
 
 void RadioRunner::NoteFault(Radio radio, const DriverResult& result, bool receiver_on) {
+  driver_.RadioFaulted(radio);
   const size_t i = Index(radio);
   clean_windows_[i] = 0;
   if (fault_active_[i] && fault_op_[i] == result.op && fault_code_[i] == result.code &&

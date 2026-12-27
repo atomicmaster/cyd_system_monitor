@@ -14,8 +14,10 @@
 
 #include "firmware/domain/coverage.hpp"
 #include "firmware/domain/event_ring.hpp"
+#include "firmware/domain/observation_record.hpp"
 #include "firmware/domain/radio_messages.hpp"
 #include "firmware/domain/radio_runner.hpp"
+#include "firmware/domain/receive_window.hpp"
 
 namespace {
 
@@ -310,6 +312,63 @@ struct RingRig {
       : driver(control, drain_on_close), runner(driver, control, sink) {}
   FakeControl control;
   RingDriver driver;
+  FakeSink sink;
+  RadioRunner runner;
+};
+
+// The platform's path from a received frame to a consumer, on the fake clock: one
+// frame arrives in the middle of every window and is folded at the close.
+class HandoffDriver : public FakeDriver, public RecordConsumer {
+ public:
+  explicit HandoffDriver(FakeControl& control) : FakeDriver(control) {}
+
+  void BeginWindow(uint32_t id, uint32_t generation, uint64_t start_us,
+                   uint64_t deadline_us) override {
+    FakeDriver::BeginWindow(id, generation, start_us, deadline_us);
+    const Radio radio = starts[0] > starts[1] ? Radio::kWifi : Radio::kBle;
+    window_.Open(radio, start_us, deadline_us);
+    accumulator_.Begin(radio, id, generation);
+    if (window_.Classify(radio, start_us + 1) == Arrival::kInside) accumulator_.Add({});
+  }
+  void EndWindow() override {
+    FakeDriver::EndWindow();
+    window_.Close();
+    // A packet the worker had not reached yet when the window closed.
+    if (std::exchange(late_packet, false)) window_.Classify(window_.radio(), window_.start_us());
+  }
+  void FinalizeWindow(const WindowReport& report) override {
+    if (window_.late() > 0) accumulator_.MarkLoss(LossKind::kLate, 0);
+    accumulator_.Finalize(report, *this);
+  }
+  void ConfigurationChanged(uint32_t generation) override { OnConfiguration(generation); }
+  void RadioFaulted(Radio radio) override { OnFault(radio); }
+
+  void OnRecord(const ObservationRecord&, uint64_t first, uint64_t) override {
+    events.push_back("record " + std::to_string(first));
+  }
+  void OnWindow(const WindowReport& report, const WindowTotals&, bool quiet_ok) override {
+    events.push_back("window gen " + std::to_string(report.config_generation) +
+                     (quiet_ok ? "" : " uncertain"));
+  }
+  void OnConfiguration(uint32_t generation) override {
+    events.push_back("config " + std::to_string(generation));
+  }
+  void OnFault(Radio radio) override {
+    events.push_back(radio == Radio::kWifi ? "fault wifi" : "fault ble");
+  }
+
+  bool late_packet = false;
+  std::vector<std::string> events;
+
+ private:
+  ReceiveWindow window_;
+  WindowAccumulator accumulator_;
+};
+
+struct HandoffRig {
+  HandoffRig() : driver(control), runner(driver, control, sink) {}
+  FakeControl control;
+  HandoffDriver driver;
   FakeSink sink;
   RadioRunner runner;
 };
@@ -1193,6 +1252,54 @@ int main() {
                finalized[2].report.end == WindowEnd::kConfigurationChanged &&
                finalized[3].report.end == WindowEnd::kDriverFault,
            "drops are counted first; faulted and cut-short windows are finalized too");
+  }
+
+  // What a consumer sees, in order.
+  {
+    using Events = std::vector<std::string>;
+    HandoffRig rig;
+    rig.runner.Step();
+    Expect(rig.driver.events == Events{"config 1", "record 1", "window gen 1"},
+           "the first configuration comes before the first record");
+
+    // The change arrives during a BLE window that also has a late packet.
+    rig.driver.events.clear();
+    rig.driver.late_packet = true;
+    rig.driver.ScheduleControl(rig.driver.now_us + 150'000, {.wifi_dwell_ms = 300});
+    rig.runner.Step();
+    Expect(rig.driver.events == Events{"config 2"},
+           "a window cut short by a change leaves no trace, then the change is delivered");
+    rig.driver.events.clear();
+    rig.runner.Step();
+    Expect(rig.driver.events == Events{"record 2", "window gen 2"},
+           "the new generation starts clean: the old late packet does not follow it");
+
+    rig.driver.events.clear();
+    rig.driver.late_packet = true;
+    rig.runner.Step();
+    Expect(rig.driver.events == Events{"record 3", "window gen 2 uncertain"},
+           "a late packet makes its own window uncertain");
+    rig.driver.events.clear();
+    rig.runner.Step();
+    Expect(rig.driver.events == Events{"record 4", "window gen 2"}, "and no other");
+  }
+  {
+    using Events = std::vector<std::string>;
+    HandoffRig rig;
+    rig.driver.window_faults = {
+        {false, FaultOp::kHardwareError, 1}, {}, {false, FaultOp::kHardwareError, 1}};
+    rig.runner.Step();
+    Expect(rig.driver.events == Events{"config 1", "fault wifi"},
+           "a fault discards its window and is delivered");
+    rig.driver.events.clear();
+    rig.runner.Step();
+    Expect(rig.driver.events == Events{"record 1", "window gen 1"},
+           "later records follow the fault; the discarded window used no sequence number");
+    rig.driver.events.clear();
+    rig.runner.Step();
+    Expect(
+        rig.driver.events == Events{"fault wifi"} && rig.sink.Count(RadioMessageKind::kFault) == 1,
+        "a repeated fault reaches the consumer though the app loop hears it once");
   }
 
   if (failures == 0) {

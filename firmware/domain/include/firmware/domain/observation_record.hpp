@@ -74,6 +74,8 @@ struct ObservationRecord {
 static_assert(std::is_trivially_copyable_v<ObservationRecord>);
 static_assert(sizeof(ObservationRecord) <= 40);
 
+// kReport has no source today: a window's report reaches Finalize by a direct
+// call on the radio task, so no queue can lose it.
 enum class LossKind : uint8_t { kRing, kHciPacket, kLate, kReport };
 
 struct WindowTotals {
@@ -97,6 +99,12 @@ class RecordConsumer {
   // After the window's records. `quiet_ok` is false whenever anything was lost,
   // unrecorded or uncertain: such a window never counts as quiet.
   virtual void OnWindow(const WindowReport& report, const WindowTotals& totals, bool quiet_ok) = 0;
+  // A configuration took effect: after the last window of the old generation and
+  // before anything of the new one. The first one comes before the first window.
+  virtual void OnConfiguration(uint32_t generation) = 0;
+  // The radio failed. The window it failed in is discarded, and this comes
+  // before any later record. Repeated while the fault repeats.
+  virtual void OnFault(Radio radio) = 0;
 };
 
 // Owned and called by the radio task only. Fixed storage, no allocation.

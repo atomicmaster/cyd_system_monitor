@@ -37,10 +37,19 @@ void Esp32RadioDriver::BeginWindow(uint32_t window_id, uint32_t config_generatio
   window_labels_.Reset();
   window_drain_us_ = 0;
   hci_overflow_ = hci_.rx_overflow();
-  gate_.BeginWindow(window_radio_, window_id, config_generation, start_us, deadline_us);
+  settle_timed_out_ = false;
+  gate_.BeginWindow(window_radio_, window_id, start_us, deadline_us);
 }
 
-void Esp32RadioDriver::EndWindow() { gate_.EndWindow(); }
+void Esp32RadioDriver::EndWindow() {
+  // Packets that arrived in time may still wait for the HCI worker. The gate
+  // checks arrival times, so holding it open meanwhile admits nothing newer.
+  if (window_radio_ == domain::Radio::kBle && !hci_.SettleReceived()) {
+    settle_timed_out_ = true;
+    settle_timeouts_.fetch_add(1, std::memory_order_relaxed);
+  }
+  gate_.EndWindow();
+}
 
 domain::DriverResult Esp32RadioDriver::StartWifi(uint8_t channel) {
   window_radio_ = domain::Radio::kWifi;
@@ -110,6 +119,7 @@ void Esp32RadioDriver::FinalizeWindow(const domain::WindowReport& report) {
   if (window_radio_ == domain::Radio::kBle && hci_.rx_overflow() != hci_overflow_) {
     accumulator_.MarkLoss(domain::LossKind::kHciPacket, 0);
   }
+  if (settle_timed_out_ || gate_.late() > 0) accumulator_.MarkLoss(domain::LossKind::kLate, 0);
   accumulator_.Finalize(report, consumer_);
   accumulator_.Discard();  // eligible or not, nothing carries into the next window
   StoreMax(finalize_max_us_, static_cast<uint32_t>(NowUs() - begin_us));
@@ -134,6 +144,8 @@ Esp32RadioDriver::ReceiveCounters Esp32RadioDriver::counters() const {
   counters.eligible_windows = load(consumer_.eligible);
   counters.quiet_windows = load(consumer_.quiet);
   counters.misc_frames = gate_.misc_frames();
+  counters.late = gate_.counts().late;
+  counters.settle_timeouts = load(settle_timeouts_);
   return counters;
 }
 

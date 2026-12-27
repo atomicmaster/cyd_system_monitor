@@ -29,7 +29,7 @@ bool ReceiveMessage(domain::RadioMessage& out);
 
 // Counters from the radio side, for DEV:RADIO_STATUS.
 struct RadioStatus {
-  Esp32RadioDriver::ReceiveCounters receive;  // prototype (TB10)
+  Esp32RadioDriver::ReceiveCounters receive;
   bool started = false;
   bool wifi_init_ok = false;
   bool ble_init_ok = false;

@@ -21,10 +21,11 @@ void ObservationGate::SetDrainTask(TaskHandle_t task, uint32_t bit) {
   portEXIT_CRITICAL(&mux_);
 }
 
-void ObservationGate::BeginWindow(Radio radio, uint32_t window_id, uint32_t generation,
-                                  uint64_t start_us, uint64_t deadline_us) {
+void ObservationGate::BeginWindow(Radio radio, uint32_t window_id, uint64_t start_us,
+                                  uint64_t deadline_us) {
   portENTER_CRITICAL(&mux_);
-  window_ = {true, radio, window_id, generation, start_us, deadline_us};
+  window_.Open(radio, start_us, deadline_us);
+  window_id_ = window_id;
   for (size_t type = 0; type < 4; ++type) {
     count_only_[type] = 0;
     count_only_airtime_us_[type] = 0;
@@ -36,16 +37,16 @@ void ObservationGate::BeginWindow(Radio radio, uint32_t window_id, uint32_t gene
 
 void ObservationGate::EndWindow() {
   portENTER_CRITICAL(&mux_);
-  window_.open = false;
+  window_.Close();
   portEXIT_CRITICAL(&mux_);
 }
 
 bool ObservationGate::Covers(Radio radio, uint64_t arrival_us) {
-  const bool in_time =
-      window_.open && arrival_us >= window_.start_us && arrival_us <= window_.deadline_us;
-  if (in_time && window_.radio == radio) return true;
+  const domain::Arrival arrival = window_.Classify(radio, arrival_us);
+  if (arrival == domain::Arrival::kInside) return true;
   ++outside_window_[Index(radio)];
-  if (in_time) ++wrong_radio_[Index(radio)];
+  if (arrival == domain::Arrival::kOtherRadio) ++wrong_radio_[Index(radio)];
+  if (arrival == domain::Arrival::kLate) ++late_total_;
   return false;
 }
 
@@ -55,7 +56,7 @@ bool ObservationGate::Offer(Radio radio, uint64_t arrival_us, ObservationSample 
   portENTER_CRITICAL(&mux_);
   const bool accepted = Covers(radio, arrival_us);
   if (accepted) {
-    sample.offset_us = static_cast<uint32_t>(arrival_us - window_.start_us);
+    sample.offset_us = static_cast<uint32_t>(arrival_us - window_.start_us());
     sample.label = label.hidden ? domain::kHiddenLabel : domain::kNoLabel;
     if (label.length > 0 && !label.hidden) {
       sample.label = labels_.Add(label.data, label.length);
@@ -64,7 +65,7 @@ bool ObservationGate::Offer(Radio radio, uint64_t arrival_us, ObservationSample 
       }
     }
     // Nested spinlock: the ring's own, always taken inside this one.
-    OpenWindowKey::window_id = window_.id;
+    OpenWindowKey::window_id = window_id_;
     ring_.Push(sample);
     const size_t waiting = ring_.size();
     if (waiting > ring_peak_.load(std::memory_order_relaxed)) {
@@ -97,7 +98,7 @@ bool ObservationGate::OfferCountOnly(Radio radio, uint64_t arrival_us, uint8_t f
 void ObservationGate::Drain(domain::WindowAccumulator& accumulator, domain::WindowLabels& labels) {
   portENTER_CRITICAL(&mux_);
   drain_requested_ = false;  // before popping, so a later crossing notifies again
-  const size_t index = Index(window_.radio);
+  const size_t index = Index(window_.radio());
   portEXIT_CRITICAL(&mux_);
 
   ObservationSample batch[kDrainBatch];
@@ -140,6 +141,13 @@ void ObservationGate::Drain(domain::WindowAccumulator& accumulator, domain::Wind
   }
 }
 
+uint32_t ObservationGate::late() const {
+  portENTER_CRITICAL(&mux_);
+  const uint32_t late = window_.late();
+  portEXIT_CRITICAL(&mux_);
+  return late;
+}
+
 uint32_t ObservationGate::TakeDrops(uint32_t window_id) { return ring_.TakeDrops(window_id); }
 
 uint32_t ObservationGate::TakeUnattributed() {
@@ -151,6 +159,7 @@ uint32_t ObservationGate::TakeUnattributed() {
 ObservationGate::Counts ObservationGate::counts() const {
   Counts counts;
   portENTER_CRITICAL(&mux_);
+  counts.late = late_total_;
   for (size_t i = 0; i < 2; ++i) {
     counts.outside_window[i] = outside_window_[i];
     counts.wrong_radio[i] = wrong_radio_[i];

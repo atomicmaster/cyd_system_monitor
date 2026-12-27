@@ -96,6 +96,12 @@ class RadioDriver {
   // taken, just before the report is emitted. Called for every report,
   // including faulted and cut-short windows: the platform decides eligibility.
   virtual void FinalizeWindow(const WindowReport& report) { (void)report; }
+  // A configuration took effect. Called after the last window of the old
+  // generation was finalized and before the first window of the new one.
+  virtual void ConfigurationChanged(uint32_t generation) { (void)generation; }
+  // The radio failed: every time, not only when the app loop is told. Called
+  // before the window it failed in is finalized (as a driver fault).
+  virtual void RadioFaulted(Radio radio) { (void)radio; }
 };
 
 // An operator change delivered to the radio task. Plain data, so it can cross a

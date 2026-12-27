@@ -36,7 +36,9 @@ class Esp32RadioDriver final : public domain::RadioDriver {
     uint32_t label_misses = 0;
     uint32_t eligible_windows = 0;
     uint32_t quiet_windows = 0;
-    uint32_t misc_frames = 0;  // WIFI_PKT_MISC, rejected
+    uint32_t misc_frames = 0;      // WIFI_PKT_MISC, rejected
+    uint32_t late = 0;             // arrived in a window, processed after its close
+    uint32_t settle_timeouts = 0;  // BLE windows closed before the HCI worker caught up
   };
 
   Esp32RadioDriver() : wifi_(gate_), ble_(hci_, gate_) {}
@@ -64,6 +66,8 @@ class Esp32RadioDriver final : public domain::RadioDriver {
   uint32_t TakeDrops(uint32_t window_id) override;
   uint32_t TakeUnattributed() override;
   void FinalizeWindow(const domain::WindowReport& report) override;
+  void ConfigurationChanged(uint32_t generation) override { consumer_.OnConfiguration(generation); }
+  void RadioFaulted(domain::Radio radio) override { consumer_.OnFault(radio); }
 
   ReceiveCounters counters() const;
   const ObservationGate& gate() const { return gate_; }
@@ -87,6 +91,8 @@ class Esp32RadioDriver final : public domain::RadioDriver {
       eligible.fetch_add(1, std::memory_order_relaxed);
       if (quiet_ok) quiet.fetch_add(1, std::memory_order_relaxed);
     }
+    void OnConfiguration(uint32_t) override {}
+    void OnFault(domain::Radio) override {}
     std::atomic<uint32_t> records{0};
     std::atomic<uint32_t> samples{0};
     std::atomic<uint32_t> unrecorded{0};
@@ -102,12 +108,14 @@ class Esp32RadioDriver final : public domain::RadioDriver {
   domain::WindowLabels window_labels_;
   CountingConsumer consumer_;
   uint32_t window_drain_us_ = 0;
-  uint32_t hci_overflow_ = 0;  // the transport's count when the window began
+  bool settle_timed_out_ = false;  // the closing BLE window's
+  uint32_t hci_overflow_ = 0;      // the transport's count when the window began
   // Written by the radio task, read by the console.
   std::atomic<uint32_t> live_drains_{0};
   std::atomic<uint32_t> drain_max_us_{0};
   std::atomic<uint32_t> drain_window_max_us_{0};
   std::atomic<uint32_t> finalize_max_us_{0};
+  std::atomic<uint32_t> settle_timeouts_{0};
   HciTransport hci_;
   WifiMonitor wifi_;
   BleScanner ble_;
