@@ -96,6 +96,8 @@ class HciTransport {
   bool TakeHardwareError(uint8_t* code);
 
   HciStats stats() const;
+  // stats().rx_overflow alone, cheap enough for every window.
+  uint32_t rx_overflow() const { return rx_overflow_.load(std::memory_order_relaxed); }
   TaskHandle_t worker() const { return worker_; }
 
   // Used by the VHCI callbacks (file scope in the .cpp).

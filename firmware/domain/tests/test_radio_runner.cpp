@@ -150,6 +150,7 @@ class FakeDriver : public RadioDriver {
     log.push_back("drain");
   }
   uint32_t TakeDrops(uint32_t window_id) override {
+    log.push_back("drops");
     const auto it = drops.find(window_id);
     if (it == drops.end()) return 0;
     const uint32_t count = it->second;
@@ -157,6 +158,10 @@ class FakeDriver : public RadioDriver {
     return count;
   }
   uint32_t TakeUnattributed() override { return std::exchange(unattributed, 0); }
+  void FinalizeWindow(const WindowReport& report) override {
+    log.push_back("finalize");
+    finalized.push_back({report, sink == nullptr ? 0 : sink->Reports().size()});
+  }
 
   void ScheduleControl(uint64_t at_us, ControlRequest request) {
     scheduled = std::make_pair(at_us, request);
@@ -181,6 +186,12 @@ class FakeDriver : public RadioDriver {
   std::vector<uint64_t> waits;
   std::vector<uint8_t> wifi_channels;
   std::vector<Begin> begun;
+  struct Finalized {
+    WindowReport report;
+    size_t reports_before;  // report messages already emitted at the call
+  };
+  std::vector<Finalized> finalized;
+  const FakeSink* sink = nullptr;
   std::vector<uint64_t> stop_times_us;
   std::vector<std::string> log;
   int drains = 0;
@@ -230,7 +241,9 @@ class FakeDriver : public RadioDriver {
 
 struct Rig {
   explicit Rig(ObservationConfig config = {})
-      : driver(control), runner(driver, control, sink, std::move(config)) {}
+      : driver(control), runner(driver, control, sink, std::move(config)) {
+    driver.sink = &sink;
+  }
   void Steps(int count) {
     for (int i = 0; i < count; ++i) runner.Step();
   }
@@ -713,9 +726,9 @@ int main() {
   {
     Rig rig({.ble_enabled = false});
     rig.Steps(1);
-    Expect(rig.driver.log ==
-               std::vector<std::string>({"start wifi", "begin", "end", "stop wifi", "drain"}),
-           "start, then begin; end before stop; drain after stop");
+    Expect(rig.driver.log == std::vector<std::string>({"start wifi", "begin", "end", "stop wifi",
+                                                       "drain", "drops", "finalize"}),
+           "start, then begin; end before stop; drain, drops and finalize after stop");
     const auto& begin = rig.driver.begun.at(0);
     Expect(begin.window_id == 1 && begin.start_us == 800 && begin.deadline_us == 205'000 &&
                begin.called_at_us == 800,
@@ -727,8 +740,9 @@ int main() {
     rig.Steps(1);
     Expect(rig.driver.begun.empty() && rig.driver.ends == 0,
            "no window is opened for a receiver that did not start");
-    Expect(rig.driver.log == std::vector<std::string>({"start wifi", "stop wifi"}),
-           "a failed start is followed by a stop");
+    Expect(rig.driver.log ==
+               std::vector<std::string>({"start wifi", "stop wifi", "drops", "finalize"}),
+           "a failed start is followed by a stop, and its report is still finalized");
   }
   {
     Rig rig({.ble_enabled = false});
@@ -1149,6 +1163,36 @@ int main() {
     rig.Steps(1);
     Expect(rig.sink.Reports().at(2).window.channel == 2,
            "disabling BLE keeps the WiFi walk where it was");
+  }
+
+  // FinalizeWindow gets the finished report, once per report, before it is emitted.
+  {
+    Rig rig;
+    rig.driver.drops[1] = 3;
+    rig.driver.unattributed = 2;
+    rig.driver.window_faults = {{}, {false, FaultOp::kHardwareError, 1}};
+    rig.Steps(2);
+    rig.driver.ScheduleControl(rig.driver.now_us + 50'000, {.ble_enabled = false});
+    rig.Steps(1);
+    rig.driver.start_results[0] = {Fail(FaultOp::kStart, -5)};
+    rig.Steps(1);
+    const auto reports = rig.sink.Reports();
+    const auto& finalized = rig.driver.finalized;
+    Expect(reports.size() == 4 && finalized.size() == 4, "one finalize per report");
+    bool same = reports.size() == finalized.size();
+    for (size_t i = 0; same && i < reports.size(); ++i) {
+      const WindowReport& a = finalized[i].report;
+      const WindowReport& b = reports[i];
+      same = finalized[i].reports_before == i && a.window_id == b.window_id && a.end == b.end &&
+             a.observed_ms == b.observed_ms && a.dropped_events == b.dropped_events &&
+             a.config_generation == b.config_generation && a.completed_ms == b.completed_ms;
+    }
+    Expect(same, "finalize sees the complete report before the report message");
+    Expect(finalized.size() == 4 && finalized[0].report.dropped_events == 5 &&
+               finalized[1].report.end == WindowEnd::kDriverFault &&
+               finalized[2].report.end == WindowEnd::kConfigurationChanged &&
+               finalized[3].report.end == WindowEnd::kDriverFault,
+           "drops are counted first; faulted and cut-short windows are finalized too");
   }
 
   if (failures == 0) {

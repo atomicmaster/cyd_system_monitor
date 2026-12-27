@@ -135,17 +135,20 @@ DriverResult BleScanner::TakeWindowFault() {
 
 void BleScanner::OnReport(const domain::hci::Report& report, uint64_t arrival_us, void* context) {
   auto* self = static_cast<BleScanner*>(context);
-  domain::ObservationEvent event;
-  event.protocol = domain::EventProtocol::kBle;
-  event.channel = 0;
-  event.monotonic_us = arrival_us;
-  event.rssi = report.rssi;
-  event.metadata_kind = domain::EventMetadataKind::kBle;
-  event.ble.adv_type = report.event_type;
-  event.ble.addr_type = report.address_type;
-  event.ble.addr = report.address;
-  event.ble.data_len = report.data_length;
-  self->gate_.Offer(event);
+  const domain::AdvertisementFields fields =
+      domain::ParseAdvertisement(report.data, report.data_length);
+  domain::ObservationSample sample;
+  sample.length = report.data_length;
+  sample.transmitter = report.address;
+  sample.frame_class = static_cast<uint8_t>(report.address_type << 4 | (report.event_type & 0x0f));
+  sample.flags = domain::kSampleTransmitter;
+  if (fields.malformed) sample.flags |= domain::kSampleMalformed;
+  constexpr int8_t kRssiUnavailable = 127;
+  if (report.rssi != kRssiUnavailable) {
+    sample.rssi = report.rssi;
+    sample.flags |= domain::kSampleRssi;
+  }
+  self->gate_.Offer(domain::Radio::kBle, arrival_us, sample, fields.name);
 }
 
 }  // namespace firmware::platform::esp32::radio

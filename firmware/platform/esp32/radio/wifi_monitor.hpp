@@ -8,11 +8,11 @@
 
 namespace firmware::platform::esp32::radio {
 
-// Passive 802.11 reception: WIFI_MODE_NULL with promiscuous mode and a
-// management-frame filter. It never transmits (ADR 0001): no station or AP
+// Passive 802.11 reception: WIFI_MODE_NULL with promiscuous mode, filtered to
+// management, control and data frames. It never transmits (ADR 0001): no station or AP
 // mode, no connect, no scan API, no esp_wifi_80211_tx. The promiscuous callback
-// builds a provisional ObservationEvent (docs/extension-interfaces.md) and
-// offers it to the gate; no frame payload is kept.
+// builds one ObservationSample and offers it to the gate; no frame payload is
+// kept, only an SSID.
 class WifiMonitor {
  public:
   static constexpr int32_t kCodeChannelMismatchBase = 1000;

@@ -310,6 +310,7 @@ void RadioRunner::FinishWindow(OpenWindow& open, std::optional<ControlRequest> p
     const size_t needed = window.radio == Radio::kWifi ? scheduler_.channels().size() : 1;
     if (fault_active_[self] && clean_windows_[self] >= needed) ClearFault(window.radio);
   }
+  driver_.FinalizeWindow(report);
   sink_.Emit(RadioMessage::WindowReported(report));
 
   if (stuck_) {

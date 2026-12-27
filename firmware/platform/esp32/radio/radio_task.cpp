@@ -246,6 +246,7 @@ RadioStatus ReadStatus() {
   status.control_overflows = g_control_overflows.load(std::memory_order_relaxed);
   if (g_driver == nullptr) return status;
   status.started = g_task != nullptr;
+  status.receive = g_driver->counters();
   const auto counts = g_driver->gate().counts();
   for (size_t i = 0; i < 2; ++i) {
     status.events_drained[i] = counts.drained[i];

@@ -35,8 +35,9 @@ struct DriverResult {
 // Start is followed by a Stop for the same radio, as it may have enabled
 // receive), then, only if Start succeeded, BeginWindow; WaitUntilUs; EndWindow
 // at the moment the measured interval closes, BEFORE it issues Stop; Stop;
-// TakeWindowFault if that Stop succeeded; DrainEvents; TakeDrops and TakeUnattributed. The
-// platform's receive callback must push an event only while a window is open and only if its
+// TakeWindowFault if that Stop succeeded; DrainEvents; TakeDrops and TakeUnattributed;
+// FinalizeWindow. A window whose Start failed gets no DrainEvents but still gets the last three.
+// The platform's receive callback must push an event only while a window is open and only if its
 // timestamp lies in [start_us, deadline_us] of that window; anything else (no open window, or a
 // timestamp outside the interval) is an outside-window arrival: it is counted
 // by the platform if it likes and never pushed. In particular, frames that
@@ -91,6 +92,10 @@ class RadioDriver {
   // Drops that could not be attributed to a window (folded out of the ring's
   // tally); clears the count. The runner adds them to the report being closed.
   virtual uint32_t TakeUnattributed() = 0;
+  // The complete report of a window, after its events were drained and its drops
+  // taken, just before the report is emitted. Called for every report,
+  // including faulted and cut-short windows: the platform decides eligibility.
+  virtual void FinalizeWindow(const WindowReport& report) { (void)report; }
 };
 
 // An operator change delivered to the radio task. Plain data, so it can cross a
