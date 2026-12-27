@@ -71,6 +71,7 @@ add_executable(simulator
   src/scenarios/redraw_scenario.cpp
   src/scenarios/coverage_scenario.cpp
   src/scenarios/wifi_observation_scenario.cpp
+  src/scenarios/ble_observation_scenario.cpp
   src/scenarios/preview_scenario.cpp
   src/fixtures.cpp)
 target_link_libraries(simulator PRIVATE firmware_domain firmware_ui lvgl)

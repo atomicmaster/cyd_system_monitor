@@ -101,6 +101,11 @@ int RunCoverage();
 // simulator/scenarios/wifi-observation.expected. Matches TB10's
 // `./dev run simulator -- wifi-observation`.
 int RunWifiObservation();
+// Drives scripted HCI advertising packets through the parser, the window
+// accumulator and the BLE table, comparing each snapshot with
+// simulator/scenarios/ble-observation.expected. Matches TB11's
+// `./dev run simulator -- ble-observation`.
+int RunBleObservation();
 
 // Writes Overview screenshots to `dir` (simulator preview [dir]).
 int RunPreview(const std::string& dir);

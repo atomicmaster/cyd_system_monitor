@@ -36,7 +36,8 @@ build() {
 _SIMULATOR_SCENARIOS=(smoke display-smoke calibration peripherals capacity protocol-replay
   cpu-lifecycle cpu-replay metric-cards storage-cards battery-cards agents-bar network-cards
   system-screen settings redraw coverage
-  wifi-observation)
+  wifi-observation
+  ble-observation)
 
 check() {
   _check_format || return 1

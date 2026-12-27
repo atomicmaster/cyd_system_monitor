@@ -1,0 +1,36 @@
+multi-report @1205 | rate_x10=146 dropped=0 malformed=0 evicted=0 transmitters=1
+  c1:22:33:44:55:66 public rssi=-48 type=0 company=- label=- age=0s reports=3
+address-types @1410 | rate_x10=195 dropped=0 malformed=0 evicted=0 transmitters=5
+  c1:22:33:44:55:66 public rssi=-48 type=0 company=- label=- age=0s reports=4
+  c1:22:33:44:55:66 static rssi=-52 type=3 company=- label=- age=0s reports=1
+  01:00:00:00:00:01 non-resolvable rssi=-70 type=2 company=- label=- age=0s reports=1
+  41:00:00:00:00:02 resolvable rssi=-71 type=2 company=- label=- age=0s reports=1
+  81:00:00:00:00:03 reserved rssi=-72 type=2 company=- label=- age=0s reports=1
+signatures @1820 | rate_x10=170 dropped=0 malformed=0 evicted=0 transmitters=7
+  c0:00:00:00:00:01 static rssi=-40 type=0 company=004c label=iBeacon age=0s reports=1
+  c0:00:00:00:00:02 static rssi=-41 type=0 company=- label=Eddystone-UID age=0s reports=1
+  c0:00:00:00:00:03 static rssi=-42 type=0 company=- label=Eddystone-URL age=0s reports=1
+  c0:00:00:00:00:04 static rssi=-43 type=0 company=- label=Eddystone-TLM age=0s reports=1
+  c0:00:00:00:00:05 static rssi=-44 type=0 company=- label=Eddystone-incomplete age=0s reports=1
+  c0:00:00:00:00:06 static rssi=-45 type=0 company=004c label=Find My-pattern age=0s reports=1
+  c0:00:00:00:00:07 static rssi=-46 type=0 company=004c label=- age=0s reports=1
+  c0:00:00:00:00:01 static rssi=-40 type=0 company=004c label=iBeacon age=0s reports=1
+  detail flags=06 uuids=- beacon=f7826da64fa24e988024bc5b71e0893e major=10 minor=42 power=-59
+  c0:00:00:00:00:02 static rssi=-41 type=0 company=- label=Eddystone-UID age=0s reports=1
+  detail flags=- uuids=feaa,feaa
+ad-boundaries @2025 | rate_x10=97 dropped=0 malformed=1 evicted=0 transmitters=2
+  c0:00:00:00:00:0a static rssi=-55 type=0 company=- label=- age=0s reports=1
+  c0:00:00:00:00:08 static rssi=unavailable type=1 company=- label=- age=0s reports=1
+  c0:00:00:00:00:0a static rssi=-55 type=0 company=- label=- age=0s reports=1
+  detail flags=- uuids=180a,180f,1810,1812 (incomplete)
+observed-102ms @2230 | rate_x10=unknown dropped=0 malformed=0 evicted=0 transmitters=0
+observed-103ms @2435 | rate_x10=97 dropped=0 malformed=0 evicted=0 transmitters=1
+  c0:00:00:00:00:01 static rssi=-50 type=0 company=- label=- age=0s reports=1
+overflow-without-reports @2640 | rate_x10=32 lower-bound dropped=0 malformed=0 evicted=0 transmitters=1
+  c0:00:00:00:00:01 static rssi=-50 type=0 company=- label=- age=0s reports=1
+ring-loss @2845 | rate_x10=19 lower-bound dropped=3 malformed=0 evicted=0 transmitters=1
+  c0:00:00:00:00:01 static rssi=-50 type=0 company=- label=- age=0s reports=1
+nearly-expired @301845 | rate_x10=unknown dropped=3 malformed=0 evicted=0 transmitters=1
+  c0:00:00:00:00:01 static rssi=-50 type=0 company=- label=- age=299s reports=1
+expired @302845 | rate_x10=unknown dropped=3 malformed=0 evicted=0 transmitters=0
+reset @302845 | rate_x10=unknown dropped=0 malformed=0 evicted=0 transmitters=0
