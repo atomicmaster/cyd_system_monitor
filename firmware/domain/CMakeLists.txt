@@ -60,6 +60,7 @@ set(_fd_sources
     "src/radio_messages.cpp"
     "src/radio_runner.cpp"
     "src/radio_view.cpp"
+    "src/ble_observation.cpp"
     "src/window_accumulator.cpp"
     "src/radio_parse.cpp"
     "src/hci.cpp"

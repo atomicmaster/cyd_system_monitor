@@ -160,22 +160,4 @@ enum class ParseResult : uint8_t {
 ParseResult ParseWifiFrame(const uint8_t* frame, size_t captured, size_t on_air, bool fcs_valid,
                            ObservationSample& sample, LabelView& ssid);
 
-// Decoded fields of one legacy advertisement; a compact form of TB11's event.
-struct AdvertisementFields {
-  uint16_t company = 0;
-  uint16_t uuid16 = 0;  // the first 16-bit UUID, list or service data
-  uint8_t uuid_count = 0;
-  bool has_company = false;
-  bool has_uuid16 = false;
-  bool malformed = false;
-  enum class Format : uint8_t {
-    kNone,
-    kIBeacon,
-    kEddystone,
-    kFindMyPattern
-  } format = Format::kNone;
-  LabelView name;
-};
-AdvertisementFields ParseAdvertisement(const uint8_t* data, size_t length);
-
 }  // namespace firmware::domain

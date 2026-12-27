@@ -92,6 +92,9 @@ int main(int argc, char** argv) {
   if (scenario == "coverage") {
     return simulator::scenarios::RunCoverage();
   }
+  if (scenario == "ble-observation") {
+    return simulator::scenarios::RunBleObservation();
+  }
   if (scenario == "preview") {
     return simulator::scenarios::RunPreview(argc > 2 ? argv[2] : ".");
   }
@@ -100,6 +103,6 @@ int main(int argc, char** argv) {
                "  scenario: smoke | display-smoke | calibration | peripherals | capacity | "
                "protocol-replay | cpu-lifecycle | cpu-replay | metric-cards | storage-cards | "
                "battery-cards | agents-bar | network-cards | system-screen | "
-               "settings | redraw | coverage | preview [dir]\n");
+               "settings | redraw | coverage | ble-observation | preview [dir]\n");
   return 2;
 }

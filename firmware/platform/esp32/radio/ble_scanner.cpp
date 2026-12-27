@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "ble_scanner.hpp"
 
+#include <optional>
 #include <utility>
+
+#include "firmware/domain/ble_observation.hpp"
 
 namespace firmware::platform::esp32::radio {
 
@@ -135,20 +138,9 @@ DriverResult BleScanner::TakeWindowFault() {
 
 void BleScanner::OnReport(const domain::hci::Report& report, uint64_t arrival_us, void* context) {
   auto* self = static_cast<BleScanner*>(context);
-  const domain::AdvertisementFields fields =
-      domain::ParseAdvertisement(report.data, report.data_length);
-  domain::ObservationSample sample;
-  sample.length = report.data_length;
-  sample.transmitter = report.address;
-  sample.frame_class = static_cast<uint8_t>(report.address_type << 4 | (report.event_type & 0x0f));
-  sample.flags = domain::kSampleTransmitter;
-  if (fields.malformed) sample.flags |= domain::kSampleMalformed;
-  constexpr int8_t kRssiUnavailable = 127;
-  if (report.rssi != kRssiUnavailable) {
-    sample.rssi = report.rssi;
-    sample.flags |= domain::kSampleRssi;
-  }
-  self->gate_.Offer(domain::Radio::kBle, arrival_us, sample, fields.name);
+  const std::optional<domain::BleReport> extracted = domain::ExtractBleReport(report);
+  if (!extracted) return;
+  self->gate_.Offer(domain::Radio::kBle, arrival_us, extracted->sample, extracted->label());
 }
 
 }  // namespace firmware::platform::esp32::radio

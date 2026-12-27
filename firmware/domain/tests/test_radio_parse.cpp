@@ -3,7 +3,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <initializer_list>
 #include <memory>
 #include <vector>
@@ -295,153 +294,6 @@ void WifiSsid() {
   }
 }
 
-AdvertisementFields Ad(const Bytes& data, std::unique_ptr<uint8_t[]>& keep) {
-  keep.reset(new uint8_t[data.size()]);
-  std::copy(data.begin(), data.end(), keep.get());
-  return ParseAdvertisement(keep.get(), data.size());
-}
-
-AdvertisementFields Ad(const Bytes& data) {
-  static std::unique_ptr<uint8_t[]> keep;
-  return Ad(data, keep);
-}
-
-Bytes Structure(uint8_t type, const Bytes& value) {
-  Bytes s{static_cast<uint8_t>(value.size() + 1), type};
-  Append(s, value);
-  return s;
-}
-
-using Format = AdvertisementFields::Format;
-
-bool Empty(const AdvertisementFields& a) {
-  return !a.has_company && !a.has_uuid16 && a.uuid_count == 0 && a.name.data == nullptr &&
-         a.format == Format::kNone;
-}
-
-// fixture ble-ad-boundaries
-void BleBoundaries() {
-  Expect(Empty(Ad({})) && !Ad({}).malformed, "empty advertising data is valid");
-  Expect(Empty(ParseAdvertisement(nullptr, 0)), "no data at all");
-  {
-    const AdvertisementFields a =
-        Ad(Join({Structure(0x01, {0x06}), Bytes{0}, Structure(0x09, {'n'}), Bytes{9}}));
-    Expect(Empty(a) && !a.malformed, "a zero length ends the list; trailing bytes are ignored");
-  }
-  {
-    const AdvertisementFields a =
-        Ad(Join({Structure(0x03, {0x0a, 0x18, 0x0f, 0x18}), Structure(0x02, {0x10, 0x18}),
-                 Structure(0x16, {0x12, 0x18, 1}), Structure(0x03, {0x13, 0x18})}));
-    Expect(a.uuid_count == 5 && a.has_uuid16 && a.uuid16 == 0x180a && !a.malformed,
-           "five UUIDs: all counted, the first retained");
-  }
-  {
-    Bytes wide(16, 7);
-    const AdvertisementFields a = Ad(Join({Structure(0x05, {1, 2, 3, 4}), Structure(0x07, wide)}));
-    Expect(a.uuid_count == 2 && !a.has_uuid16 && !a.malformed, "32 and 128-bit UUIDs count");
-    Bytes data128 = wide;
-    data128.push_back(1);
-    Expect(Ad(Structure(0x21, data128)).uuid_count == 1, "128-bit service data");
-    Expect(Ad(Structure(0x20, {1, 2, 3, 4, 5})).uuid_count == 1, "32-bit service data");
-    const AdvertisementFields s = Ad(Structure(0x16, {0x0f, 0x18, 100}));
-    Expect(s.has_uuid16 && s.uuid16 == 0x180f && s.uuid_count == 1, "service data UUID");
-  }
-  {
-    const AdvertisementFields a = Ad(Structure(0x09, {'C', 'Y', 'D'}));
-    Expect(a.name.length == 3 && a.name.data != nullptr && std::memcmp(a.name.data, "CYD", 3) == 0,
-           "complete local name");
-    Expect(Ad(Structure(0x08, {'C'})).name.length == 1, "shortened local name");
-    const Bytes both = Join({Structure(0x08, {'a'}), Structure(0x09, {'a', 'b'})});
-    Expect(Ad(both).name.length == 2, "the complete name is preferred");
-    const Bytes reversed = Join({Structure(0x09, {'a', 'b'}), Structure(0x08, {'a'})});
-    Expect(Ad(reversed).name.length == 2, "whichever order");
-    Expect(Ad(Structure(0x09, {})).name.data == nullptr, "an empty name is no name");
-    const AdvertisementFields c = Ad(Structure(0xff, {0x34, 0x12}));
-    Expect(c.has_company && c.company == 0x1234 && c.format == Format::kNone, "company ID");
-    const Bytes two = Join({Structure(0xff, {1, 0}), Structure(0xff, {2, 0})});
-    Expect(Ad(two).company == 1, "the first company ID wins");
-  }
-  for (const Bytes& bad :
-       {Bytes{1}, Bytes{3, 0x09, 'a'}, Join({Structure(0x09, {'a'}), Bytes{2, 0x01}}),
-        Structure(0xff, {0x4c}), Structure(0x03, {1, 2, 3}), Structure(0x05, {1, 2}),
-        Structure(0x07, {1, 2}), Structure(0x16, {1}), Structure(0x20, {1, 2, 3}),
-        Structure(0x21, {1, 2}), Bytes(32, 0)}) {
-    const AdvertisementFields a = Ad(bad);
-    Expect(a.malformed && Empty(a), "a malformed advertisement decodes nothing");
-  }
-  {
-    const Bytes full = Structure(0x09, Bytes(29, 'a'));
-    Expect(!Ad(full).malformed && Ad(full).name.length == 29, "31 bytes is the legacy limit");
-  }
-  {
-    const Bytes f = Join(
-        {Structure(0x01, {0x06}), Structure(0x03, {0x0a, 0x18}), Structure(0x09, {'a', 'b', 'c'})});
-    for (size_t n = 0; n <= f.size(); ++n) {
-      const AdvertisementFields a = Ad(Bytes(f.begin(), f.begin() + static_cast<long>(n)));
-      const bool boundary = n == 0 || n == 3 || n == 7 || n == f.size();
-      Expect(a.malformed == !boundary, "every truncation length");
-    }
-  }
-}
-
-Bytes IBeacon(size_t length = 25) {
-  Bytes v{0x4c, 0x00, 0x02, 0x15};
-  v.resize(length, 0xab);
-  return v;
-}
-
-Format FormatOf(uint8_t type, const Bytes& value) {
-  const AdvertisementFields a = Ad(Structure(type, value));
-  Expect(!a.malformed, "signature fixtures are well formed");
-  return a.format;
-}
-
-// fixture ble-signatures
-void BleSignatures() {
-  Expect(FormatOf(0xff, IBeacon()) == Format::kIBeacon, "iBeacon");
-  Expect(FormatOf(0xff, IBeacon(24)) == Format::kNone, "iBeacon one byte short");
-  {
-    Bytes v = IBeacon();
-    v[0] = 0x4d;
-    Expect(FormatOf(0xff, v) == Format::kNone, "iBeacon wrong company");
-    v = IBeacon();
-    v[1] = 0x01;
-    Expect(FormatOf(0xff, v) == Format::kNone, "iBeacon wrong company high byte");
-    v = IBeacon();
-    v[2] = 0x03;
-    Expect(FormatOf(0xff, v) == Format::kNone, "iBeacon wrong prefix");
-    v = IBeacon();
-    v[3] = 0x14;
-    Expect(FormatOf(0xff, v) == Format::kNone, "iBeacon wrong prefix length");
-    Expect(FormatOf(0x16, IBeacon()) == Format::kNone, "iBeacon wrong AD type");
-  }
-  for (const size_t length : {3u, 20u}) {  // any frame, and a whole UID
-    Bytes v{0xaa, 0xfe, 0x00};
-    v.resize(length);
-    Expect(FormatOf(0x16, v) == Format::kEddystone, "Eddystone UID");
-  }
-  Expect(FormatOf(0x16, {0xaa, 0xfe, 0x10, 0}) == Format::kEddystone, "Eddystone URL");
-  Expect(FormatOf(0x16, {0xaa, 0xfe, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}) ==
-             Format::kEddystone,
-         "Eddystone TLM");
-  Expect(FormatOf(0x16, {0xaa, 0xfe}) == Format::kNone, "Eddystone one byte short");
-  Expect(FormatOf(0x16, {0xab, 0xfe, 0x00}) == Format::kNone, "Eddystone wrong UUID");
-  Expect(FormatOf(0x03, {0xaa, 0xfe, 0xaa, 0xfe}) == Format::kNone, "a UUID list is not data");
-
-  Expect(FormatOf(0xff, {0x4c, 0x00, 0x12, 0x00}) == Format::kFindMyPattern, "Find My minimum");
-  Expect(FormatOf(0xff, {0x4c, 0x00, 0x12, 0x02, 1, 2}) == Format::kFindMyPattern, "Find My");
-  {
-    Bytes v{0x4c, 0x00, 0x12, 0x19};
-    v.resize(29, 1);
-    Expect(FormatOf(0xff, v) == Format::kFindMyPattern, "a full Find My advertisement");
-    v.resize(28);
-    Expect(FormatOf(0xff, v) == Format::kNone, "declared length one past the data");
-  }
-  Expect(FormatOf(0xff, {0x4c, 0x00, 0x12}) == Format::kNone, "Find My one byte short");
-  Expect(FormatOf(0xff, {0x4d, 0x00, 0x12, 0x00}) == Format::kNone, "Find My wrong company");
-  Expect(FormatOf(0xff, {0x4c, 0x00, 0x13, 0x00}) == Format::kNone, "Find My wrong type");
-}
-
 struct Random {
   uint32_t state = 0x2545f491;
   uint32_t Next() {
@@ -486,42 +338,13 @@ void RandomFrames() {
   }
 }
 
-void RandomAdvertisements() {
-  Random random;
-  for (int i = 0; i < 100000; ++i) {
-    Bytes data(random.Below(40));
-    for (uint8_t& byte : data) byte = static_cast<uint8_t>(random.Next());
-    if (i % 2 == 0) {  // plausible structures of the decoded types
-      const uint8_t types[] = {0x02, 0x03, 0x07, 0x08, 0x09, 0x16, 0x20, 0x21, 0xff};
-      for (size_t at = 0; at + 1 < data.size(); at += 1u + data[at]) {
-        data[at] = static_cast<uint8_t>(1 + random.Below(20));
-        data[at + 1] = types[random.Below(sizeof(types))];
-        if (at + 3 < data.size() && random.Below(2) == 0) {
-          data[at + 2] = data[at + 1] == 0xff ? 0x4c : 0xaa;
-          data[at + 3] = data[at + 1] == 0xff ? 0x00 : 0xfe;
-        }
-      }
-    }
-    std::unique_ptr<uint8_t[]> keep;
-    const AdvertisementFields a = Ad(data, keep);
-    if (a.name.data != nullptr) {
-      Expect(a.name.data >= keep.get() && a.name.data + a.name.length <= keep.get() + data.size(),
-             "a random name stays in the data");
-    }
-    Expect(!a.malformed || Empty(a), "random malformed decodes nothing");
-  }
-}
-
 }  // namespace
 
 int main() {
   WifiRoles();
   WifiControl();
   WifiSsid();
-  BleBoundaries();
-  BleSignatures();
   RandomFrames();
-  RandomAdvertisements();
   if (failures != 0) {
     std::fprintf(stderr, "radio_parse tests: %d failure(s)\n", failures);
     return 1;

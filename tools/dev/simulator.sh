@@ -35,7 +35,8 @@ build() {
 # Every scenario that checks itself (preview only writes images).
 _SIMULATOR_SCENARIOS=(smoke display-smoke calibration peripherals capacity protocol-replay
   cpu-lifecycle cpu-replay metric-cards storage-cards battery-cards agents-bar network-cards
-  system-screen settings redraw coverage)
+  system-screen settings redraw coverage
+  ble-observation)
 
 check() {
   _check_format || return 1
