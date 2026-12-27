@@ -119,10 +119,13 @@ ParseResult ParseWifiFrame(const uint8_t* frame, size_t captured, size_t on_air,
     if (subtype == kCts || subtype == kAck) return ParseResult::kCountOnly;
     if (HasTransmitter(subtype)) {
       SetAddress(frame + kAddress2, sample.transmitter, kSampleTransmitter, sample);
+      // A control frame may set the group bit to signal bandwidth.
+      sample.transmitter[0] &= 0xfe;
       if (subtype == kPsPoll) {
         SetAddress(frame + kAddress1, sample.bssid, kSampleBssid, sample);
       } else if (subtype == kCfEnd || subtype == kCfEndAck) {
-        SetAddress(frame + kAddress2, sample.bssid, kSampleBssid, sample);
+        sample.bssid = sample.transmitter;
+        sample.flags |= kSampleBssid;
       }
     }
     return ParseResult::kSample;

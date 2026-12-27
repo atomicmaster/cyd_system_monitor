@@ -30,6 +30,8 @@ constexpr MacAddress kA2{11, 12, 13, 14, 15, 16};
 constexpr MacAddress kA3{21, 22, 23, 24, 25, 26};
 constexpr MacAddress kA4{31, 32, 33, 34, 35, 36};
 constexpr MacAddress kNone{};
+// The transmitter of control frames: unicast, so the parser leaves it as sent.
+constexpr MacAddress kTa{10, 12, 13, 14, 15, 16};
 
 constexpr uint8_t kToDs = 0x01, kFromDs = 0x02, kRetry = 0x08, kOrder = 0x80;
 constexpr uint8_t kPresence = kSampleTransmitter | kSampleReceiver | kSampleBssid;
@@ -54,7 +56,7 @@ Bytes Header(int type, int subtype, uint8_t fc_flags = 0, size_t extra = 0) {
 Bytes Control(int subtype, size_t length) {
   Bytes f{Fc(1, subtype), 0, 0, 0};
   Append(f, kA1);
-  Append(f, kA2);
+  Append(f, kTa);
   f.resize(length);
   return f;
 }
@@ -184,15 +186,15 @@ void WifiControl() {
   for (const int subtype : {2, 4, 5, 8, 9, 11}) {
     const Bytes f = Control(subtype, 16);
     const Parsed p = Parse(f);
-    Expect(p.result == ParseResult::kSample && Roles(p, kA1, kA2, kNone),
+    Expect(p.result == ParseResult::kSample && Roles(p, kA1, kTa, kNone),
            "control with a transmitter is a sample");
     Expect(p.sample.sequence_control == 0, "control frames have no sequence");
     CheckBoundaries(f, 16, ParseResult::kSample, "control boundaries");
   }
-  Expect(Roles(Parse(Control(10, 16)), kA1, kA2, kA1), "PS-Poll addresses its BSSID");
+  Expect(Roles(Parse(Control(10, 16)), kA1, kTa, kA1), "PS-Poll addresses its BSSID");
   CheckBoundaries(Control(10, 16), 16, ParseResult::kSample, "PS-Poll boundaries");
   for (const int subtype : {14, 15}) {
-    Expect(Roles(Parse(Control(subtype, 16)), kA1, kA2, kA2), "CF-End comes from the BSSID");
+    Expect(Roles(Parse(Control(subtype, 16)), kA1, kTa, kTa), "CF-End comes from the BSSID");
   }
   for (const int subtype : {0, 1, 3, 6, 7}) {
     const Bytes f = Control(subtype, 10);
@@ -200,6 +202,20 @@ void WifiControl() {
     Expect(p.result == ParseResult::kSample && Roles(p, kA1, kNone, kNone),
            "unsupported control keeps only the receiver");
     CheckBoundaries(f, 10, ParseResult::kSample, "unsupported control boundaries");
+  }
+  // A control frame's transmitter may set its group bit to signal bandwidth.
+  for (const int subtype : {9, 10, 11, 14}) {
+    Bytes f = Control(subtype, 16);
+    f[10] |= 0x01;
+    const Parsed p = Parse(f);
+    Expect(p.sample.transmitter == kTa, "bandwidth signalling is not an address");
+    Expect(p.sample.receiver == kA1, "the receiver is left as sent");
+    if (subtype == 14) Expect(p.sample.bssid == p.sample.transmitter, "CF-End BSSID too");
+  }
+  {
+    Bytes f = Header(0, 12);
+    f[10] |= 0x01;
+    Expect(Parse(f).sample.transmitter[0] == (kA2[0] | 0x01), "other frames keep the address");
   }
   {
     const Bytes f = Control(0, 10);

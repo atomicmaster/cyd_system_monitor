@@ -1,0 +1,72 @@
+boot @1000 no-data ch=0 bss=0 tx=0
+  rates unknown
+  dropped=0 malformed=0 evicted=0
+first @1205 observing ch=1 bss=3 tx=2
+  mgmt=19.5/s ctrl=4.8/s data=9.7/s airtime=14/1000 unknown=1
+  dropped=0 malformed=0 evicted=0
+  rows 0+5 of 5
+  bss 02:00:00:00:00:01 ch=1 rssi=-48 age=0s frames=2 "Example Net"
+  bss 02:00:00:00:00:02 ch=1 rssi=-70 age=0s frames=1 "Example Net"
+  bss 02:00:00:00:00:03 ch=1 rssi=-82 age=0s frames=1 hidden
+  tx  02:00:00:00:00:14 ch=1 rssi=-60 age=0s frames=1 bss=02:00:00:00:00:01
+  tx  02:00:00:00:00:15 ch=1 rssi=-65 age=0s frames=1
+second @1410 observing ch=2 bss=3 tx=3
+  mgmt=17.0/s ctrl=7.3/s data=7.3/s airtime=14/1000 unknown=1 at-least
+  dropped=4 malformed=1 evicted=0
+  rows 0+6 of 6
+  bss 02:00:00:00:00:01 ch=2 rssi=-47 age=0s frames=3 "Example Net"
+  bss 02:00:00:00:00:02 ch=1 rssi=-70 age=0s frames=1 "Example Net"
+  bss 02:00:00:00:00:03 ch=2 rssi=-80 age=0s frames=2 "Back\\Room\x01"
+  tx  02:00:00:00:00:04 ch=2 rssi=-55 age=0s frames=1 bss=02:00:00:00:00:04
+  tx  02:00:00:00:00:14 ch=2 rssi=-62 age=0s frames=3 bss=02:00:00:00:00:01
+  tx  02:00:00:00:00:15 ch=1 rssi=-65 age=0s frames=1
+  selected:
+  bss 02:00:00:00:00:03 ch=2 rssi=-80 age=0s frames=2 "Back\\Room\x01"
+hidden-again @1615 observing ch=3 bss=3 tx=3
+  mgmt=13.0/s ctrl=4.8/s data=4.8/s airtime=10/1000 unknown=1 at-least
+  dropped=4 malformed=1 evicted=0
+  rows 0+6 of 6
+  bss 02:00:00:00:00:01 ch=2 rssi=-47 age=0s frames=3 "Example Net"
+  bss 02:00:00:00:00:02 ch=1 rssi=-70 age=0s frames=1 "Example Net"
+  bss 02:00:00:00:00:03 ch=3 rssi=-81 age=0s frames=3 "Back\\Room\x01"
+  tx  02:00:00:00:00:04 ch=2 rssi=-55 age=0s frames=1 bss=02:00:00:00:00:04
+  tx  02:00:00:00:00:14 ch=2 rssi=-62 age=0s frames=3 bss=02:00:00:00:00:01
+  tx  02:00:00:00:00:15 ch=1 rssi=-65 age=0s frames=1
+  selected:
+  bss 02:00:00:00:00:03 ch=3 rssi=-81 age=0s frames=3 "Back\\Room\x01"
+gap @1820 gap ch=3 bss=3 tx=3
+  mgmt=13.0/s ctrl=4.8/s data=4.8/s airtime=10/1000 unknown=1 at-least
+  dropped=4 malformed=1 evicted=0
+  rows 0+6 of 6
+  bss 02:00:00:00:00:01 ch=2 rssi=-47 age=0s frames=3 "Example Net"
+  bss 02:00:00:00:00:02 ch=1 rssi=-70 age=0s frames=1 "Example Net"
+  bss 02:00:00:00:00:03 ch=3 rssi=-81 age=0s frames=3 "Back\\Room\x01"
+  tx  02:00:00:00:00:04 ch=2 rssi=-55 age=0s frames=1 bss=02:00:00:00:00:04
+  tx  02:00:00:00:00:14 ch=2 rssi=-62 age=0s frames=3 bss=02:00:00:00:00:01
+  tx  02:00:00:00:00:15 ch=1 rssi=-65 age=0s frames=1
+silent @61820 no-data ch=3 bss=3 tx=3
+  rates unknown
+  dropped=4 malformed=1 evicted=0
+  rows 0+6 of 6
+  bss 02:00:00:00:00:01 ch=2 rssi=-47 age=60s frames=3 "Example Net"
+  bss 02:00:00:00:00:02 ch=1 rssi=-70 age=60s frames=1 "Example Net"
+  bss 02:00:00:00:00:03 ch=3 rssi=-81 age=60s frames=3 "Back\\Room\x01"
+  tx  02:00:00:00:00:04 ch=2 rssi=-55 age=60s frames=1 bss=02:00:00:00:00:04
+  tx  02:00:00:00:00:14 ch=2 rssi=-62 age=60s frames=3 bss=02:00:00:00:00:01
+  tx  02:00:00:00:00:15 ch=1 rssi=-65 age=60s frames=1
+disabled @61820 disabled ch=3 bss=3 tx=3
+  rates unknown
+  dropped=4 malformed=1 evicted=0
+  rows 0+6 of 6
+  bss 02:00:00:00:00:01 ch=2 rssi=-47 age=60s frames=3 "Example Net"
+  bss 02:00:00:00:00:02 ch=1 rssi=-70 age=60s frames=1 "Example Net"
+  bss 02:00:00:00:00:03 ch=3 rssi=-81 age=60s frames=3 "Back\\Room\x01"
+  tx  02:00:00:00:00:04 ch=2 rssi=-55 age=60s frames=1 bss=02:00:00:00:00:04
+  tx  02:00:00:00:00:14 ch=2 rssi=-62 age=60s frames=3 bss=02:00:00:00:00:01
+  tx  02:00:00:00:00:15 ch=1 rssi=-65 age=60s frames=1
+reconfigured @61820 no-data ch=0 bss=0 tx=0
+  rates unknown
+  dropped=0 malformed=0 evicted=0
+expired @362025 no-data ch=1 bss=0 tx=0
+  rates unknown
+  dropped=0 malformed=0 evicted=0
