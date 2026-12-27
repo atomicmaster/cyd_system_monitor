@@ -96,6 +96,12 @@ int RunRedraw();
 // simulator/scenarios/coverage.expected. Matches TB09's
 // `./dev run simulator -- coverage`.
 int RunCoverage();
+// Runs scripted raw WiFi frames through the parser, the window accumulator and
+// the WiFi tables, comparing each snapshot with
+// simulator/scenarios/wifi-observation.expected. Matches TB10's
+// `./dev run simulator -- wifi-observation`.
+int RunWifiObservation();
+
 // Writes Overview screenshots to `dir` (simulator preview [dir]).
 int RunPreview(const std::string& dir);
 

@@ -61,6 +61,7 @@ set(_fd_sources
     "src/radio_runner.cpp"
     "src/radio_view.cpp"
     "src/window_accumulator.cpp"
+    "src/wifi_observation.cpp"
     "src/radio_parse.cpp"
     "src/hci.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../../protocol/core/cpp/protocol.cpp"
