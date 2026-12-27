@@ -215,6 +215,7 @@ struct RadioListEvents {
     }
   }
   static void Back(lv_event_t* e) { Owner(e)->OnBackClicked(); }
+  static void EmptyAction(lv_event_t* e) { Owner(e)->OnEmptyActionClicked(); }
   static void ViewportEvent(lv_event_t* e) {
     switch (lv_event_get_code(e)) {
       case LV_EVENT_SCROLL_BEGIN:
@@ -375,9 +376,12 @@ void RadioList::ScheduleDeferred() {
 void RadioList::FlushDeferred(void* user_data) {
   auto* self = static_cast<RadioList*>(user_data);
   self->deferred_scheduled_ = false;
-  if (self->back_pending_) {
+  if (self->back_pending_ || self->empty_action_pending_) {
+    auto cb =
+        self->back_pending_ ? self->delegate_.on_back_from_list : self->delegate_.on_empty_action;
+    self->leave_requested_ = self->back_pending_;  // the action may leave the screen open
     self->back_pending_ = false;
-    auto cb = self->delegate_.on_back_from_list;
+    self->empty_action_pending_ = false;
     if (cb) cb();  // The owner may destroy `this` here; touch no member after.
     return;
   }
@@ -507,6 +511,7 @@ void RadioList::DestroyListBody() {
   }
   spacer_ = nullptr;
   empty_label_ = nullptr;
+  empty_action_ = nullptr;
   spacer_height_ = 0;
   for (auto& slot : slots_) {
     slot = SlotWidgets{};
@@ -651,6 +656,28 @@ void RadioList::ApplySummaryAndState() {
   if (show_empty) {
     SetText(empty_label_, summary_.empty_message.c_str());
   }
+  SyncEmptyAction(show_empty ? summary_.empty_action : nullptr);
+}
+
+void RadioList::SyncEmptyAction(const char* text) {
+  if ((text != nullptr) == (empty_action_ != nullptr)) return;
+  if (text == nullptr) {
+    lv_obj_delete(empty_action_);
+    empty_action_ = nullptr;
+    lv_obj_align(empty_label_, LV_ALIGN_CENTER, 0, 0);
+    return;
+  }
+  // Built only while shown, so the usual list holds no pool memory for it.
+  lv_obj_align(empty_label_, LV_ALIGN_CENTER, 0, -24);
+  empty_action_ = lv_button_create(viewport_);
+  lv_obj_set_size(empty_action_, LV_SIZE_CONTENT, kBackButtonHeight);
+  theme::StyleActionButton(empty_action_, true);
+  lv_obj_set_ext_click_area(empty_action_, kBackTouchMargin);
+  lv_obj_align(empty_action_, LV_ALIGN_CENTER, 0, 10);
+  lv_obj_t* label = lv_label_create(empty_action_);
+  lv_label_set_text_static(label, text);
+  lv_obj_center(label);
+  lv_obj_add_event_cb(empty_action_, RadioListEvents::EmptyAction, LV_EVENT_CLICKED, this);
 }
 
 void RadioList::UpdateSpacerHeight(uint16_t effective_rows) {
@@ -804,9 +831,16 @@ void RadioList::OnBackClicked() {
     ExitDetail();
     return;
   }
-  if (back_requested_) return;
-  back_requested_ = true;
+  if (leave_requested_) return;
+  leave_requested_ = true;
   back_pending_ = true;
+  ScheduleDeferred();
+}
+
+void RadioList::OnEmptyActionClicked() {
+  if (leave_requested_) return;
+  leave_requested_ = true;
+  empty_action_pending_ = true;
   ScheduleDeferred();
 }
 

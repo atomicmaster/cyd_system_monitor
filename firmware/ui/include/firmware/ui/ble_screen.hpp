@@ -23,6 +23,9 @@ class BleScreen {
     std::function<void()> back;
     // Scrolled or selected: the owner sends a new snapshot soon.
     std::function<void()> query_changed;
+    // Asked for the settings while the radio is disabled; the owner may destroy
+    // the screen.
+    std::function<void()> open_settings;
   };
 
   BleScreen(lv_obj_t* parent, Actions actions);
@@ -36,6 +39,7 @@ class BleScreen {
   // Read-only accessors for simulator checks.
   lv_obj_t* root() const { return list_.root(); }
   lv_obj_t* back_button() const { return list_.back_button(); }
+  lv_obj_t* settings_button() const { return list_.empty_action_button(); }
   lv_obj_t* viewport() const { return list_.viewport(); }
   lv_obj_t* detail_body() const { return list_.detail_body(); }
   lv_obj_t* row_slot(size_t index) const { return list_.row_slot(index); }

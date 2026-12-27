@@ -142,10 +142,11 @@ RadioSummaryView BuildSummary(const domain::BleSnapshot& snap) {
   const auto& s = snap.summary;
   switch (s.state) {
     case domain::RadioState::kOperatorDisabled:
-      view.line1 = "Operator disabled";
-      view.line2 = "BLE observation is turned off in Settings";
+      view.line1 = "Radio disabled";
+      view.line2 = "BLE observation is turned off";
       view.suppress_rows = true;
-      view.empty_message = "Operator disabled";
+      view.empty_message = "Radio disabled";
+      view.empty_action = "Turn on in Settings";
       return view;
     case domain::RadioState::kFault:
       view.line1 = "Radio fault";
@@ -204,6 +205,11 @@ BleScreen::BleScreen(lv_obj_t* parent, Actions actions)
                       // actions_, inside the call.
                       const auto back = actions_.back;
                       if (back) back();
+                    },
+                .on_empty_action =
+                    [this]() {
+                      const auto open_settings = actions_.open_settings;  // copied, as above
+                      if (open_settings) open_settings();
                     },
                 .on_scroll_window = [this](uint16_t first_row) { OnScrollWindow(first_row); },
                 .on_row_pressed = [this](size_t slot_index) { OnRowPressed(slot_index); },

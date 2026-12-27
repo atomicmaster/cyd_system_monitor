@@ -4,7 +4,7 @@
 
 The Monitor Device passively receives 2.4 GHz WiFi frames and BLE advertisements in explicit Observation Windows. It does not transmit probe or scan requests, perform Classic Bluetooth inquiry, retain raw payloads, or claim complete continuous coverage.
 
-WiFi and BLE observation can be disabled independently. `Operator disabled` is an explicit state rather than zero activity or a Coverage Gap. Disabling a radio ends affected active Alerts with reason `configuration changed` without creating a new Alert, preserves Radio History, and reallocates the scheduler to any radio left enabled.
+WiFi and BLE observation can be disabled independently. `Radio disabled` is an explicit state rather than zero activity or a Coverage Gap. Disabling a radio ends affected active Alerts with reason `configuration changed` without creating a new Alert, preserves Radio History, and reallocates the scheduler to any radio left enabled.
 
 ## Host coverage boundary
 

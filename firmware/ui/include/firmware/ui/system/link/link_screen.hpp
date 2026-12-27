@@ -65,7 +65,8 @@ class LinkScreen {
 
   // The open radio screen, if any. A tap on a radio's slot in the status bar
   // opens it; its Back, a tap anywhere on the status bar and a pairing prompt
-  // close it. The owner feeds it: at 1 Hz, and at once when TakeRadioDue says so.
+  // close it, and so does the way to Settings that a disabled radio offers. The owner feeds it: at
+  // 1 Hz, and at once when TakeRadioDue says so.
   WifiScreen* wifi_screen() { return wifi_screen_.get(); }
   BleScreen* ble_screen() { return ble_screen_.get(); }
   // True once after a radio screen opened, scrolled or changed its selection.

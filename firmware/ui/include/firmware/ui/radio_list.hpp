@@ -43,8 +43,10 @@ struct RadioListRowView {
 struct RadioSummaryView {
   std::string line1;
   std::string line2;
-  bool suppress_rows = false;  // true for Operator disabled / Radio fault
+  bool suppress_rows = false;  // true for Radio disabled / Radio fault
   std::string empty_message;   // shown when suppress_rows || total_rows == 0
+  // A button under empty_message (static text), or null for none.
+  const char* empty_action = nullptr;
 };
 
 struct RadioDetailView {
@@ -76,6 +78,9 @@ class RadioList {
   struct Delegate {
     // Invoked asynchronously outside the Back button's event callback.
     std::function<void()> on_back_from_list;
+    // The empty_action button was tapped; asynchronous too, as the owner may
+    // destroy the screen in it.
+    std::function<void()> on_empty_action;
     // Scroll window moved enough to need a different snapshot page.
     std::function<void(uint16_t first_row)> on_scroll_window;
     // Touch lifecycle on visible row slots so the screen captures identity at press.
@@ -117,6 +122,7 @@ class RadioList {
   lv_obj_t* summary_line2_label() const { return summary_line2_; }
   lv_obj_t* viewport() const { return viewport_; }
   lv_obj_t* detail_body() const { return detail_body_; }
+  lv_obj_t* empty_action_button() const { return empty_action_; }  // null when none
   lv_obj_t* row_slot(size_t index) const {
     return index < kPoolSlots ? slots_[index].row : nullptr;
   }
@@ -161,12 +167,14 @@ class RadioList {
   void DrawSlot(const SlotWidgets& slot, lv_layer_t* layer) const;
 
   void ApplySummaryAndState();
+  void SyncEmptyAction(const char* text);
   void UpdateSpacerHeight(uint16_t effective_rows);
   void SyncVisibleSlots(bool allow_overwrite_frozen);
   void UpdatePositionTag();
   void MaybeRequestScrollWindow(int32_t top_row);
 
   void OnBackClicked();
+  void OnEmptyActionClicked();
   void OnViewportScrollBegin();
   void OnViewportScroll();
   void OnViewportScrollEnd();
@@ -187,6 +195,7 @@ class RadioList {
   lv_obj_t* viewport_ = nullptr;
   lv_obj_t* spacer_ = nullptr;
   lv_obj_t* empty_label_ = nullptr;
+  lv_obj_t* empty_action_ = nullptr;
   std::array<SlotWidgets, kPoolSlots> slots_{};
   int32_t spacer_height_ = 0;
 
@@ -209,8 +218,9 @@ class RadioList {
   Mode mode_ = Mode::kList;
   Mode shown_mode_ = Mode::kList;
   bool mode_dirty_ = false;
-  bool back_requested_ = false;
+  bool leave_requested_ = false;  // Back or the empty action, whichever came first
   bool back_pending_ = false;
+  bool empty_action_pending_ = false;
   bool deferred_scheduled_ = false;
   bool in_event_cb_ = false;
   bool restoring_scroll_ = false;

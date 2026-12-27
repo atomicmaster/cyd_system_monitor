@@ -139,6 +139,16 @@ bool RowsContain(const Screen& screen, const char* needle) {
   return CollectRowsText(screen).find(needle) != std::string::npos;
 }
 
+// The Settings button is labelled and lands under a finger at its centre.
+bool SettingsButtonUsable(lv_obj_t* button) {
+  lv_area_t box;
+  lv_obj_get_coords(button, &box);
+  lv_point_t centre{(box.x1 + box.x2) / 2, (box.y1 + box.y2) / 2};
+  return lv_area_get_height(&box) >= 28 && box.x1 >= 0 && box.x2 < 320 && box.y2 < 240 &&
+         lv_indev_search_obj(lv_screen_active(), &centre) == button &&
+         std::strcmp(lv_label_get_text(lv_obj_get_child(button, 0)), "Turn on in Settings") == 0;
+}
+
 template <typename Screen>
 bool SlotContains(const Screen& screen, size_t slot, const char* needle) {
   const auto* view = screen.slot_view(slot);
@@ -506,8 +516,12 @@ int RunRadioScreens() {
         result.Expect(!any_visible, "disabled/fault WiFi hides list rows");
       }
     };
-    check_state(domain::RadioState::kOperatorDisabled, "Operator disabled", true);
+    check_state(domain::RadioState::kOperatorDisabled, "Radio disabled", true);
+    result.Expect(
+        wifi->settings_button() != nullptr && SettingsButtonUsable(wifi->settings_button()),
+        "a disabled WiFi radio offers Settings");
     check_state(domain::RadioState::kFault, "Radio fault", true);
+    result.Expect(wifi->settings_button() == nullptr, "only a disabled radio offers Settings");
     check_state(domain::RadioState::kNoData, "no-data", false);
     check_state(domain::RadioState::kGap, "gap", false);
 
@@ -756,8 +770,11 @@ int RunRadioScreens() {
                     "non-observing BLE state never shows 0.0 rate");
       result.Expect(AllLabelsInside(ble->root()), "BLE state labels fit inside bounds");
     };
-    check_state(domain::RadioState::kOperatorDisabled, "Operator disabled");
+    check_state(domain::RadioState::kOperatorDisabled, "Radio disabled");
+    result.Expect(ble->settings_button() != nullptr && SettingsButtonUsable(ble->settings_button()),
+                  "a disabled BLE radio offers Settings");
     check_state(domain::RadioState::kFault, "Radio fault");
+    result.Expect(ble->settings_button() == nullptr, "a BLE fault does not offer Settings");
     check_state(domain::RadioState::kNoData, "no-data");
     check_state(domain::RadioState::kGap, "gap");
 

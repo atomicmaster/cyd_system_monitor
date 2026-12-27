@@ -572,7 +572,7 @@ int RunPreview(const std::string& dir) {
     wifi.Update(snap);
     save("16c-wifi-detail-escaped");
 
-    // Back to list and show Operator disabled and Coverage gap states.
+    // Back to list and show Radio disabled and Coverage gap states.
     lv_obj_send_event(wifi.back_button(), LV_EVENT_CLICKED, nullptr);
     lv_timer_handler();
     domain::WifiSnapshot disabled_snap;

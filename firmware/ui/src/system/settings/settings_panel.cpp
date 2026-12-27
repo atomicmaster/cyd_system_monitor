@@ -192,7 +192,7 @@ void SettingsPanel::BuildRadioRows() {
   lv_obj_set_width(radios_caption_, LV_PCT(100));
   lv_obj_set_style_pad_top(radios_caption_, 4, 0);
   lv_label_set_text(radios_caption_,
-                    "An off radio reads Operator disabled, not zero. Not saved across restarts.");
+                    "An off radio reads Radio disabled, not zero. Not saved across restarts.");
   read_wifi_ = read_ble_ = true;
   if (actions_.read_radios) actions_.read_radios(read_wifi_, read_ble_);
   const auto set = [](lv_obj_t* sw, bool on) {

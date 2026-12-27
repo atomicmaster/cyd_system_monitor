@@ -226,9 +226,9 @@ int RunSettings() {
                   "Radios builds its two switches and none of the Clock rows");
     result.Expect(ContainsText(radios.panel(), "WiFi observation") &&
                       ContainsText(radios.panel(), "BLE observation") &&
-                      ContainsText(radios.panel(), "Operator disabled") &&
+                      ContainsText(radios.panel(), "Radio disabled") &&
                       ContainsText(radios.panel(), "Not saved across restarts"),
-                  "Radios names both observations and explains Operator disabled and no saving");
+                  "Radios names both observations and explains Radio disabled and no saving");
     result.Expect(Checked(radios.wifi_switch()) && Checked(radios.ble_switch()),
                   "both switches start on when both radios observe");
     for (lv_obj_t* kept :
@@ -455,6 +455,33 @@ int RunSettings() {
                 lv_obj_get_child_count(lv_screen_active()) == closed_children;
         }
         result.Expect(all, "a tap anywhere on the bar closes a radio screen and opens nothing");
+      }
+      // A disabled radio's screen leads to the Radios section and closes.
+      for (lv_obj_t* slot : {bar.wifi_group(), bar.ble_group()}) {
+        const bool wifi = slot == bar.wifi_group();
+        close();
+        tap_part(slot);
+        if (wifi) {
+          domain::WifiSnapshot off;
+          off.summary.state = domain::RadioState::kOperatorDisabled;
+          link.wifi_screen()->Update(off);
+        } else {
+          domain::BleSnapshot off;
+          off.summary.state = domain::RadioState::kOperatorDisabled;
+          link.ble_screen()->Update(off);
+        }
+        RenderOnce();
+        tap_part(wifi ? link.wifi_screen()->settings_button()
+                      : link.ble_screen()->settings_button());
+        RenderOnce();
+        result.Expect(sheet.visible() && sheet.section() == Section::kRadios &&
+                          link.wifi_screen() == nullptr && link.ble_screen() == nullptr,
+                      "a disabled radio's button opens Settings at Radios");
+        Click(sheet.scrim());
+        RenderOnce();
+        result.Expect(
+            nothing_open() && lv_obj_get_child_count(lv_screen_active()) == closed_children,
+            "closing Settings then returns to the Overview");
       }
       for (lv_obj_t* target : {bar.clock_label(), bar.gear()}) {
         close();

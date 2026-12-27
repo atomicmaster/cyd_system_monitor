@@ -197,10 +197,16 @@ void LinkScreen::OpenRadioScreen(domain::Radio radio) {
   lv_obj_add_event_cb(radio_scrim_, LinkScreenEvents::CloseRadio, LV_EVENT_CLICKED, this);
   const auto back = [this] { CloseRadioScreen(); };
   const auto query_changed = [this] { radio_due_ = true; };
+  const auto open_settings = [this] {
+    CloseRadioScreen();
+    settings_panel_->Show(settings_, SettingsPanel::Section::kRadios);
+  };
   if (radio == domain::Radio::kWifi) {
-    wifi_screen_ = std::make_unique<WifiScreen>(parent_, WifiScreen::Actions{back, query_changed});
+    wifi_screen_ = std::make_unique<WifiScreen>(
+        parent_, WifiScreen::Actions{back, query_changed, open_settings});
   } else {
-    ble_screen_ = std::make_unique<BleScreen>(parent_, BleScreen::Actions{back, query_changed});
+    ble_screen_ = std::make_unique<BleScreen>(
+        parent_, BleScreen::Actions{back, query_changed, open_settings});
   }
   radio_due_ = true;
 }
