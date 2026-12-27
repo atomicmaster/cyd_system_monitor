@@ -70,6 +70,7 @@ add_executable(simulator
   src/scenarios/settings_scenario.cpp
   src/scenarios/redraw_scenario.cpp
   src/scenarios/coverage_scenario.cpp
+  src/scenarios/radio_screens_scenario.cpp
   src/scenarios/preview_scenario.cpp
   src/fixtures.cpp)
 target_link_libraries(simulator PRIVATE firmware_domain firmware_ui lvgl)

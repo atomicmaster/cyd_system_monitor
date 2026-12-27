@@ -96,6 +96,11 @@ int RunRedraw();
 // simulator/scenarios/coverage.expected. Matches TB09's
 // `./dev run simulator -- coverage`.
 int RunCoverage();
+// Exercises the WiFi (TB10) and BLE (TB11) screens over the Overview: every
+// radio state, 128-row scrolling with widget reuse, tap-under-reorder,
+// expired selection, 32-byte escaped labels, 0-pixel unchanged redraw, 50x
+// create/destroy stability, and the 8 KB LVGL pool limit.
+int RunRadioScreens();
 // Writes Overview screenshots to `dir` (simulator preview [dir]).
 int RunPreview(const std::string& dir);
 

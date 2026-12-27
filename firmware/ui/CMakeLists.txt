@@ -18,7 +18,10 @@ set(_fu_sources
     "src/system/agents/mascots.cpp"
     "src/system/settings/settings_panel.cpp"
     "src/system/system_screen.cpp"
-    "src/system/link/link_screen.cpp")
+    "src/system/link/link_screen.cpp"
+    "src/radio_list.cpp"
+    "src/wifi_screen.cpp"
+    "src/ble_screen.cpp")
 
 if(ESP_PLATFORM)
   # Keep the production LVGL allocation pool at 64 KiB, but make an
