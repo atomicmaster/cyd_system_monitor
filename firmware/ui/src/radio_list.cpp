@@ -413,7 +413,7 @@ void RadioList::ApplyPendingMode() {
     if (viewport_ != nullptr) {
       lv_obj_update_layout(viewport_);
       const int32_t max_scroll = std::max<int32_t>(0, spacer_height_ - kViewportHeight);
-      const int32_t target_y = std::clamp(saved_scroll_y_, 0, max_scroll);
+      const int32_t target_y = std::clamp<int32_t>(saved_scroll_y_, 0, max_scroll);
       restoring_scroll_ = true;
       lv_obj_scroll_to_y(viewport_, target_y, LV_ANIM_OFF);
       restoring_scroll_ = false;
