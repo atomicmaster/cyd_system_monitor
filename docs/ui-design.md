@@ -39,9 +39,9 @@ The gear is the last item: `LV_SYMBOL_SETTINGS` in the text colour (never an Ale
 
 The worst case, "Disconnected" plus the whole tray with its flags shown plus "Time unavailable" plus the gear, measures 306 px of the 312 px (84 + 95 + 101 + 26), leaving the centre free; the simulator's `system-screen` scenario checks it. The clock has no zone suffix; when the zone is unknown it still says `UTC`, so it can never pass as local time.
 
-Tapping the connection text opens the Host link sheet (versions, the paired computers, and any link fault, as rows built only while it is open); tapping a radio slot opens that radio's screen, and the gear or the clock opens the settings sheet at its Clock section. Only one of these is open at a time: each closes the others, and a pairing prompt closes them all.
+Tapping the connection text opens the Host link sheet (versions, the paired computers, and any link fault, as rows built only while it is open); tapping a radio slot opens that radio's screen, and the gear or the clock opens the settings sheet at its Clock section. Only one of these is open at a time, and a pairing prompt closes them all. While one is open, a tap anywhere on the status bar closes it and opens nothing else.
 
-A sheet closes with its Done pill or with a tap anywhere outside it, the status bar included. While a sheet is open a transparent full-screen scrim sits between the Overview and the sheet and takes every outside touch, so a tap on the bar or the gear only dismisses and never also opens something else. The scrim is created when the sheet opens and deleted when it closes, so a closed sheet holds no pool memory for it. This applies to both the settings sheet and the Host link sheet; the pairing prompt has no scrim (it is a decision, not a sheet).
+A sheet closes with its Done pill or with a tap anywhere outside it, the status bar included. While a sheet is open a transparent full-screen scrim sits between the Overview and the sheet and takes every outside touch, so a tap on the bar or the gear only dismisses and never also opens something else. The scrim is created when the sheet opens and deleted when it closes, so a closed sheet holds no pool memory for it. This applies to both the settings sheet and the Host link sheet. A radio screen has the same scrim beneath it, so only the status bar's taps reach it; the pairing prompt has no scrim (it is a decision, not a sheet).
 
 Alert priority sorts by Severity, then Confidence, then recency.
 
@@ -70,7 +70,7 @@ Expanded System, Storage, Network, and Agents screens show current detailed valu
 
 ### WiFi and BLE screens
 
-A tap on a radio's slot in the status bar opens its screen below the bar, which stays visible and in reach. Both work without a Host and refresh once a second. From top to bottom: Back with the title and the position in the list (`1-4 / 36`), two summary lines, then a scrolling list of 36 px rows.
+A tap on a radio's slot in the status bar opens its screen below the bar, which stays visible. A tap anywhere on the bar closes the screen, from the list or a detail. Both work without a Host and refresh once a second. From top to bottom: Back with the title and the position in the list (`1-4 / 36`), two summary lines, then a scrolling list of 36 px rows.
 
 - **WiFi summary:** channel, networks (`BSS`), other transmitters (`TX`), estimated airtime with the number of frames it leaves out (`unk`), then management, control and data frames per observed second (`M`, `C`, `D`) and losses (`Drop`).
 - **BLE summary:** advertisements per observed second (`Adv`), transmitters, losses, evicted entries and malformed reports.

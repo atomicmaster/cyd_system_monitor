@@ -425,31 +425,37 @@ int RunSettings() {
                                : bar.wifi_group()),
                       "a tap on a slot's icon, flag or channel opens that radio's screen");
       }
-      // One overlay at a time: the bar stays in reach above a radio screen.
+      // Any tap on the bar leaves a radio screen and opens nothing else.
       close();
       result.Expect(link.wifi_screen() == nullptr && link.ble_screen() == nullptr,
                     "Back closes a radio screen");
       const auto tap_part = [&](lv_obj_t* part) { tap(centre_of(part).x, centre_of(part).y); };
+      const auto nothing_open = [&] {
+        return link.wifi_screen() == nullptr && link.ble_screen() == nullptr && !sheet.visible() &&
+               !link.about_visible();
+      };
       tap_part(bar.wifi_group());
       result.Expect(link.TakeRadioDue() && !link.TakeRadioDue(),
                     "an opened screen asks for its first reading once");
-      const auto* shown = link.wifi_screen();
-      tap_part(bar.wifi_group());
-      result.Expect(link.wifi_screen() == shown && !link.TakeRadioDue(),
-                    "a second tap on the same slot leaves the open screen alone");
-      tap_part(bar.ble_group());
-      result.Expect(open(bar.ble_group()), "the other slot swaps the screens");
-      tap_part(bar.gear());
-      result.Expect(sheet.visible() && link.ble_screen() == nullptr && !link.TakeRadioDue(),
-                    "Settings closes a radio screen");
       close();
-      tap_part(bar.wifi_group());
-      tap_part(bar.connection_label());
-      RenderOnce();
-      result.Expect(link.about_visible() && link.wifi_screen() == nullptr,
-                    "the Host link sheet closes a radio screen");
-      Click(link.about_scrim());
-      RenderOnce();
+      const uint32_t closed_children = lv_obj_get_child_count(lv_screen_active());
+      const int32_t bar_y = centre_of(bar.status_bar()).y;
+      for (lv_obj_t* slot : {bar.wifi_group(), bar.ble_group()}) {
+        bool all = true;
+        for (const lv_point_t& at :
+             {centre_of(bar.connection_label()), lv_point_t{160, bar_y},
+              centre_of(bar.wifi_group()), centre_of(bar.ble_group()), centre_of(bar.clock_label()),
+              centre_of(bar.gear()), lv_point_t{0, 0}, lv_point_t{319, 0}}) {
+          tap_part(slot);
+          RenderOnce();  // the scrim gets its size with the next layout
+          all = all && open(slot);
+          tap(at.x, at.y);
+          RenderOnce();
+          all = all && nothing_open() && !link.TakeRadioDue() &&
+                lv_obj_get_child_count(lv_screen_active()) == closed_children;
+        }
+        result.Expect(all, "a tap anywhere on the bar closes a radio screen and opens nothing");
+      }
       for (lv_obj_t* target : {bar.clock_label(), bar.gear()}) {
         close();
         tap(centre_of(target).x, centre_of(target).y);

@@ -105,6 +105,7 @@ struct LinkScreenEvents {
     return static_cast<LinkScreen*>(lv_event_get_user_data(event));
   }
   static void CloseSheet(lv_event_t* event) { Screen(event)->CloseSheetAsync(); }
+  static void CloseRadio(lv_event_t* event) { Screen(event)->CloseRadioScreen(); }
   static void OpenComputers(lv_event_t* event) { Screen(event)->OnComputersEntry(); }
   static void SheetComputer(lv_event_t* event) {
     auto* target = static_cast<LinkScreen::RowTarget*>(lv_event_get_user_data(event));
@@ -190,6 +191,10 @@ void LinkScreen::CloseSheetNow() {
 void LinkScreen::OpenRadioScreen(domain::Radio radio) {
   if (radio == domain::Radio::kWifi ? wifi_screen_ != nullptr : ble_screen_ != nullptr) return;
   CloseRadioScreen();  // never both in the pool
+  // Under the screen, so only the status bar's taps reach it: as with a sheet,
+  // any tap on the bar leaves and never also opens something else.
+  radio_scrim_ = theme::CreateScrim(parent_);
+  lv_obj_add_event_cb(radio_scrim_, LinkScreenEvents::CloseRadio, LV_EVENT_CLICKED, this);
   const auto back = [this] { CloseRadioScreen(); };
   const auto query_changed = [this] { radio_due_ = true; };
   if (radio == domain::Radio::kWifi) {
@@ -203,6 +208,10 @@ void LinkScreen::OpenRadioScreen(domain::Radio radio) {
 void LinkScreen::CloseRadioScreen() {
   wifi_screen_.reset();
   ble_screen_.reset();
+  if (radio_scrim_ != nullptr) {
+    lv_obj_delete(radio_scrim_);
+    radio_scrim_ = nullptr;
+  }
   radio_due_ = false;
 }
 

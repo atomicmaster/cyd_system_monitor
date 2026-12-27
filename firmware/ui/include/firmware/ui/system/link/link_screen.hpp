@@ -64,8 +64,8 @@ class LinkScreen {
   const firmware::domain::DisplaySettings& settings() const { return settings_; }
 
   // The open radio screen, if any. A tap on a radio's slot in the status bar
-  // opens it; its Back, Settings, the Host link sheet and a pairing prompt close
-  // it. The owner feeds it: at 1 Hz, and at once when TakeRadioDue says so.
+  // opens it; its Back, a tap anywhere on the status bar and a pairing prompt
+  // close it. The owner feeds it: at 1 Hz, and at once when TakeRadioDue says so.
   WifiScreen* wifi_screen() { return wifi_screen_.get(); }
   BleScreen* ble_screen() { return ble_screen_.get(); }
   // True once after a radio screen opened, scrolled or changed its selection.
@@ -144,6 +144,7 @@ class LinkScreen {
   std::unique_ptr<SettingsPanel> settings_panel_;
   std::unique_ptr<WifiScreen> wifi_screen_;
   std::unique_ptr<BleScreen> ble_screen_;
+  lv_obj_t* radio_scrim_ = nullptr;  // takes the bar's taps while one is open
   bool radio_due_ = false;
   LinkActions actions_;
   std::array<RowTarget, firmware::domain::kMaxPairedHosts> row_targets_{};
