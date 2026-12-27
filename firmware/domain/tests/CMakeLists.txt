@@ -7,6 +7,11 @@ project(firmware_domain_tests LANGUAGES CXX)
 
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/.." domain)
 
+if(MSVC)
+  # After the domain, so only the test programs get it.
+  add_compile_options("/FI${CMAKE_CURRENT_SOURCE_DIR}/no_dialogs.hpp")
+endif()
+
 find_package(Threads REQUIRED)
 
 add_executable(firmware_domain_tests test_geometry.cpp)
@@ -52,6 +57,9 @@ target_link_libraries(firmware_domain_loop_sleep_tests PRIVATE firmware_domain)
 add_executable(firmware_domain_radio_runner_tests test_radio_runner.cpp)
 target_link_libraries(firmware_domain_radio_runner_tests PRIVATE firmware_domain)
 
+add_executable(firmware_domain_receive_window_tests test_receive_window.cpp)
+target_link_libraries(firmware_domain_receive_window_tests PRIVATE firmware_domain)
+
 add_executable(firmware_domain_label_arena_tests test_label_arena.cpp)
 target_link_libraries(firmware_domain_label_arena_tests PRIVATE firmware_domain)
 
@@ -76,6 +84,7 @@ add_test(NAME firmware_domain_loop_sleep_tests COMMAND firmware_domain_loop_slee
 add_test(NAME firmware_domain_radio_parse_tests COMMAND firmware_domain_radio_parse_tests)
 add_test(NAME firmware_domain_window_accumulator_tests COMMAND firmware_domain_window_accumulator_tests)
 add_test(NAME firmware_domain_radio_runner_tests COMMAND firmware_domain_radio_runner_tests)
+add_test(NAME firmware_domain_receive_window_tests COMMAND firmware_domain_receive_window_tests)
 add_test(NAME firmware_domain_label_arena_tests COMMAND firmware_domain_label_arena_tests)
 add_test(NAME firmware_domain_radio_view_tests COMMAND firmware_domain_radio_view_tests)
 
