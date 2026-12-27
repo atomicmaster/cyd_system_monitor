@@ -24,10 +24,11 @@ set(_fu_sources
     "src/ble_screen.cpp")
 
 if(ESP_PLATFORM)
-  # Keep the production LVGL allocation pool at 64 KiB, but make an
-  # isolated capacity build able to override it without changing the source
-  # configuration shared with the desktop simulator.
-  set(FIRMWARE_LV_MEM_SIZE_KIB "64" CACHE STRING "LVGL internal allocation pool in KiB")
+  # The board's LVGL allocation pool. The most seen on a board is 36,872 B (TB10
+  # State), and the rest is needed by the Alert tickets. The simulator keeps
+  # lv_conf.h's 64 KiB because its 64-bit objects are larger; an isolated
+  # capacity build can override the size here.
+  set(FIRMWARE_LV_MEM_SIZE_KIB "56" CACHE STRING "LVGL internal allocation pool in KiB")
 
   # Building as an ESP-IDF component under idf.py. `lvgl` is the managed
   # component pinned in idf_component.yml (v9.2.2).
