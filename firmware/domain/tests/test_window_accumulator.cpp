@@ -218,11 +218,11 @@ void TestTotals() {
   ObservationSample bad = Sample(2);
   bad.flags = kSampleMalformed;
   acc.Add(bad);
-  acc.AddCountOnly(1, 10, 440);
+  acc.AddCountOnly(1, 10, 440, 2);
   Expect(acc.totals().samples == 4 && acc.totals().count_only == 10 &&
              acc.totals().by_type[0] == 2 && acc.totals().by_type[1] == 11 &&
              acc.totals().by_type[2] == 1 && acc.totals().malformed == 1 &&
-             acc.totals().unknown_airtime == 1 && acc.totals().airtime_us == 740,
+             acc.totals().unknown_airtime == 3 && acc.totals().airtime_us == 740,
          "totals by type, count-only, malformed and airtime");
   Consumer out;
   acc.Finalize(Report(), out);
@@ -230,15 +230,15 @@ void TestTotals() {
          "count-only frames use no sequence");
 
   acc.Begin(Radio::kWifi, 1, 1);
-  acc.AddCountOnly(1, 3, 100);
+  acc.AddCountOnly(1, 3, 100, 0);
   Consumer only;
   Expect(acc.Finalize(Report(), only) && only.records.empty() && only.windows == 1 &&
              only.totals.by_type[1] == 3 && acc.next_sequence() == 5,
          "a window of count-only frames replays its totals");
 
   acc.Begin(Radio::kWifi, 1, 1);
-  acc.AddCountOnly(1, 0xffffffffu, 0);
-  acc.AddCountOnly(1, 5, 0);
+  acc.AddCountOnly(1, 0xffffffffu, 0, 0);
+  acc.AddCountOnly(1, 5, 0, 0);
   ObservationSample s = Sample(1);
   s.airtime_us = 0xffff;
   for (int i = 0; i < 70000; ++i) acc.Add(s);

@@ -404,7 +404,7 @@ class Pipeline : public RecordConsumer {
       sample.label = ssid.hidden ? kHiddenLabel : labels_.Intern(ssid.data, ssid.length);
       accumulator_.Add(sample);
     } else if (result == ParseResult::kCountOnly) {
-      accumulator_.AddCountOnly(1, 1, 0);
+      accumulator_.AddCountOnly(1, 1, 0, 1);
     }
     return result;
   }
@@ -427,6 +427,8 @@ class Pipeline : public RecordConsumer {
   void OnWindow(const WindowReport&, const WindowTotals& totals, bool quiet_ok) override {
     table.EndWindow(totals, quiet_ok);
   }
+  void OnConfiguration(uint32_t) override { table.Reset(); }
+  void OnFault(Radio) override {}
 
  private:
   WindowAccumulator accumulator_;

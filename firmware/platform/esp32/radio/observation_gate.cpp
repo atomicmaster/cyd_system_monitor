@@ -29,6 +29,7 @@ void ObservationGate::BeginWindow(Radio radio, uint32_t window_id, uint64_t star
   for (size_t type = 0; type < 4; ++type) {
     count_only_[type] = 0;
     count_only_airtime_us_[type] = 0;
+    count_only_untimed_[type] = 0;
   }
   drain_requested_ = false;
   if (ring_.size() == 0) labels_.Reset();
@@ -83,13 +84,17 @@ bool ObservationGate::Offer(Radio radio, uint64_t arrival_us, ObservationSample 
 }
 
 bool ObservationGate::OfferCountOnly(Radio radio, uint64_t arrival_us, uint8_t frame_type,
-                                     uint32_t airtime_us) {
+                                     bool timed, uint32_t airtime_us) {
   portENTER_CRITICAL(&mux_);
   const bool accepted = Covers(radio, arrival_us);
   if (accepted) {
     const size_t type = frame_type & 0x3;
     ++count_only_[type];
-    count_only_airtime_us_[type] = SaturatingAdd(count_only_airtime_us_[type], airtime_us);
+    if (timed) {
+      count_only_airtime_us_[type] = SaturatingAdd(count_only_airtime_us_[type], airtime_us);
+    } else {
+      ++count_only_untimed_[type];
+    }
   }
   portEXIT_CRITICAL(&mux_);
   return accepted;
@@ -125,18 +130,22 @@ void ObservationGate::Drain(domain::WindowAccumulator& accumulator, domain::Wind
 
   uint32_t counted[4];
   uint32_t airtime_us[4];
+  uint32_t untimed[4];
   portENTER_CRITICAL(&mux_);
   for (size_t type = 0; type < 4; ++type) {
     counted[type] = count_only_[type];
     airtime_us[type] = count_only_airtime_us_[type];
+    untimed[type] = count_only_untimed_[type];
     count_only_[type] = 0;
     count_only_airtime_us_[type] = 0;
+    count_only_untimed_[type] = 0;
   }
   if (ring_.size() == 0) labels_.Reset();  // no queued sample refers to it
   portEXIT_CRITICAL(&mux_);
   for (size_t type = 0; type < 4; ++type) {
     if (counted[type] > 0) {
-      accumulator.AddCountOnly(static_cast<uint8_t>(type), counted[type], airtime_us[type]);
+      accumulator.AddCountOnly(static_cast<uint8_t>(type), counted[type], airtime_us[type],
+                               untimed[type]);
     }
   }
 }

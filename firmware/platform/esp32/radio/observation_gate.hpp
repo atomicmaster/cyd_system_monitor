@@ -54,8 +54,9 @@ class ObservationGate {
   // window. Offer fills offset_us and label.
   bool Offer(domain::Radio radio, uint64_t arrival_us, domain::ObservationSample sample,
              const domain::LabelView& label);
-  // A short control frame (ACK, CTS): counted, no ring slot.
-  bool OfferCountOnly(domain::Radio radio, uint64_t arrival_us, uint8_t frame_type,
+  // A short control frame (ACK, CTS): counted, no ring slot. `timed` is false
+  // when its airtime could not be estimated.
+  bool OfferCountOnly(domain::Radio radio, uint64_t arrival_us, uint8_t frame_type, bool timed,
                       uint32_t airtime_us);
   // A frame of a kind that is not parsed at all (WIFI_PKT_MISC).
   void CountMisc() { misc_.fetch_add(1, std::memory_order_relaxed); }
@@ -93,6 +94,7 @@ class ObservationGate {
   uint32_t late_total_ = 0;
   uint32_t count_only_[4] = {};  // by WiFi frame type, since the last drain
   uint32_t count_only_airtime_us_[4] = {};
+  uint32_t count_only_untimed_[4] = {};
   bool drain_requested_ = false;
   domain::EventRing<domain::ObservationSample, kRingSamples, PortMuxLock, OpenWindowKey> ring_;
   domain::LabelArena<kRingLabelBytes> labels_;

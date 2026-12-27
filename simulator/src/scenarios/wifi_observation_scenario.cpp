@@ -56,6 +56,8 @@ class Receiver : public domain::RecordConsumer {
                 bool quiet_ok) override {
     table.EndWindow(totals, quiet_ok);
   }
+  void OnConfiguration(uint32_t) override { table.Reset(); }
+  void OnFault(domain::Radio) override {}
 
  private:
   void Receive(const Heard& heard) {
@@ -65,7 +67,7 @@ class Receiver : public domain::RecordConsumer {
         domain::ParseWifiFrame(heard.frame.data(), heard.frame.size(), heard.frame.size() + 4,
                                heard.fcs_valid, sample, ssid);
     if (result == domain::ParseResult::kCountOnly) {
-      accumulator_.AddCountOnly(1, 1, heard.airtime_us);
+      accumulator_.AddCountOnly(1, 1, heard.airtime_us, heard.airtime_us == 0 ? 1 : 0);
     }
     if (result != domain::ParseResult::kSample) return;
     sample.rssi = heard.rssi;

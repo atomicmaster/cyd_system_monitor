@@ -84,7 +84,7 @@ struct WindowTotals {
   uint32_t by_type[4] = {};  // WiFi frame type; BLE uses [0]. Includes count_only
   uint32_t count_only = 0;   // short control frames without a transmitter; no sequence
   uint32_t malformed = 0;
-  uint32_t unknown_airtime = 0;  // samples excluded from airtime
+  uint32_t unknown_airtime = 0;  // frames excluded from airtime, count_only included
   uint64_t airtime_us = 0;
   uint32_t lost = 0;       // known lost samples
   bool uncertain = false;  // something was lost and its size is not known
@@ -117,8 +117,10 @@ class WindowAccumulator {
   void SeedIndex(uint32_t seed) { seed_ = seed; }
   void Begin(Radio radio, uint32_t window_id, uint32_t config_generation);
   void Add(const ObservationSample& sample);
-  // Short control frames (ACK, CTS) the callback only counted.
-  void AddCountOnly(uint8_t frame_type, uint32_t count, uint32_t airtime_us);
+  // Short control frames (ACK, CTS) the callback only counted. `unknown_airtime`
+  // of them have no estimate and are not in `airtime_us`.
+  void AddCountOnly(uint8_t frame_type, uint32_t count, uint32_t airtime_us,
+                    uint32_t unknown_airtime);
   // `lost` is 0 when the size of the loss is not known. Drops already in the
   // window's report (`dropped_events`) are added by Finalize: do not mark them.
   void MarkLoss(LossKind kind, uint32_t lost);

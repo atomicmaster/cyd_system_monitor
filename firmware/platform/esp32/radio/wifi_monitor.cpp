@@ -90,7 +90,8 @@ void WifiMonitor::OnPacket(void* buffer, int type) {
   domain::LabelView ssid;
   switch (domain::ParseWifiFrame(payload, length, length, fcs_valid, sample, ssid)) {
     case domain::ParseResult::kCountOnly:
-      gate.OfferCountOnly(domain::Radio::kWifi, arrival_us, (payload[0] >> 2) & 0x3, airtime_us);
+      gate.OfferCountOnly(domain::Radio::kWifi, arrival_us, (payload[0] >> 2) & 0x3, timed,
+                          airtime_us);
       return;
     case domain::ParseResult::kRejected:
       // Nothing the parser half-filled is kept, only that a frame was malformed.

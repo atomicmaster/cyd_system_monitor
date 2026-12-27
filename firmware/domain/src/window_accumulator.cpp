@@ -115,12 +115,14 @@ void WindowAccumulator::Add(const ObservationSample& sample) {
   if (record->signature == 0) record->signature = sample.signature;
 }
 
-void WindowAccumulator::AddCountOnly(uint8_t frame_type, uint32_t count, uint32_t airtime_us) {
+void WindowAccumulator::AddCountOnly(uint8_t frame_type, uint32_t count, uint32_t airtime_us,
+                                     uint32_t unknown_airtime) {
   if (!open_) return;
   totals_.count_only = Saturate(totals_.count_only, count);
   uint32_t& of_type = totals_.by_type[frame_type & 3u];
   of_type = Saturate(of_type, count);
   totals_.airtime_us = Saturate(totals_.airtime_us, uint64_t{airtime_us});
+  totals_.unknown_airtime = Saturate(totals_.unknown_airtime, unknown_airtime);
 }
 
 void WindowAccumulator::MarkLoss(LossKind, uint32_t lost) {
