@@ -35,11 +35,11 @@ The colour does not follow the Observation Window: windows alternate about five 
 
 This replaces a single coverage label that swapped between "WiFi chN" and "BLE scan" in one spot. Observation Windows alternate about five times a second, so it read as blinking (owner feedback from the first board run). With fixed slots only a colour changes, and only in that radio's own place.
 
-The gear is the last item: `LV_SYMBOL_SETTINGS` in the text colour (never an Alert colour) in a fixed 26x20 box flush with the bar's right edge, so no text change moves it. The whole right-hand group is one set of Settings targets, each 20 px tall with 4 px of extra touch margin all round (28 px, so the bar's height is covered and the margins of neighbours meet): tapping either radio slot (its icon, flag or channel, or the 8 px between them) opens Settings at the **Radios** section, and tapping the clock or the gear opens the **Clock** section. The connection text keeps its own target (2 px margin, so it never meets the tray's even at the widest) and opens the Host link sheet. The flexible centre is not a target: it opens nothing and is reserved for the future Alert.
+The gear is the last item: `LV_SYMBOL_SETTINGS` in the text colour (never an Alert colour) in a fixed 26x20 box flush with the bar's right edge, so no text change moves it. The targets of the right-hand group are each 20 px tall with 4 px of extra touch margin all round (28 px, so the bar's height is covered and the margins of neighbours meet): tapping a radio's slot (its icon, flag or channel) opens that radio's [WiFi or BLE screen](#wifi-and-ble-screens), and tapping the clock or the gear opens Settings, whose **Radios** section is one tap further. The connection text keeps its own target (2 px margin, so it never meets the tray's even at the widest) and opens the Host link sheet. The flexible centre is not a target: it opens nothing and is reserved for the future Alert.
 
 The worst case, "Disconnected" plus the whole tray with its flags shown plus "Time unavailable" plus the gear, measures 306 px of the 312 px (84 + 95 + 101 + 26), leaving the centre free; the simulator's `system-screen` scenario checks it. The clock has no zone suffix; when the zone is unknown it still says `UTC`, so it can never pass as local time.
 
-Tapping the connection text opens the Host link sheet (versions, the paired computers, and any link fault, as rows built only while it is open); tapping a radio slot opens the settings sheet at its Radios section, and the gear or the clock at its Clock section.
+Tapping the connection text opens the Host link sheet (versions, the paired computers, and any link fault, as rows built only while it is open); tapping a radio slot opens that radio's screen, and the gear or the clock opens the settings sheet at its Clock section. Only one of these is open at a time: each closes the others, and a pairing prompt closes them all.
 
 A sheet closes with its Done pill or with a tap anywhere outside it, the status bar included. While a sheet is open a transparent full-screen scrim sits between the Overview and the sheet and takes every outside touch, so a tap on the bar or the gear only dismisses and never also opens something else. The scrim is created when the sheet opens and deleted when it closes, so a closed sheet holds no pool memory for it. This applies to both the settings sheet and the Host link sheet; the pairing prompt has no scrim (it is a decision, not a sheet).
 
@@ -67,6 +67,18 @@ Expanded historical graphs remain a V1 feature. When they exist, a disconnect wi
 ## Expanded screens
 
 Expanded System, Storage, Network, and Agents screens show current detailed values, source age, Metric Availability reason, and relevant status lists; their historical graphs remain V1. Expanded Network and WiFi screens show Host WiFi Coverage as observable, outside supported coverage, or unknown; observable never implies continuous or current capture. The WiFi screen identifies its 2.4 GHz scope. Expanded WiFi and BLE screens follow the evidence and coverage views defined in [`radio-model.md`](radio-model.md).
+
+### WiFi and BLE screens
+
+A tap on a radio's slot in the status bar opens its screen below the bar, which stays visible and in reach. Both work without a Host and refresh once a second. From top to bottom: Back with the title and the position in the list (`1-4 / 36`), two summary lines, then a scrolling list of 36 px rows.
+
+- **WiFi summary:** channel, networks (`BSS`), other transmitters (`TX`), estimated airtime with the number of frames it leaves out (`unk`), then management, control and data frames per observed second (`M`, `C`, `D`) and losses (`Drop`).
+- **BLE summary:** advertisements per observed second (`Adv`), transmitters, losses, evicted entries and malformed reports.
+- **Rows:** a badge with text and its own outline (pill or box) for the kind, the name or address, Signal Strength and age. Networks come before transmitters; within each, the strongest first.
+- **Detail:** a tap on a row opens everything kept about it; Back returns to the same place in the list. An entry that left the table reads `Entry expired`.
+- **States:** `Operator disabled`, `Radio fault`, `Coverage gap` and `no-data` replace the numbers, never a zero. After a loss the counts read `at least`.
+
+Names are untrusted: every byte that is not printable ASCII shows as `\xNN`. While a finger is on the list its rows hold still; new readings appear when it lifts. Five row objects serve the whole list, so a screen adds about 5.2 KB to the LVGL pool however long the list is.
 
 ## Alerts
 

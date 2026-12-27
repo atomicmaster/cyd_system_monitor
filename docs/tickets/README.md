@@ -11,7 +11,7 @@ This is the repository-local MVP backlog. The [implementation plan](../../IMPLEM
 The foundation sequence is complete: F01–F08 (M0, M1, M1a), then C01, TB01, TB02 and C02 in order. From here:
 
 1. Run the open physical items of **TB03, TB04, TB05 and TB07** as their tickets list them, and **TB08**'s [signing, consent, launchd and hardware steps](TB08.md#remaining-human-and-physical-steps).
-2. **TB10 and TB11** are Executable and can start: TB09 is Done. They own separate parsers and views and can run in parallel; see [Parallel waves](#parallel-waves-after-the-first-path).
+2. **TB10 and TB11** are in progress on one branch: their code is complete, and the ESP32 build and the shared board session remain ([TB10 State](TB10.md#state)).
 3. **TB19**'s Host work is done; see [what remains](TB19.md#remaining).
 4. **W01–W10** bring the Host to Windows ([ADR 0029](../adr/0029-support-windows-behind-one-platform-crate.md)), merged to `main` on 2026-12-22. They need no board until W04's and W09's physical checks.
 
