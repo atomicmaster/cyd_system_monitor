@@ -6,6 +6,7 @@
 #include "firmware/domain/coverage.hpp"
 #include "firmware/domain/radio_messages.hpp"
 #include "firmware/domain/radio_runner.hpp"
+#include "firmware/domain/radio_view.hpp"
 #include "hci_transport.hpp"
 #include "radio_driver.hpp"
 
@@ -26,6 +27,15 @@ bool RequestControl(const domain::ControlRequest& request);
 
 // App loop side: the next message from the radio task, without blocking.
 bool ReceiveMessage(domain::RadioMessage& out);
+
+// App loop side: a bounded copy of what the radio tables hold now, for the WiFi
+// and BLE screens. `now_ms` is esp_timer time; `coverage` is that radio's state,
+// passed through to the copy. Waits at most for one window's replay. Before
+// StartRadio succeeded the copy is empty, with `coverage`'s state.
+domain::WifiSnapshot ReadWifi(const domain::WifiQuery& query, uint64_t now_ms,
+                              const domain::RadioCoverageView& coverage);
+domain::BleSnapshot ReadBle(const domain::BleQuery& query, uint64_t now_ms,
+                            const domain::RadioCoverageView& coverage);
 
 // Counters from the radio side, for DEV:RADIO_STATUS.
 struct RadioStatus {

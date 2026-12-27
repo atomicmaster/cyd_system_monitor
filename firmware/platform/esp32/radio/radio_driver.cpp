@@ -120,7 +120,7 @@ void Esp32RadioDriver::FinalizeWindow(const domain::WindowReport& report) {
     accumulator_.MarkLoss(domain::LossKind::kHciPacket, 0);
   }
   if (settle_timed_out_ || gate_.late() > 0) accumulator_.MarkLoss(domain::LossKind::kLate, 0);
-  accumulator_.Finalize(report, consumer_);
+  tables_.Replay(accumulator_, report, window_labels_);
   accumulator_.Discard();  // eligible or not, nothing carries into the next window
   StoreMax(finalize_max_us_, static_cast<uint32_t>(NowUs() - begin_us));
 }
@@ -137,12 +137,13 @@ Esp32RadioDriver::ReceiveCounters Esp32RadioDriver::counters() const {
   counters.drain_max_us = load(drain_max_us_);
   counters.drain_window_max_us = load(drain_window_max_us_);
   counters.finalize_max_us = load(finalize_max_us_);
-  counters.records = load(consumer_.records);
-  counters.samples = load(consumer_.samples);
-  counters.unrecorded = load(consumer_.unrecorded);
+  counters.records = load(tables_.records);
+  counters.samples = load(tables_.samples);
+  counters.unrecorded = load(tables_.unrecorded);
+  counters.ble_details_dropped = tables_.ble_details_dropped();
   counters.label_misses = gate_.label_misses();
-  counters.eligible_windows = load(consumer_.eligible);
-  counters.quiet_windows = load(consumer_.quiet);
+  counters.eligible_windows = load(tables_.eligible);
+  counters.quiet_windows = load(tables_.quiet);
   counters.misc_frames = gate_.misc_frames();
   counters.late = gate_.counts().late;
   counters.settle_timeouts = load(settle_timeouts_);

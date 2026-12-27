@@ -240,6 +240,22 @@ bool ReceiveMessage(domain::RadioMessage& out) {
   return g_messages != nullptr && xQueueReceive(g_messages, &out, 0) == pdTRUE;
 }
 
+domain::WifiSnapshot ReadWifi(const domain::WifiQuery& query, uint64_t now_ms,
+                              const domain::RadioCoverageView& coverage) {
+  if (g_driver != nullptr) return g_driver->tables().Wifi(query, now_ms, coverage);
+  domain::WifiSnapshot empty;
+  empty.summary.state = coverage.state;
+  return empty;
+}
+
+domain::BleSnapshot ReadBle(const domain::BleQuery& query, uint64_t now_ms,
+                            const domain::RadioCoverageView& coverage) {
+  if (g_driver != nullptr) return g_driver->tables().Ble(query, now_ms, coverage);
+  domain::BleSnapshot empty;
+  empty.summary.state = coverage.state;
+  return empty;
+}
+
 RadioStatus ReadStatus() {
   RadioStatus status;
   status.message_overflows = g_message_overflows.load(std::memory_order_relaxed);

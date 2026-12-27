@@ -347,12 +347,14 @@ void RunRadioStatus() {
   const auto& receive = status.receive;
   ESP_LOGI(kTag,
            "DEV:RADIO_STATUS: windows eligible=%lu quiet=%lu samples=%lu records=%lu "
-           "unrecorded=%lu label_misses=%lu misc_frames=%lu late=%lu settle_timeouts=%lu",
+           "unrecorded=%lu label_misses=%lu details_dropped=%lu misc_frames=%lu late=%lu "
+           "settle_timeouts=%lu",
            static_cast<unsigned long>(receive.eligible_windows),
            static_cast<unsigned long>(receive.quiet_windows),
            static_cast<unsigned long>(receive.samples), static_cast<unsigned long>(receive.records),
            static_cast<unsigned long>(receive.unrecorded),
            static_cast<unsigned long>(receive.label_misses),
+           static_cast<unsigned long>(receive.ble_details_dropped),
            static_cast<unsigned long>(receive.misc_frames),
            static_cast<unsigned long>(receive.late),
            static_cast<unsigned long>(receive.settle_timeouts));

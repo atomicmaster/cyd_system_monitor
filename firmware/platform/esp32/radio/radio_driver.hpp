@@ -8,6 +8,7 @@
 #include "firmware/domain/radio_runner.hpp"
 #include "hci_transport.hpp"
 #include "observation_gate.hpp"
+#include "radio_tables.hpp"
 #include "wifi_monitor.hpp"
 
 namespace firmware::platform::esp32::radio {
@@ -34,6 +35,7 @@ class Esp32RadioDriver final : public domain::RadioDriver {
     uint32_t samples = 0;     // folded, of eligible windows
     uint32_t unrecorded = 0;  // of those, past the record capacity
     uint32_t label_misses = 0;
+    uint32_t ble_details_dropped = 0;  // decoded fields lost to a full detail pool
     uint32_t eligible_windows = 0;
     uint32_t quiet_windows = 0;
     uint32_t misc_frames = 0;      // WIFI_PKT_MISC, rejected
@@ -66,10 +68,12 @@ class Esp32RadioDriver final : public domain::RadioDriver {
   uint32_t TakeDrops(uint32_t window_id) override;
   uint32_t TakeUnattributed() override;
   void FinalizeWindow(const domain::WindowReport& report) override;
-  void ConfigurationChanged(uint32_t generation) override { consumer_.OnConfiguration(generation); }
-  void RadioFaulted(domain::Radio radio) override { consumer_.OnFault(radio); }
+  void ConfigurationChanged(uint32_t generation) override { tables_.OnConfiguration(generation); }
+  void RadioFaulted(domain::Radio radio) override { tables_.OnFault(radio); }
 
   ReceiveCounters counters() const;
+  // Readable from the app loop.
+  const RadioTables& tables() const { return tables_; }
   const ObservationGate& gate() const { return gate_; }
   const HciTransport& hci() const { return hci_; }
   // The bring-up results, readable from other tasks (the console).
@@ -78,38 +82,16 @@ class Esp32RadioDriver final : public domain::RadioDriver {
   uint32_t scan_stop_already_off() const { return ble_.stop_already_off(); }
 
  private:
-  // Counts what a window replays; rule code takes this place later.
-  class CountingConsumer final : public domain::RecordConsumer {
-   public:
-    void OnRecord(const domain::ObservationRecord&, uint64_t, uint64_t) override {
-      records.fetch_add(1, std::memory_order_relaxed);
-    }
-    void OnWindow(const domain::WindowReport&, const domain::WindowTotals& totals,
-                  bool quiet_ok) override {
-      samples.fetch_add(totals.samples, std::memory_order_relaxed);
-      unrecorded.fetch_add(totals.unrecorded, std::memory_order_relaxed);
-      eligible.fetch_add(1, std::memory_order_relaxed);
-      if (quiet_ok) quiet.fetch_add(1, std::memory_order_relaxed);
-    }
-    void OnConfiguration(uint32_t) override {}
-    void OnFault(domain::Radio) override {}
-    std::atomic<uint32_t> records{0};
-    std::atomic<uint32_t> samples{0};
-    std::atomic<uint32_t> unrecorded{0};
-    std::atomic<uint32_t> eligible{0};
-    std::atomic<uint32_t> quiet{0};
-  };
-
   void Drain();
 
   ObservationGate gate_;
   // Radio task only.
   domain::WindowAccumulator accumulator_;
   domain::WindowLabels window_labels_;
-  CountingConsumer consumer_;
   uint32_t window_drain_us_ = 0;
   bool settle_timed_out_ = false;  // the closing BLE window's
   uint32_t hci_overflow_ = 0;      // the transport's count when the window began
+  RadioTables tables_;             // shared with the app loop
   // Written by the radio task, read by the console.
   std::atomic<uint32_t> live_drains_{0};
   std::atomic<uint32_t> drain_max_us_{0};
