@@ -45,6 +45,16 @@ LvglPool RequestLvglPool() {
   return {};  // the app loop is stuck; the request stays, so nothing reads a half-written pool
 }
 
+LvglPool ReadLvglPool() {
+  lv_mem_monitor_t mon;
+  lv_mem_monitor(&mon);
+  return {static_cast<uint32_t>(mon.total_size), static_cast<uint32_t>(mon.max_used),
+          static_cast<uint32_t>(mon.free_size)};
+}
+
+firmware::domain::capacity::CapacitySample MakeSample(const std::string& build_identity,
+                                                      const LvglPool& pool);
+
 }  // namespace
 
 void RegisterTask(const char* name, TaskHandle_t handle) {
@@ -57,18 +67,25 @@ void RegisterTask(const char* name, TaskHandle_t handle) {
 
 void ServeLvglSample() {
   if (!g_lvgl_requested.load(std::memory_order_acquire)) return;
-  lv_mem_monitor_t mon;
-  lv_mem_monitor(&mon);
-  g_lvgl_pool = {static_cast<uint32_t>(mon.total_size), static_cast<uint32_t>(mon.max_used),
-                 static_cast<uint32_t>(mon.free_size)};
+  g_lvgl_pool = ReadLvglPool();
   g_lvgl_requested.store(false, std::memory_order_release);
 }
 
 firmware::domain::capacity::CapacitySample Sample(const std::string& build_identity) {
+  return MakeSample(build_identity, RequestLvglPool());
+}
+
+firmware::domain::capacity::CapacitySample SampleOnAppLoop(const std::string& build_identity) {
+  return MakeSample(build_identity, ReadLvglPool());
+}
+
+namespace {
+
+firmware::domain::capacity::CapacitySample MakeSample(const std::string& build_identity,
+                                                      const LvglPool& pool) {
   firmware::domain::capacity::CapacitySample sample;
   sample.build_identity = build_identity;
 
-  const LvglPool pool = RequestLvglPool();
   sample.lvgl_pool_total_bytes = pool.total_bytes;
   sample.lvgl_pool_peak_used_bytes = pool.peak_used_bytes;
   sample.lvgl_pool_available_bytes = pool.available_bytes;
@@ -95,5 +112,7 @@ firmware::domain::capacity::CapacitySample Sample(const std::string& build_ident
 
   return sample;
 }
+
+}  // namespace
 
 }  // namespace firmware::platform::esp32::capacity

@@ -32,4 +32,8 @@ void ServeLvglSample();
 // convention).
 firmware::domain::capacity::CapacitySample Sample(const std::string& build_identity);
 
+// The same reading for the app loop, which owns LVGL and so cannot wait for
+// ServeLvglSample().
+firmware::domain::capacity::CapacitySample SampleOnAppLoop(const std::string& build_identity);
+
 }  // namespace firmware::platform::esp32::capacity

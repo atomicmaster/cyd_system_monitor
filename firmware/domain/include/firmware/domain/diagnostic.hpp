@@ -27,6 +27,9 @@ struct DiagnosticState {
   std::string profile_id;
   std::string build_identity;
   ResetReason reset_reason;
+  // Memory and radio load since boot, as ready lines, read when the screen opens:
+  // the DEV: commands that print the same are off while a Host is linked.
+  std::vector<std::string> measurements;
   std::vector<PeripheralStatus> peripherals;
 };
 

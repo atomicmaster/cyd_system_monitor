@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -307,8 +308,40 @@ void StartRecalibration() {
   g_app.touch_was_pressed = false;
 }
 
+// The figures DEV:CAPACITY_STATUS and DEV:RADIO_STATUS print, for the debug
+// screen: those commands are off while a Host is linked.
+std::vector<std::string> ReadMeasurements() {
+  const auto memory = firmware::platform::esp32::capacity::SampleOnAppLoop("");
+  const auto status = radio::ReadStatus();
+  const auto lu = [](uint32_t value) { return static_cast<unsigned long>(value); };
+  char line[128];
+  std::vector<std::string> lines;
+  std::snprintf(line, sizeof line, "LVGL pool peak: %lu of %lu B",
+                lu(memory.lvgl_pool_peak_used_bytes), lu(memory.lvgl_pool_total_bytes));
+  lines.emplace_back(line);
+  std::snprintf(line, sizeof line, "heap: lowest %lu B, now %lu B",
+                lu(memory.minimum_free_heap_bytes), lu(memory.free_heap_bytes));
+  lines.emplace_back(line);
+  std::string stacks = "stack left:";
+  for (const auto& task : memory.task_stacks) {
+    std::snprintf(line, sizeof line, " %s %lu", task.task_name.c_str(),
+                  lu(task.stack_low_water_mark_bytes));
+    stacks += line;
+  }
+  lines.push_back(std::move(stacks));
+  std::snprintf(line, sizeof line, "radio max: drain %lu us, finalize %lu us",
+                lu(status.receive.drain_window_max_us), lu(status.receive.finalize_max_us));
+  lines.emplace_back(line);
+  std::snprintf(line, sizeof line, "events: WiFi %lu, BLE %lu, dropped %llu, unrecorded %lu",
+                lu(status.events_drained[0]), lu(status.events_drained[1]),
+                static_cast<unsigned long long>(status.ring_drops), lu(status.receive.unrecorded));
+  lines.emplace_back(line);
+  return lines;
+}
+
 // Opens the debug landing screen (the diagnostic screen) from the settings panel.
 void StartDebugScreen() {
+  g_app.diagnostic_state.measurements = ReadMeasurements();  // before this screen adds its own use
   if (g_link.has_value()) g_link->screen.reset();
   g_app.touch_was_pressed = false;
   ShowDiagnosticScreen();

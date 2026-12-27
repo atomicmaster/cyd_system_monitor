@@ -44,6 +44,10 @@ DiagnosticScreenHandles BuildDiagnosticScreen(lv_obj_t* parent,
   lv_obj_set_flex_flow(handles.peripheral_list, LV_FLEX_FLOW_COLUMN);
   lv_obj_add_flag(handles.peripheral_list, LV_OBJ_FLAG_SCROLLABLE);
 
+  // First, so they show without scrolling.
+  for (const auto& line : state.measurements) {
+    lv_label_set_text(MakeInfoLabel(handles.peripheral_list), line.c_str());
+  }
   bool touch_present = false;
   for (const auto& peripheral : state.peripherals) {
     lv_obj_t* row = MakeInfoLabel(handles.peripheral_list);
