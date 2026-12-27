@@ -52,9 +52,11 @@ class SystemScreen {
   void SetConnectionTapCallback(std::function<void()> callback) {
     on_connection_tap_ = std::move(callback);
   }
-  // Tapping a radio slot (WiFi or BLE, anywhere in it) reports to the third
-  // callback (Settings at the Radios section).
-  void SetRadioTapCallback(std::function<void()> callback) { on_radio_tap_ = std::move(callback); }
+  // Tapping a radio slot (anywhere in it) reports that radio to the third
+  // callback (its WiFi or BLE screen).
+  void SetRadioTapCallback(std::function<void(firmware::domain::Radio)> callback) {
+    on_radio_tap_ = std::move(callback);
+  }
   void SetStatusBarTapCallback(std::function<void()> callback) {
     on_status_tap_ = std::move(callback);
   }
@@ -84,7 +86,7 @@ class SystemScreen {
   lv_obj_t* root_ = nullptr;
   std::function<void()> on_connection_tap_;
   std::function<void()> on_status_tap_;
-  std::function<void()> on_radio_tap_;
+  std::function<void(firmware::domain::Radio)> on_radio_tap_;
   // One radio's icon (a symbol label for WiFi, a drawn rune for BLE), the
   // slash drawn across it when off, and its flag.
   struct RadioWidgets {

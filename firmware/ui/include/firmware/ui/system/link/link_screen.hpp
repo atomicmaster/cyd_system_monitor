@@ -9,14 +9,17 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "firmware/domain/agents_bar.hpp"
 #include "firmware/domain/coverage.hpp"
 #include "firmware/domain/cpu_view.hpp"
 #include "firmware/domain/link_view.hpp"
+#include "firmware/ui/ble_screen.hpp"
 #include "firmware/ui/system/settings/settings_panel.hpp"
 #include "firmware/ui/system/system_screen.hpp"
+#include "firmware/ui/wifi_screen.hpp"
 
 namespace firmware::ui::system {
 
@@ -31,7 +34,8 @@ struct LinkActions {
 
 // The Overview (SystemScreen) plus the pairing prompt flow (free place or
 // replacing one of five paired computers) and the Host link sheet (versions,
-// Computers list, removal confirmation, and any link fault). All overlay
+// Computers list, removal confirmation, and any link fault), and the WiFi and
+// BLE screens. Only one of them is open at a time. All overlay
 // screens are built on demand and torn down before building the next so the
 // LVGL pool stays within budget.
 class LinkScreen {
@@ -58,6 +62,14 @@ class LinkScreen {
   SystemScreen& system() { return system_; }
   SettingsPanel& settings_panel() { return *settings_panel_; }
   const firmware::domain::DisplaySettings& settings() const { return settings_; }
+
+  // The open radio screen, if any. A tap on a radio's slot in the status bar
+  // opens it; its Back, Settings, the Host link sheet and a pairing prompt close
+  // it. The owner feeds it: at 1 Hz, and at once when TakeRadioDue says so.
+  WifiScreen* wifi_screen() { return wifi_screen_.get(); }
+  BleScreen* ble_screen() { return ble_screen_.get(); }
+  // True once after a radio screen opened, scrolled or changed its selection.
+  bool TakeRadioDue() { return std::exchange(radio_due_, false); }
 
   SheetPage sheet_page() const { return sheet_page_; }
   PromptStep prompt_step() const { return prompt_step_; }
@@ -98,6 +110,9 @@ class LinkScreen {
   };
 
   bool PromptActive() const { return latest_prompt_.has_value() || prompt_panel_ != nullptr; }
+  void OpenRadioScreen(firmware::domain::Radio radio);
+  void CloseRadioScreen();
+  void CloseSheetNow();
   void ScheduleRebuild();
   static void FlushDeferred(void* user_data);
   void ApplyPending();
@@ -127,6 +142,9 @@ class LinkScreen {
   SystemScreen system_;
   firmware::domain::DisplaySettings settings_;
   std::unique_ptr<SettingsPanel> settings_panel_;
+  std::unique_ptr<WifiScreen> wifi_screen_;
+  std::unique_ptr<BleScreen> ble_screen_;
+  bool radio_due_ = false;
   LinkActions actions_;
   std::array<RowTarget, firmware::domain::kMaxPairedHosts> row_targets_{};
 

@@ -383,8 +383,21 @@ int RunSettings() {
         lv_obj_get_coords(object, &box);
         return lv_point_t{(box.x1 + box.x2) / 2, (box.y1 + box.y2) / 2};
       };
-      const auto close = [&] { link.settings_panel().Hide(); };
       auto& sheet = link.settings_panel();
+      const auto open = [&](const lv_obj_t* slot) -> bool {
+        const bool wifi = slot == link.system().wifi_group();
+        return !sheet.visible() && !link.about_visible() &&
+               (link.wifi_screen() != nullptr) == wifi && (link.ble_screen() != nullptr) == !wifi;
+      };
+      const auto leave_radio = [&] {
+        if (link.wifi_screen() != nullptr) Click(link.wifi_screen()->back_button());
+        if (link.ble_screen() != nullptr) Click(link.ble_screen()->back_button());
+        RenderOnce();  // Back is deferred out of its own event
+      };
+      const auto close = [&] {
+        sheet.Hide();
+        leave_radio();
+      };
       auto& bar = link.system();
 
       for (lv_obj_t* slot : {bar.wifi_group(), bar.ble_group()}) {
@@ -399,17 +412,44 @@ int RunSettings() {
         for (const lv_point_t& at : points) {
           close();
           tap(at.x, at.y);
-          all = all && sheet.visible() && sheet.section() == Section::kRadios;
+          all = all && open(slot);
         }
-        result.Expect(all, "a tap anywhere on a WiFi or BLE slot (margin included) opens Radios");
+        result.Expect(all, "a tap anywhere on a radio's slot (margin included) opens its screen");
       }
       for (lv_obj_t* part : {bar.wifi_icon(), bar.wifi_flag_label(), bar.wifi_channel_label(),
                              bar.ble_icon(), bar.ble_flag_label()}) {
         close();
         tap(centre_of(part).x, centre_of(part).y);
-        result.Expect(sheet.visible() && sheet.section() == Section::kRadios,
-                      "a tap on a slot's icon, flag or channel opens Radios");
+        result.Expect(open(lv_obj_get_parent(part) == bar.ble_group() || part == bar.ble_icon()
+                               ? bar.ble_group()
+                               : bar.wifi_group()),
+                      "a tap on a slot's icon, flag or channel opens that radio's screen");
       }
+      // One overlay at a time: the bar stays in reach above a radio screen.
+      close();
+      result.Expect(link.wifi_screen() == nullptr && link.ble_screen() == nullptr,
+                    "Back closes a radio screen");
+      const auto tap_part = [&](lv_obj_t* part) { tap(centre_of(part).x, centre_of(part).y); };
+      tap_part(bar.wifi_group());
+      result.Expect(link.TakeRadioDue() && !link.TakeRadioDue(),
+                    "an opened screen asks for its first reading once");
+      const auto* shown = link.wifi_screen();
+      tap_part(bar.wifi_group());
+      result.Expect(link.wifi_screen() == shown && !link.TakeRadioDue(),
+                    "a second tap on the same slot leaves the open screen alone");
+      tap_part(bar.ble_group());
+      result.Expect(open(bar.ble_group()), "the other slot swaps the screens");
+      tap_part(bar.gear());
+      result.Expect(sheet.visible() && link.ble_screen() == nullptr && !link.TakeRadioDue(),
+                    "Settings closes a radio screen");
+      close();
+      tap_part(bar.wifi_group());
+      tap_part(bar.connection_label());
+      RenderOnce();
+      result.Expect(link.about_visible() && link.wifi_screen() == nullptr,
+                    "the Host link sheet closes a radio screen");
+      Click(link.about_scrim());
+      RenderOnce();
       for (lv_obj_t* target : {bar.clock_label(), bar.gear()}) {
         close();
         tap(centre_of(target).x, centre_of(target).y);
@@ -618,6 +658,8 @@ int RunSettings() {
       answers.clear();
       domain::LinkView view;
       view.details = DefaultDetails();
+      Click(link.system().ble_group());
+      const bool radio_was_open = link.ble_screen() != nullptr;
       view.prompt = domain::PairingPrompt{41, "Studio-Mac", "317734", false};
       link.Update(cpu, {}, view);
       RenderOnce();
@@ -634,6 +676,9 @@ int RunSettings() {
               ContainsText(link.prompt_primary_button(), "Confirm") &&
               AllLabelsInside(link.prompt_panel()),
           "free-place pairing prompt matches the table");
+      Click(link.system().wifi_group());
+      result.Expect(radio_was_open && link.ble_screen() == nullptr && link.wifi_screen() == nullptr,
+                    "a pairing prompt closes a radio screen and keeps them closed");
 
       // Unchanged Update does not rebuild the prompt.
       lv_obj_t* const initial_panel = link.prompt_panel();

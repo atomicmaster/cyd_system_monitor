@@ -214,7 +214,7 @@ SystemScreen::SystemScreen(lv_obj_t* parent) {
     lv_obj_set_flex_flow(group, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(group, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(group, kSlotGap, 0);
-    // The whole slot (icon, flag, channel) opens the Radios section; the bar is
+    // The whole slot (icon, flag, channel) opens that radio's screen; the bar is
     // only 20 px tall, so the target reaches past it, and the two slots' margins
     // meet across the 8 px between them.
     lv_obj_add_flag(group, LV_OBJ_FLAG_CLICKABLE);
@@ -223,7 +223,10 @@ SystemScreen::SystemScreen(lv_obj_t* parent) {
         group,
         [](lv_event_t* e) {
           auto* self = static_cast<SystemScreen*>(lv_event_get_user_data(e));
-          if (self->on_radio_tap_) self->on_radio_tap_();
+          if (!self->on_radio_tap_) return;
+          self->on_radio_tap_(lv_event_get_current_target_obj(e) == self->wifi_group_
+                                  ? firmware::domain::Radio::kWifi
+                                  : firmware::domain::Radio::kBle);
         },
         LV_EVENT_CLICKED, this);
     return group;

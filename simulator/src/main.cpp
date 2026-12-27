@@ -98,6 +98,9 @@ int main(int argc, char** argv) {
   if (scenario == "ble-observation") {
     return simulator::scenarios::RunBleObservation();
   }
+  if (scenario == "radio-screens") {
+    return simulator::scenarios::RunRadioScreens();
+  }
   if (scenario == "preview") {
     return simulator::scenarios::RunPreview(argc > 2 ? argv[2] : ".");
   }
@@ -107,6 +110,6 @@ int main(int argc, char** argv) {
                "protocol-replay | cpu-lifecycle | cpu-replay | metric-cards | storage-cards | "
                "battery-cards | agents-bar | network-cards | system-screen | "
                "settings | redraw | coverage | wifi-observation | ble-observation | "
-               "preview [dir]\n");
+               "radio-screens | preview [dir]\n");
   return 2;
 }

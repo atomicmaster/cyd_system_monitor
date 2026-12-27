@@ -112,6 +112,7 @@ struct LinkSession {
   firmware::domain::HostLink link{clock, store, esp_random()};
   std::optional<firmware::ui::system::LinkScreen> screen;
   int64_t last_draw_us = 0;
+  int64_t last_radio_draw_us = 0;
   int64_t restart_at_us = 0;  // set by a calibration-reset command
 };
 
@@ -459,6 +460,25 @@ void DrawMonitor() {
   }
 }
 
+// Feeds the open WiFi or BLE screen, with or without a Host: at 1 Hz, and at
+// once after it opened, scrolled or changed its selection.
+void PumpRadioScreen() {
+  if (!g_link->screen.has_value()) return;
+  auto& screen = *g_link->screen;
+  auto* wifi = screen.wifi_screen();
+  auto* ble = screen.ble_screen();
+  if (wifi == nullptr && ble == nullptr) return;
+  const int64_t now_us = esp_timer_get_time();
+  const bool due = screen.TakeRadioDue();
+  if (!due && now_us - g_link->last_radio_draw_us < 1'000'000) return;
+  g_link->last_radio_draw_us = now_us;
+  const uint64_t now_ms = g_link->clock.NowMs();
+  const auto coverage =
+      firmware::domain::MakeCoverageView(g_radio.config, g_radio.ledger, now_ms, g_radio.active);
+  if (wifi != nullptr) wifi->Update(radio::ReadWifi(wifi->query(), now_ms, coverage.wifi));
+  if (ble != nullptr) ble->Update(radio::ReadBle(ble->query(), now_ms, coverage.ble));
+}
+
 void PumpLink() {
   const PendingAction action = std::exchange(g_pending_action, PendingAction::kNone);
   if (action == PendingAction::kRecalibrate) StartRecalibration();
@@ -470,6 +490,7 @@ void PumpLink() {
     PumpLinkTransport();
   }
   DrawMonitor();
+  PumpRadioScreen();
 }
 
 void PersistAndShowMonitor(const calibration::AffineTransform& transform) {

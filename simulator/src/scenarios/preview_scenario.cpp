@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include <cstdio>
+#include <cstring>
 #include <optional>
 #include <string>
 #include <vector>
@@ -10,7 +11,10 @@
 #include "firmware/domain/coverage.hpp"
 #include "firmware/domain/cpu_view.hpp"
 #include "firmware/domain/link_view.hpp"
+#include "firmware/domain/radio_view.hpp"
+#include "firmware/ui/ble_screen.hpp"
 #include "firmware/ui/system/link/link_screen.hpp"
+#include "firmware/ui/wifi_screen.hpp"
 #include "scenarios.hpp"
 
 namespace simulator::scenarios {
@@ -239,14 +243,15 @@ int RunPreview(const std::string& dir) {
     save("6-clock-settings");
   }
   {
-    // A tap on the WiFi slot opens Settings at Radios; here WiFi is on and BLE off.
+    // Settings at Radios; here WiFi is on and BLE off.
     Preview preview(screen);
     preview.Push(2000, 1);
     preview.Render(2000,
                    Coverage(RadioState::kObserving, RadioState::kOperatorDisabled, Radio::kWifi, 6),
                    "10:42 PM");
     preview.ble_on = false;
-    lv_obj_send_event(preview.ui().system().wifi_group(), LV_EVENT_CLICKED, nullptr);
+    preview.ui().settings_panel().Show(domain::DisplaySettings{},
+                                       firmware::ui::system::SettingsPanel::Section::kRadios);
     save("6b-radio-settings");
   }
   {
@@ -483,6 +488,198 @@ int RunPreview(const std::string& dir) {
                      "10:42 PM");
       save(name);
     }
+  }
+  {
+    // WiFi (TB10) screens over a live Overview status bar.
+    Preview preview(screen);
+    preview.Push(2000, 1);
+    preview.Render(2000, Coverage(RadioState::kObserving, RadioState::kObserving, Radio::kWifi, 6),
+                   "10:42 PM");
+
+    domain::WifiSnapshot snap;
+    snap.summary.state = RadioState::kObserving;
+    snap.summary.rates_valid = true;
+    snap.summary.lower_bound = false;
+    snap.summary.dropped = 2;
+    snap.channel = 6;
+    snap.bss_count = 14;
+    snap.transmitter_count = 22;
+    snap.management_x10 = 184;
+    snap.control_x10 = 62;
+    snap.data_x10 = 540;
+    snap.airtime_permille = 142;
+    snap.airtime_unknown = 3;
+    snap.total_rows = 36;
+    snap.first_row = 0;
+    snap.row_count = 4;
+
+    auto set_ssid = [](domain::WifiRow& r, const char* s) {
+      r.label_state = domain::LabelState::kPresent;
+      const size_t n = std::strlen(s);
+      r.label_size = static_cast<uint8_t>(n);
+      std::memcpy(r.label.data(), s, n);
+    };
+    snap.rows[0].key = {domain::WifiRowKind::kBss, {0xa4, 0x2b, 0x8c, 0x10, 0x44, 0x01}};
+    snap.rows[0].channel = 6;
+    snap.rows[0].rssi_valid = true;
+    snap.rows[0].rssi_dbm = -44;
+    snap.rows[0].age_s = 2;
+    snap.rows[0].frames = 312;
+    set_ssid(snap.rows[0], "Studio-WiFi-2G");
+
+    snap.rows[1].key = {domain::WifiRowKind::kBss, {0xa4, 0x2b, 0x8c, 0x10, 0x44, 0x02}};
+    snap.rows[1].channel = 1;
+    snap.rows[1].rssi_valid = true;
+    snap.rows[1].rssi_dbm = -61;
+    snap.rows[1].age_s = 14;
+    snap.rows[1].frames = 84;
+    snap.rows[1].label_state = domain::LabelState::kHidden;
+
+    snap.rows[2].key = {domain::WifiRowKind::kBss, {0xd8, 0x5d, 0x4c, 0x99, 0x20, 0x11}};
+    snap.rows[2].channel = 11;
+    snap.rows[2].rssi_valid = true;
+    snap.rows[2].rssi_dbm = -72;
+    snap.rows[2].age_s = 47;
+    snap.rows[2].frames = 19;
+    snap.rows[2].label_state = domain::LabelState::kAbsent;
+
+    snap.rows[3].key = {domain::WifiRowKind::kTransmitter, {0x3c, 0x22, 0xfb, 0x71, 0x08, 0xaa}};
+    snap.rows[3].channel = 6;
+    snap.rows[3].rssi_valid = true;
+    snap.rows[3].rssi_dbm = -53;
+    snap.rows[3].has_bssid = true;
+    snap.rows[3].bssid = snap.rows[0].key.address;
+    snap.rows[3].age_s = 5;
+    snap.rows[3].frames = 145;
+
+    firmware::ui::WifiScreen wifi(screen, {});
+    wifi.Update(snap);
+    save("16a-wifi-list");
+
+    // Detail view for BSS row 0.
+    lv_obj_send_event(wifi.row_slot(0), LV_EVENT_CLICKED, nullptr);
+    lv_timer_handler();
+    snap.selected = snap.rows[0];
+    wifi.Update(snap);
+    save("16b-wifi-detail");
+
+    // Longest escaped label (32 bytes all needing escaping -> 128 chars).
+    domain::WifiRow escaped_row = snap.rows[0];
+    escaped_row.label_state = domain::LabelState::kPresent;
+    escaped_row.label_size = 32;
+    for (uint8_t b = 0; b < 32; ++b) escaped_row.label[b] = b;
+    snap.selected = escaped_row;
+    wifi.Update(snap);
+    save("16c-wifi-detail-escaped");
+
+    // Back to list and show Operator disabled and Coverage gap states.
+    lv_obj_send_event(wifi.back_button(), LV_EVENT_CLICKED, nullptr);
+    lv_timer_handler();
+    domain::WifiSnapshot disabled_snap;
+    disabled_snap.summary.state = RadioState::kOperatorDisabled;
+    preview.Render(2000,
+                   Coverage(RadioState::kOperatorDisabled, RadioState::kObserving, Radio::kBle, 0),
+                   "10:42 PM");
+    wifi.Update(disabled_snap);
+    save("16d-wifi-disabled");
+
+    domain::WifiSnapshot gap_snap;
+    gap_snap.summary.state = RadioState::kGap;
+    gap_snap.channel = 6;
+    gap_snap.summary.dropped = 4;
+    preview.Render(2000, Coverage(RadioState::kGap, RadioState::kObserving, Radio::kBle, 6),
+                   "10:42 PM");
+    wifi.Update(gap_snap);
+    save("16e-wifi-gap");
+  }
+  {
+    // BLE (TB11) screens over a live Overview status bar.
+    Preview preview(screen);
+    preview.Push(2000, 1);
+    preview.Render(2000, Coverage(RadioState::kObserving, RadioState::kObserving, Radio::kBle, 6),
+                   "10:42 PM");
+
+    domain::BleSnapshot snap;
+    snap.summary.state = RadioState::kObserving;
+    snap.summary.rates_valid = true;
+    snap.summary.lower_bound = false;
+    snap.summary.dropped = 0;
+    snap.summary.evicted = 4;
+    snap.summary.malformed = 1;
+    snap.transmitter_count = 28;
+    snap.advertisements_x10 = 315;
+    snap.total_rows = 28;
+    snap.first_row = 0;
+    snap.row_count = 4;
+
+    snap.rows[0].key = {domain::BleAddressKind::kPublic, {0x04, 0x52, 0xc7, 0x11, 0x22, 0x33}};
+    snap.rows[0].rssi_valid = true;
+    snap.rows[0].rssi_dbm = -49;
+    snap.rows[0].advertising_type = 0x00;
+    snap.rows[0].format = domain::BleFormat::kIBeacon;
+    snap.rows[0].has_company = true;
+    snap.rows[0].company_id = 0x004c;
+    snap.rows[0].age_s = 1;
+    snap.rows[0].reports = 64;
+
+    snap.rows[1].key = {domain::BleAddressKind::kResolvable, {0x5a, 0x91, 0x44, 0x80, 0x12, 0x0f}};
+    snap.rows[1].rssi_valid = true;
+    snap.rows[1].rssi_dbm = -58;
+    snap.rows[1].advertising_type = 0x03;
+    snap.rows[1].format = domain::BleFormat::kFindMyPattern;
+    snap.rows[1].has_company = true;
+    snap.rows[1].company_id = 0x004c;
+    snap.rows[1].age_s = 4;
+    snap.rows[1].reports = 18;
+
+    snap.rows[2].key = {domain::BleAddressKind::kStatic, {0xd4, 0x10, 0xab, 0xcd, 0xef, 0x01}};
+    snap.rows[2].rssi_valid = true;
+    snap.rows[2].rssi_dbm = -71;
+    snap.rows[2].advertising_type = 0x02;
+    snap.rows[2].format = domain::BleFormat::kEddystoneUid;
+    snap.rows[2].age_s = 23;
+    snap.rows[2].reports = 9;
+
+    snap.rows[3].key = {domain::BleAddressKind::kNonResolvable,
+                        {0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc}};
+    snap.rows[3].rssi_valid = false;
+    snap.rows[3].advertising_type = 0x03;
+    snap.rows[3].format = domain::BleFormat::kNone;
+    snap.rows[3].age_s = 132;
+    snap.rows[3].reports = 3;
+
+    firmware::ui::BleScreen ble(screen, {});
+    ble.Update(snap);
+    save("17a-ble-list");
+
+    // Detail view for row 0 with full iBeacon + flags + 4 UUIDs + incomplete.
+    lv_obj_send_event(ble.row_slot(0), LV_EVENT_CLICKED, nullptr);
+    lv_timer_handler();
+    domain::BleDetail detail;
+    detail.row = snap.rows[0];
+    detail.has_flags = true;
+    detail.flags = 0x06;
+    detail.uuid_count = 4;
+    detail.uuids_incomplete = true;
+    detail.uuids[0] = {2, {0xfe, 0xaa}};
+    detail.uuids[1] = {2, {0x18, 0x0f}};
+    detail.uuids[2] = {4, {0x12, 0x34, 0x56, 0x78}};
+    detail.uuids[3] = {16,
+                       {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c,
+                        0x0d, 0x0e, 0x0f, 0x10}};
+    detail.beacon_uuid = {0xe2, 0xc5, 0x6d, 0xb5, 0xdf, 0xfb, 0x48, 0xd2,
+                          0xb0, 0x60, 0xd0, 0xf5, 0xa7, 0x10, 0x96, 0xe0};
+    detail.beacon_major = 101;
+    detail.beacon_minor = 202;
+    detail.beacon_power_dbm = -59;
+    snap.selected = detail;
+    ble.Update(snap);
+    save("17b-ble-detail");
+
+    // Expired BLE selection.
+    snap.selected.reset();
+    ble.Update(snap);
+    save("17c-ble-expired");
   }
   return failures == 0 ? 0 : 1;
 }

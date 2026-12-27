@@ -136,32 +136,24 @@ LinkScreen::LinkScreen(lv_obj_t* parent, LinkActions actions,
       },
       std::move(settings_actions));
 
-  // The pairing prompt has priority: it closes sheets and blocks them while up.
+  // The pairing prompt has priority: it closes sheets and radio screens, and
+  // blocks them while up.
   system_.SetStatusBarTapCallback([this]() {
     if (PromptActive()) return;
-    if (sheet_page_ != SheetPage::kClosed || about_panel_ != nullptr) {
-      sheet_page_ = SheetPage::kClosed;
-      selected_sheet_computer_.reset();
-      remove_failed_ = false;
-      sheet_dirty_ = false;
-      DestroySheet(true);
-    }
+    CloseSheetNow();
+    CloseRadioScreen();
     settings_panel_->Show(settings_, SettingsPanel::Section::kClock);
   });
-  system_.SetRadioTapCallback([this]() {
+  system_.SetRadioTapCallback([this](domain::Radio radio) {
     if (PromptActive()) return;
-    if (sheet_page_ != SheetPage::kClosed || about_panel_ != nullptr) {
-      sheet_page_ = SheetPage::kClosed;
-      selected_sheet_computer_.reset();
-      remove_failed_ = false;
-      sheet_dirty_ = false;
-      DestroySheet(true);
-    }
-    settings_panel_->Show(settings_, SettingsPanel::Section::kRadios);
+    CloseSheetNow();
+    settings_panel_->Hide();
+    OpenRadioScreen(radio);
   });
   system_.SetConnectionTapCallback([this]() {
     if (PromptActive()) return;
     settings_panel_->Hide();
+    CloseRadioScreen();
     sheet_page_ = SheetPage::kDetails;
     selected_sheet_computer_.reset();
     remove_failed_ = false;
@@ -180,9 +172,38 @@ LinkScreen::~LinkScreen() {
     lv_async_call_cancel(&LinkScreen::FlushDeferred, this);
     rebuild_scheduled_ = false;
   }
+  CloseRadioScreen();
   DestroySheet(true);
   DestroyPrompt();
   settings_panel_.reset();
+}
+
+void LinkScreen::CloseSheetNow() {
+  if (sheet_page_ == SheetPage::kClosed && about_panel_ == nullptr) return;
+  sheet_page_ = SheetPage::kClosed;
+  selected_sheet_computer_.reset();
+  remove_failed_ = false;
+  sheet_dirty_ = false;
+  DestroySheet(true);
+}
+
+void LinkScreen::OpenRadioScreen(domain::Radio radio) {
+  if (radio == domain::Radio::kWifi ? wifi_screen_ != nullptr : ble_screen_ != nullptr) return;
+  CloseRadioScreen();  // never both in the pool
+  const auto back = [this] { CloseRadioScreen(); };
+  const auto query_changed = [this] { radio_due_ = true; };
+  if (radio == domain::Radio::kWifi) {
+    wifi_screen_ = std::make_unique<WifiScreen>(parent_, WifiScreen::Actions{back, query_changed});
+  } else {
+    ble_screen_ = std::make_unique<BleScreen>(parent_, BleScreen::Actions{back, query_changed});
+  }
+  radio_due_ = true;
+}
+
+void LinkScreen::CloseRadioScreen() {
+  wifi_screen_.reset();
+  ble_screen_.reset();
+  radio_due_ = false;
 }
 
 void LinkScreen::ScheduleRebuild() {
@@ -754,6 +775,7 @@ void LinkScreen::Update(const domain::CpuView& status,
 
   if (link.prompt.has_value()) {
     if (settings_panel_->visible()) settings_panel_->Hide();
+    CloseRadioScreen();
     if (sheet_page_ != SheetPage::kClosed || about_panel_ != nullptr) {
       sheet_page_ = SheetPage::kClosed;
       selected_sheet_computer_.reset();
