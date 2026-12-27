@@ -48,6 +48,9 @@ target_link_libraries(firmware_domain_loop_sleep_tests PRIVATE firmware_domain)
 add_executable(firmware_domain_radio_runner_tests test_radio_runner.cpp)
 target_link_libraries(firmware_domain_radio_runner_tests PRIVATE firmware_domain)
 
+add_executable(firmware_domain_radio_view_tests test_radio_view.cpp)
+target_link_libraries(firmware_domain_radio_view_tests PRIVATE firmware_domain)
+
 add_executable(link_cli link_cli.cpp)
 target_link_libraries(link_cli PRIVATE firmware_domain)
 
@@ -64,6 +67,7 @@ add_test(NAME firmware_domain_coverage_tests COMMAND firmware_domain_coverage_te
 add_test(NAME firmware_domain_event_ring_tests COMMAND firmware_domain_event_ring_tests)
 add_test(NAME firmware_domain_loop_sleep_tests COMMAND firmware_domain_loop_sleep_tests)
 add_test(NAME firmware_domain_radio_runner_tests COMMAND firmware_domain_radio_runner_tests)
+add_test(NAME firmware_domain_radio_view_tests COMMAND firmware_domain_radio_view_tests)
 
 add_executable(firmware_domain_hci_tests test_hci.cpp)
 target_link_libraries(firmware_domain_hci_tests PRIVATE firmware_domain)

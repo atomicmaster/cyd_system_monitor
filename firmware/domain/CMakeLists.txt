@@ -59,6 +59,7 @@ set(_fd_sources
     "src/coverage.cpp"
     "src/radio_messages.cpp"
     "src/radio_runner.cpp"
+    "src/radio_view.cpp"
     "src/hci.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../../protocol/core/cpp/protocol.cpp"
     ${_fd_card_sources}
