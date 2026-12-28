@@ -13,6 +13,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "load_test.hpp"
 #include "radio_driver.hpp"
 
 namespace firmware::platform::esp32::radio {
@@ -223,6 +224,7 @@ bool StartRadio() {
     return false;
   }
   capacity::RegisterTask("radio", g_task);
+  load_test::Start(g_driver->hci());
   return true;
 }
 

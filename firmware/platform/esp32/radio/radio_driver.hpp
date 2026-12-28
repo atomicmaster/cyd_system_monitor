@@ -76,6 +76,7 @@ class Esp32RadioDriver final : public domain::RadioDriver {
   const RadioTables& tables() const { return tables_; }
   const ObservationGate& gate() const { return gate_; }
   const HciTransport& hci() const { return hci_; }
+  HciTransport& hci() { return hci_; }
   // The bring-up results, readable from other tasks (the console).
   domain::DriverResult wifi_init() const { return Load(wifi_init_ok_, wifi_init_code_); }
   domain::DriverResult ble_init() const { return Load(ble_init_ok_, ble_init_code_); }

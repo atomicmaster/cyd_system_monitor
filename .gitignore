@@ -5,6 +5,7 @@
 # Build outputs
 build/
 firmware/build/
+firmware/build-load-test/
 # Reversible capacity-probe build trees (idf.py -B build-<name>), e.g. the
 # M1a radio/NimBLE experiments. Reproducible from the recorded overlays.
 firmware/build-*/

@@ -8,6 +8,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "load_test.hpp"
 
 namespace firmware::platform::esp32::radio {
 
@@ -39,9 +40,11 @@ void Esp32RadioDriver::BeginWindow(uint32_t window_id, uint32_t config_generatio
   hci_overflow_ = hci_.rx_overflow();
   settle_timed_out_ = false;
   gate_.BeginWindow(window_radio_, window_id, start_us, deadline_us);
+  load_test::WindowOpened(window_radio_);
 }
 
 void Esp32RadioDriver::EndWindow() {
+  load_test::WindowClosing();
   // Packets that arrived in time may still wait for the HCI worker. The gate
   // checks arrival times, so holding it open meanwhile admits nothing newer.
   if (window_radio_ == domain::Radio::kBle && !hci_.SettleReceived()) {
@@ -96,6 +99,7 @@ domain::WakeReason Esp32RadioDriver::WaitUntilUs(uint64_t deadline_us) {
 }
 
 void Esp32RadioDriver::Drain() {
+  const load_test::Timed timed_stage(load_test::Stage::kRadioTask);
   const uint64_t begin_us = NowUs();
   gate_.Drain(accumulator_, window_labels_);
   const auto took_us = static_cast<uint32_t>(NowUs() - begin_us);
@@ -114,6 +118,7 @@ uint32_t Esp32RadioDriver::TakeDrops(uint32_t window_id) { return gate_.TakeDrop
 uint32_t Esp32RadioDriver::TakeUnattributed() { return gate_.TakeUnattributed(); }
 
 void Esp32RadioDriver::FinalizeWindow(const domain::WindowReport& report) {
+  const load_test::Timed timed_stage(load_test::Stage::kRadioTask);
   const uint64_t begin_us = NowUs();
   // Packets the VHCI callback could not buffer hold an unknown number of reports.
   if (window_radio_ == domain::Radio::kBle && hci_.rx_overflow() != hci_overflow_) {

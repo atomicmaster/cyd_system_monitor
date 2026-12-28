@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+menu "CYD System Monitor"
+
+    config CYD_RADIO_LOAD_TEST
+        bool "Radio load test build"
+        default n
+        help
+            For measuring only, never for a release. After boot the firmware
+            feeds packets made in memory to its own receive code for ten
+            minutes and lists the results on the Debug screen. Nothing is
+            transmitted. See "Radio load test" in docs/development.md.
+
+endmenu

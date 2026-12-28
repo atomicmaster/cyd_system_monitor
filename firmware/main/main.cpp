@@ -41,6 +41,7 @@
 #include "nvs/calibration_store.hpp"
 #include "nvs/display_settings_store.hpp"
 #include "nvs/pairing_store.hpp"
+#include "radio/load_test.hpp"
 #include "radio/radio_task.hpp"
 #include "usb/host_serial.hpp"
 
@@ -336,6 +337,7 @@ std::vector<std::string> ReadMeasurements() {
                 lu(status.events_drained[0]), lu(status.events_drained[1]),
                 static_cast<unsigned long long>(status.ring_drops), lu(status.receive.unrecorded));
   lines.emplace_back(line);
+  radio::load_test::AppendReport(lines);
   return lines;
 }
 
@@ -685,6 +687,7 @@ extern "C" void app_main(void) {
   // loop always stays touch-responsive regardless of what LVGL reports.
   constexpr uint32_t kMaxLoopSleepMs = 20;
   for (;;) {
+    radio::load_test::NoteLoopPass();
     PumpTouch();
     PumpCpuReplay();
     PumpRadio();

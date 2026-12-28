@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: Apache-2.0
+# The radio load test build (docs/development.md). Combine with sdkconfig.defaults.
+CONFIG_CYD_RADIO_LOAD_TEST=y

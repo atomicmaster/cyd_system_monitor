@@ -89,3 +89,26 @@ jobs:
             firmware/build/bootloader/bootloader.bin
             firmware/build/partition_table/partition-table.bin
             firmware/build/cyd_system_monitor_firmware.bin
+
+  load-test-image:
+    # The radio load test build (docs/development.md): keeps it compiling, and
+    # gives a machine without ESP-IDF an image to measure with. Not a release.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build load test image
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.3
+          target: esp32
+          path: firmware
+          command: idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.radio_load_test.defaults" build
+      - name: Check that the option took effect
+        run: grep -qx CONFIG_CYD_RADIO_LOAD_TEST=y firmware/sdkconfig
+      - name: Keep the image
+        uses: actions/upload-artifact@v4
+        with:
+          name: load-test-image
+          retention-days: 14
+          if-no-files-found: error
+          path: firmware/build/cyd_system_monitor_firmware.bin

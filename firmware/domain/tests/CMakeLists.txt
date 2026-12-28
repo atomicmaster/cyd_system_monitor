@@ -75,6 +75,9 @@ target_link_libraries(firmware_domain_ble_observation_tests PRIVATE firmware_dom
 add_executable(firmware_domain_hci_advertising_tests hci_advertising_tests.cpp)
 target_link_libraries(firmware_domain_hci_advertising_tests PRIVATE firmware_domain)
 
+add_executable(firmware_domain_load_traffic_tests test_load_traffic.cpp)
+target_link_libraries(firmware_domain_load_traffic_tests PRIVATE firmware_domain)
+
 add_executable(link_cli link_cli.cpp)
 target_link_libraries(link_cli PRIVATE firmware_domain)
 
@@ -99,6 +102,7 @@ add_test(NAME firmware_domain_label_arena_tests COMMAND firmware_domain_label_ar
 add_test(NAME firmware_domain_radio_view_tests COMMAND firmware_domain_radio_view_tests)
 add_test(NAME firmware_domain_ble_observation_tests COMMAND firmware_domain_ble_observation_tests)
 add_test(NAME firmware_domain_hci_advertising_tests COMMAND firmware_domain_hci_advertising_tests)
+add_test(NAME firmware_domain_load_traffic_tests COMMAND firmware_domain_load_traffic_tests)
 
 add_executable(firmware_domain_hci_tests test_hci.cpp)
 target_link_libraries(firmware_domain_hci_tests PRIVATE firmware_domain)

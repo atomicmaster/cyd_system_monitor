@@ -7,6 +7,7 @@
 #include "esp_bt.h"
 #include "esp_timer.h"
 #include "firmware/domain/receive_window.hpp"
+#include "load_test.hpp"
 
 namespace firmware::platform::esp32::radio {
 
@@ -97,6 +98,7 @@ void HciTransport::OnSendAvailable() { Wake(); }
 // Runs in the controller's context. No parsing, no locks, no logging: copy the
 // packet into a bounded buffer, count it if there is no room, wake the worker.
 int HciTransport::OnReceive(const uint8_t* data, uint16_t length) {
+  const load_test::WriterTurn turn;
   if (length < 2 || length > kMaxPacketBytes) {
     malformed_.fetch_add(1, std::memory_order_relaxed);
     return ESP_OK;
@@ -145,6 +147,7 @@ void HciTransport::RunWorker() {
       if (size <= sizeof(frame.arrival_us)) {
         malformed_.fetch_add(1, std::memory_order_relaxed);
       } else {
+        const load_test::Timed timed_stage(load_test::Stage::kHciWorker);
         ParseContext context{handler_, handler_context_, frame.arrival_us};
         HandlePacket(frame.bytes, size - sizeof(frame.arrival_us), frame.arrival_us, &context);
       }

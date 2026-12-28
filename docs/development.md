@@ -209,6 +209,17 @@ Use `./dev run hardware -- flash --port /dev/cu.usbserial-XXXX --fresh` to build
 
 Build and doctor warn when the existing `firmware/sdkconfig` differs from defaults. Use `--fresh`, or move that sdkconfig aside and rebuild. See the [hardware profile README](../hardware/profiles/lcdwiki-esp32-32e-2.8/development/README.md) for board setup and recovery.
 
+### Radio load test
+
+A separate build for TB10 and TB11's heavy load, never a release. It makes WiFi frames and BLE advertising packets in memory and hands them to the firmware's own receive code, 500 frames and 500 reports per second while a window of that radio is open, on top of what the radios really receive. Nothing is transmitted. The packets are in `firmware/domain/include/firmware/domain/load_traffic.hpp`, the generator in `firmware/platform/esp32/radio/load_test.cpp`; without `CONFIG_CYD_RADIO_LOAD_TEST` the hooks compile to nothing.
+
+- **Build:** CI keeps it as the `load-test-image` artifact. With ESP-IDF: `idf.py -B build-load-test -D SDKCONFIG=build-load-test/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.radio_load_test.defaults" build` in `firmware/`.
+- **Run:** it starts 30 seconds after boot and lasts ten minutes. Each minute it switches between 64 known addresses, which fill the tables, and ever new ones, which push entries out. A reset starts it again.
+- **Read:** Settings, Debug lists the results, during the run and after it. Without a Host the serial log prints them every minute.
+- **Limits of the test:** the WiFi driver's own buffers and the Bluetooth controller see only the real traffic. Stage times include whatever interrupted the stage, so they are upper bounds. The generator's own task and buffers lower the free heap by about 5 KB.
+
+Flash the normal image again afterwards.
+
 ## Agent activity (TB19)
 
 The Agents bar shows an agent busy or idle only from the agent's own hooks, which

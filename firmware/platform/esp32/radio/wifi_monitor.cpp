@@ -10,6 +10,7 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "firmware/domain/wifi_capture.hpp"
+#include "load_test.hpp"
 
 namespace firmware::platform::esp32::radio {
 
@@ -73,6 +74,7 @@ bool EstimateAirtimeUs(const wifi_pkt_rx_ctrl_t& rx, uint32_t length, uint16_t& 
 
 void WifiMonitor::OnPacket(void* buffer, int type) {
   if (g_monitor == nullptr || buffer == nullptr) return;
+  const load_test::Timed timed_stage(load_test::Stage::kWifiCallback);
   ObservationGate& gate = g_monitor->gate_;
   if (type != WIFI_PKT_MGMT && type != WIFI_PKT_CTRL && type != WIFI_PKT_DATA) {
     gate.CountMisc();  // no payload to parse
