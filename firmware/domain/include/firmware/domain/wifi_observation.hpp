@@ -6,6 +6,7 @@
 #include <cstdint>
 
 #include "firmware/domain/coverage.hpp"
+#include "firmware/domain/eviction_cursor.hpp"
 #include "firmware/domain/observation_record.hpp"
 #include "firmware/domain/radio_view.hpp"
 
@@ -70,7 +71,7 @@ class WifiTable {
   };
 
   template <typename Entry, size_t N>
-  Entry& Claim(std::array<Entry, N>& table, const MacAddress& address);
+  Entry& Claim(std::array<Entry, N>& table, EvictionCursor& eviction, const MacAddress& address);
   void Sight(Sighting& entry, const ObservationRecord& record) const;
   WifiRow MakeRow(const Bss& entry, uint32_t now) const;
   WifiRow MakeRow(const Transmitter& entry, uint32_t now) const;
@@ -80,6 +81,8 @@ class WifiTable {
 
   std::array<Bss, kBssCapacity> bss_{};
   std::array<Transmitter, kTransmitterCapacity> transmitters_{};
+  EvictionCursor bss_eviction_;
+  EvictionCursor transmitter_eviction_;
   std::array<RateWindow, kRateWindows> rates_{};
   RateWindow pending_{};
   uint8_t pending_channel_ = 0;

@@ -354,25 +354,13 @@ BleKey BleTable::KeyOf(const Entry& entry) const {
 
 template <typename Filter>
 size_t BleTable::Oldest(Filter filter) const {
-  // Ages against latest_ms_, as in SeenAt, but in 32 bits: this runs for every
-  // new address once the table is full.
   const auto latest = static_cast<uint32_t>(latest_ms_);
   size_t best = kEntries;
   uint32_t best_age = 0;
   for (size_t i = 0; i < size_; ++i) {
-    const Entry& entry = entries_[i];
-    if (!filter(entry)) continue;
-    const uint32_t age = latest - entry.seen_ms;
-    if (best == kEntries) {
-      best = i;
-      best_age = age;
-      continue;
-    }
-    const Entry& other = entries_[best];
-    if (age > best_age ||
-        (age == best_age && (entry.address < other.address ||
-                             (entry.address == other.address &&
-                              (entry.bits & kEntryRandom) < (other.bits & kEntryRandom))))) {
+    if (!filter(entries_[i])) continue;
+    const uint32_t age = latest - entries_[i].seen_ms;
+    if (best == kEntries || age > best_age) {
       best = i;
       best_age = age;
     }
@@ -444,6 +432,7 @@ void BleTable::Advance(uint64_t now_ms) {
 void BleTable::BeginWindow(const WindowReport& report) {
   window_ms_ = std::max(report.completed_ms, latest_ms_);
   window_observed_ms_ = static_cast<uint16_t>(std::min<uint32_t>(report.observed_ms, UINT16_MAX));
+  eviction_.Restart();
   in_window_ = true;
 }
 
@@ -468,10 +457,15 @@ void BleTable::AddRecord(const ObservationRecord& record, const LabelView& packe
   }
   if (entry == nullptr) {
     if (size_ == kEntries) {
-      Remove(Oldest([](const Entry&) { return true; }));
+      // Newest last: an age in 32 bits, turned round.
+      const auto latest = static_cast<uint32_t>(latest_ms_);
+      entry = &entries_[eviction_.Pick(
+          kEntries, [&](size_t i) { return UINT32_MAX - (latest - entries_[i].seen_ms); })];
+      FreeDetail(*entry);
       evicted_ = Saturate(evicted_, 1);
+    } else {
+      entry = &entries_[size_++];
     }
-    entry = &entries_[size_++];
     *entry = Entry{};
     entry->address = address;
     entry->bits = random;

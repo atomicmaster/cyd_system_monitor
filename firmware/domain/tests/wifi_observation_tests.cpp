@@ -230,7 +230,7 @@ void Expiry() {
 void Eviction() {
   WifiTable table;
   table.BeginWindow(Report(1000));
-  // Added highest first, so the tie break is by address and not by slot.
+  // Added highest first, so table order is not address order.
   for (uint32_t n = 64; n >= 1; --n) {
     table.AddRecord(Beacon(n), kAbsent);
     table.AddRecord(Station(1000 + n), kAbsent);
@@ -242,11 +242,11 @@ void Eviction() {
   const auto has = [&](WifiRowKind kind, uint32_t n) {
     return table.Snapshot({0, WifiKey{kind, Mac(n)}}, 2000, Coverage()).selected.has_value();
   };
-  Expect(has(kBss, 500) && has(kBss, 1) && !has(kBss, 2) && has(kBss, 3),
-         "the oldest goes, ties by lowest address");
+  Expect(has(kBss, 500) && has(kBss, 1) && !has(kBss, 64) && has(kBss, 63) && has(kBss, 2),
+         "the oldest goes, ties in table order");
   Window(table, 3000, {{Station(2000)}});
   s = Snap(table, 3000);
-  Expect(s.summary.evicted == 2 && s.transmitter_count == 64 && !has(kTx, 1001), "counted");
+  Expect(s.summary.evicted == 2 && s.transmitter_count == 64 && !has(kTx, 1064), "counted");
 
   // Expired entries are reused without counting.
   Window(table, 400000, {{Beacon(600)}, {Station(3000)}});

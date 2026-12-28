@@ -329,16 +329,17 @@ void Eviction() {
              Select(*rig, Key(BleAddressKind::kPublic, Mac(1))),
          "the least recently seen goes");
 
-  // Seen in the same window: the lowest address goes, public before random.
+  // Seen in the same window: table order decides, and none goes twice.
   auto tie = NewRig();
   std::vector<Sent> sent;
-  for (uint32_t i = 1; i <= 63; ++i) sent.push_back({Mac(i + 1)});
-  sent.push_back({Mac(1), 1});
+  for (uint32_t i = 64; i >= 1; --i) sent.push_back({Mac(i)});
   tie->Window(sent);
-  tie->Window({{Mac(200)}});
-  Expect(!Select(*tie, Key(BleAddressKind::kStatic, Mac(1))) &&
-             Select(*tie, Key(BleAddressKind::kPublic, Mac(2))),
-         "tie by address");
+  tie->Window({{Mac(200)}, {Mac(63)}, {Mac(201)}});
+  const auto has = [&](uint32_t n) {
+    return Select(*tie, Key(BleAddressKind::kPublic, Mac(n))).has_value();
+  };
+  Expect(!has(64) && has(63) && !has(62) && has(61) && has(200) && has(201),
+         "ties go in table order, past one seen again");
 }
 
 void Paging() {

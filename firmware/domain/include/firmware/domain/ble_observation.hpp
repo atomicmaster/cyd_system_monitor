@@ -7,6 +7,7 @@
 #include <optional>
 #include <span>
 
+#include "firmware/domain/eviction_cursor.hpp"
 #include "firmware/domain/hci/hci.hpp"
 #include "firmware/domain/observation_record.hpp"
 #include "firmware/domain/radio_view.hpp"
@@ -120,14 +121,15 @@ class BleTable {
   void FreeDetail(Entry& entry);
   void StoreDetail(Entry& entry, const LabelView& packed);
   void LoseDetail(Entry& entry);
-  // The least recently seen of the entries `filter` accepts, ties by address
-  // then type; kEntries when there is none.
+  // The least recently seen of the entries `filter` accepts, the first in table
+  // order among equals; kEntries when there is none.
   template <typename Filter>
   size_t Oldest(Filter filter) const;
 
   std::array<Entry, kEntries> entries_{};  // the first size_ are in use
   std::array<uint8_t, kDetailPoolBytes> pool_{};
   std::array<RateWindow, kRateWindows> rates_{};
+  EvictionCursor eviction_;
   uint64_t latest_ms_ = 0;
   uint64_t window_ms_ = 0;  // of the window between BeginWindow and EndWindow
   uint32_t dropped_ = 0;

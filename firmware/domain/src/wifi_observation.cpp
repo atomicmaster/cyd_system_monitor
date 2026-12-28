@@ -42,28 +42,19 @@ auto* Lookup(std::array<Entry, N>& table, const MacAddress& address, uint32_t no
 
 }  // namespace
 
-// The live entry for `address`, or an emptied one for it: a free or expired
-// entry, else the least recently seen, the lowest address among equals.
+// The live entry for `address`, or an emptied one for it: a free entry (its time
+// is 0), else the least recently seen, which any expired one is.
 template <typename Entry, size_t N>
-Entry& WifiTable::Claim(std::array<Entry, N>& table, const MacAddress& address) {
+Entry& WifiTable::Claim(std::array<Entry, N>& table, EvictionCursor& eviction,
+                        const MacAddress& address) {
   const uint32_t now = pending_.completed;
   if (Entry* found = Lookup(table, address, now)) return *found;
-  Entry* victim = nullptr;
-  for (Entry& entry : table) {
-    if (!Live(entry, now)) {
-      victim = &entry;
-      break;
-    }
-    if (victim == nullptr || entry.seen < victim->seen ||
-        (entry.seen == victim->seen && entry.address < victim->address)) {
-      victim = &entry;
-    }
-  }
-  if (Live(*victim, now)) evicted_ = Saturate(evicted_, 1);
-  *victim = Entry{};
-  victim->address = address;
-  victim->flags = kUsed;
-  return *victim;
+  Entry& victim = table[eviction.Pick(N, [&](size_t i) { return table[i].seen; })];
+  if (Live(victim, now)) evicted_ = Saturate(evicted_, 1);
+  victim = Entry{};
+  victim.address = address;
+  victim.flags = kUsed;
+  return victim;
 }
 
 void WifiTable::Sight(Sighting& entry, const ObservationRecord& record) const {
@@ -77,6 +68,8 @@ void WifiTable::Sight(Sighting& entry, const ObservationRecord& record) const {
 }
 
 void WifiTable::BeginWindow(const WindowReport& report) {
+  bss_eviction_.Restart();
+  transmitter_eviction_.Restart();
   pending_ = RateWindow{};
   pending_.completed = Units(report.completed_ms);
   pending_.observed_ms = static_cast<uint16_t>(std::min(report.observed_ms, kMaxWindowMs));
@@ -94,12 +87,13 @@ void WifiTable::AddRecord(const ObservationRecord& record, const LabelView& labe
       (record.frame_class == kBeacon || record.frame_class == kProbeResponse);
 
   if (describes_bss) {
-    Bss& bss = Claim(bss_, record.bssid);
+    Bss& bss = Claim(bss_, bss_eviction_, record.bssid);
     Sight(bss, record);
     // The entry it had as a transmitter becomes part of this one.
     if (Transmitter* twin = Lookup(transmitters_, record.bssid, pending_.completed)) {
       bss.frames = Saturate(bss.frames, twin->frames);
       *twin = Transmitter{};
+      transmitter_eviction_.Restart();
     }
     // A hidden beacon never erases a name; a name replaces hidden or another name.
     if (label.hidden) {
@@ -117,7 +111,7 @@ void WifiTable::AddRecord(const ObservationRecord& record, const LabelView& labe
     Sight(*bss, record);
     return;
   }
-  Transmitter& transmitter = Claim(transmitters_, record.transmitter);
+  Transmitter& transmitter = Claim(transmitters_, transmitter_eviction_, record.transmitter);
   Sight(transmitter, record);
   // The wildcard of a probe request and other group addresses are no BSS.
   if (has_bssid && !(record.bssid[0] & 0x01)) {
