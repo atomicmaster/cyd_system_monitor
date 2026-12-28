@@ -34,6 +34,7 @@ constexpr int64_t kDelayUs = 30'000'000;  // boot and the Host link settle first
 constexpr int64_t kRunUs = 600'000'000;
 constexpr int64_t kPhaseUs = 60'000'000;  // known and new addresses take turns
 constexpr uint32_t kSlowPassUs = 150'000;
+constexpr uint32_t kCeilingUs = 5'000;  // per stage and window (TB10)
 // The WiFi task's core, just below its priority, so the load preempts the HCI
 // worker and the radio task as received packets do.
 constexpr BaseType_t kCore = 1;
@@ -61,6 +62,7 @@ RadioStatus g_after;     // written before g_state becomes kDone
 // opens the next one.
 std::atomic<uint32_t> g_stage_us[kStages] = {};
 std::atomic<uint32_t> g_stage_max_us[kPhases][2][kStages] = {};  // by domain::Radio too
+std::atomic<uint32_t> g_over[2][kStages] = {};  // windows above kCeilingUs, by radio
 std::atomic<uint32_t> g_windows[kPhases] = {};
 // Radio task only: whether the open window has been under load from its start.
 bool g_window_loaded = false;
@@ -134,6 +136,19 @@ void SourceTask(void*) {
   }
 }
 
+// Microseconds the calling task itself has run. FreeRTOS brings its counter up to
+// date only when it switches tasks, hence the yield.
+uint32_t OwnTimeUs() {
+  taskYIELD();
+  TaskStatus_t status;
+  vTaskGetInfo(nullptr, &status, pdFALSE, eRunning);
+  return static_cast<uint32_t>(status.ulRunTimeCounter);
+}
+
+void Charge(Stage stage, uint32_t us) {
+  g_stage_us[static_cast<size_t>(stage)].fetch_add(us, std::memory_order_relaxed);
+}
+
 unsigned long Lu(uint32_t value) { return value; }
 
 }  // namespace
@@ -167,6 +182,7 @@ void WindowOpened(domain::Radio radio) {
     for (size_t i = 0; i < kStages; ++i) {
       auto& max = g_stage_max_us[g_window_phase][g_window_radio][i];
       if (took_us[i] > max.load(std::memory_order_relaxed)) max.store(took_us[i]);
+      if (took_us[i] > kCeilingUs) g_over[g_window_radio][i].fetch_add(1);
     }
     g_windows[g_window_phase].fetch_add(1, std::memory_order_relaxed);
   }
@@ -178,10 +194,13 @@ void WindowOpened(domain::Radio radio) {
 
 void WindowClosing() { g_open.store(kNone, std::memory_order_release); }
 
-Timed::Timed(Stage stage) : stage_(stage), start_us_(esp_timer_get_time()) {}
+Timed::Timed(Stage stage) : stage_(stage) {
+  if (stage == Stage::kRadioTask) start_own_us_ = OwnTimeUs();
+  start_us_ = esp_timer_get_time();
+}
 Timed::~Timed() {
-  g_stage_us[static_cast<size_t>(stage_)].fetch_add(
-      static_cast<uint32_t>(esp_timer_get_time() - start_us_), std::memory_order_relaxed);
+  Charge(stage_, static_cast<uint32_t>(esp_timer_get_time() - start_us_));
+  if (stage_ == Stage::kRadioTask) Charge(Stage::kRadioTaskOwn, OwnTimeUs() - start_own_us_);
 }
 
 WriterTurn::WriterTurn() : taken_(g_writer != nullptr && !xPortInIsrContext()) {
@@ -250,6 +269,19 @@ void AppendReport(std::vector<std::string>& lines) {
                 Lu(now.receive.settle_timeouts - g_before.receive.settle_timeouts),
                 Lu(now.receive.unrecorded - g_before.receive.unrecorded), Lu(eligible - clean),
                 Lu(eligible), Lu(now.receive.label_misses - g_before.receive.label_misses));
+  lines.emplace_back(line);
+  uint32_t own_max_us[2] = {};
+  for (size_t radio = 0; radio < 2; ++radio) {
+    for (const auto& phase : g_stage_max_us) {
+      own_max_us[radio] = std::max(own_max_us[radio], phase[radio][3].load());
+    }
+  }
+  std::snprintf(line, sizeof line,
+                "load task without interruptions: WiFi %lu us, BLE %lu us; windows over 5 ms: "
+                "WiFi %lu + %lu (own %lu), BLE %lu + %lu (own %lu)",
+                Lu(own_max_us[0]), Lu(own_max_us[1]), Lu(g_over[0][0].load()),
+                Lu(g_over[0][2].load()), Lu(g_over[0][3].load()), Lu(g_over[1][1].load()),
+                Lu(g_over[1][2].load()), Lu(g_over[1][3].load()));
   lines.emplace_back(line);
   std::snprintf(line, sizeof line, "app loop: longest pass %lu ms, %lu of %lu over 150 ms",
                 Lu(g_longest_pass_us / 1'000), Lu(g_slow_passes), Lu(g_passes));

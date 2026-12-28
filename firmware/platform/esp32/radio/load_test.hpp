@@ -20,10 +20,11 @@ class HciTransport;
 // other build the hooks below are empty.
 namespace load_test {
 
-// What is timed per window. A stage includes whatever interrupted it, so the
-// figures are upper bounds.
-enum class Stage : uint8_t { kWifiCallback, kHciWorker, kRadioTask };
-inline constexpr size_t kStages = 3;
+// What is timed per window, by the clock: whatever interrupted a stage counts
+// too. kRadioTaskOwn is kRadioTask without other tasks' time; it is filled in by
+// timing kRadioTask.
+enum class Stage : uint8_t { kWifiCallback, kHciWorker, kRadioTask, kRadioTaskOwn };
+inline constexpr size_t kStages = 4;
 
 #if CONFIG_CYD_RADIO_LOAD_TEST
 
@@ -44,6 +45,7 @@ class Timed {
  private:
   Stage stage_;
   int64_t start_us_;
+  uint32_t start_own_us_ = 0;
 };
 
 // The transport's message buffers allow one writer; the controller and the load
