@@ -354,21 +354,27 @@ BleKey BleTable::KeyOf(const Entry& entry) const {
 
 template <typename Filter>
 size_t BleTable::Oldest(Filter filter) const {
+  // Ages against latest_ms_, as in SeenAt, but in 32 bits: this runs for every
+  // new address once the table is full.
+  const auto latest = static_cast<uint32_t>(latest_ms_);
   size_t best = kEntries;
+  uint32_t best_age = 0;
   for (size_t i = 0; i < size_; ++i) {
     const Entry& entry = entries_[i];
     if (!filter(entry)) continue;
+    const uint32_t age = latest - entry.seen_ms;
     if (best == kEntries) {
       best = i;
+      best_age = age;
       continue;
     }
     const Entry& other = entries_[best];
-    const uint64_t seen = SeenAt(entry.seen_ms), other_seen = SeenAt(other.seen_ms);
-    if (seen < other_seen ||
-        (seen == other_seen && (entry.address < other.address ||
-                                (entry.address == other.address &&
-                                 (entry.bits & kEntryRandom) < (other.bits & kEntryRandom))))) {
+    if (age > best_age ||
+        (age == best_age && (entry.address < other.address ||
+                             (entry.address == other.address &&
+                              (entry.bits & kEntryRandom) < (other.bits & kEntryRandom))))) {
       best = i;
+      best_age = age;
     }
   }
   return best;
@@ -443,7 +449,8 @@ void BleTable::BeginWindow(const WindowReport& report) {
 
 void BleTable::AddRecord(const ObservationRecord& record, const LabelView& packed) {
   if (!in_window_ || record.count == 0) return;
-  Advance(window_ms_);
+  // Once per window is enough: nothing can expire until the time base moves.
+  if (latest_ms_ != window_ms_) Advance(window_ms_);
   const uint8_t type = record.frame_class & 0x0f;
   // Malformed reports are counted by the window totals only.
   if ((record.flags & kSampleMalformed) != 0 || type > 3) return;
@@ -454,7 +461,7 @@ void BleTable::AddRecord(const ObservationRecord& record, const LabelView& packe
 
   Entry* entry = nullptr;
   for (size_t i = 0; i < size_; ++i) {
-    if (entries_[i].address == address && (entries_[i].bits & kEntryRandom) == random) {
+    if (SameAddress(entries_[i].address, address) && (entries_[i].bits & kEntryRandom) == random) {
       entry = &entries_[i];
       break;
     }

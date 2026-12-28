@@ -39,3 +39,6 @@ idf_component_register(
   INCLUDE_DIRS ".."
   REQUIRES domain driver esp_lcd esp_adc sdmmc fatfs esp_timer nvs_flash lvgl esp_lcd_ili9341 bt esp_wifi esp_event esp_netif
 )
+
+# Runs for every received packet, like the domain sources compiled this way.
+set_source_files_properties("../radio/observation_gate.cpp" PROPERTIES COMPILE_OPTIONS "-O2")

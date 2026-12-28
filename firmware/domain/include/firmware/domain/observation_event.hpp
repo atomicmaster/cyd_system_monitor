@@ -21,6 +21,13 @@ enum class EventMetadataKind : uint8_t { kNone, kWifi, kBle };
 
 using MacAddress = std::array<uint8_t, 6>;
 
+// Equality for table scans: the last bytes differ most often, so most entries
+// are turned down after one comparison.
+inline bool SameAddress(const MacAddress& a, const MacAddress& b) {
+  return a[5] == b[5] && a[4] == b[4] && a[3] == b[3] && a[2] == b[2] && a[1] == b[1] &&
+         a[0] == b[0];
+}
+
 inline constexpr uint8_t kWifiFlagRetry = 1u << 0;
 inline constexpr uint8_t kWifiFlagFcsOk = 1u << 1;
 

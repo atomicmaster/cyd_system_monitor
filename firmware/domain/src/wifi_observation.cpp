@@ -35,7 +35,7 @@ bool Live(const Entry& entry, uint32_t now) {
 template <typename Entry, size_t N>
 auto* Lookup(std::array<Entry, N>& table, const MacAddress& address, uint32_t now) {
   for (auto& entry : table) {
-    if (entry.address == address && Live(entry, now)) return &entry;
+    if (SameAddress(entry.address, address) && Live(entry, now)) return &entry;
   }
   return static_cast<Entry*>(nullptr);
 }

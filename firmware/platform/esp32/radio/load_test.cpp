@@ -60,11 +60,12 @@ RadioStatus g_after;     // written before g_state becomes kDone
 // Of the window that is open; the radio task moves them into the maxima when it
 // opens the next one.
 std::atomic<uint32_t> g_stage_us[kStages] = {};
-std::atomic<uint32_t> g_stage_max_us[kPhases][kStages] = {};
+std::atomic<uint32_t> g_stage_max_us[kPhases][2][kStages] = {};  // by domain::Radio too
 std::atomic<uint32_t> g_windows[kPhases] = {};
 // Radio task only: whether the open window has been under load from its start.
 bool g_window_loaded = false;
 Phase g_window_phase = kKnownPhase;
+size_t g_window_radio = 0;
 
 // App loop only.
 int64_t g_last_pass_us = 0;
@@ -164,13 +165,14 @@ void WindowOpened(domain::Radio radio) {
   for (size_t i = 0; i < kStages; ++i) took_us[i] = g_stage_us[i].exchange(0);
   if (g_window_loaded) {
     for (size_t i = 0; i < kStages; ++i) {
-      auto& max = g_stage_max_us[g_window_phase][i];
+      auto& max = g_stage_max_us[g_window_phase][g_window_radio][i];
       if (took_us[i] > max.load(std::memory_order_relaxed)) max.store(took_us[i]);
     }
     g_windows[g_window_phase].fetch_add(1, std::memory_order_relaxed);
   }
   g_window_loaded = g_state.load(std::memory_order_acquire) == State::kRunning;
   g_window_phase = g_phase.load(std::memory_order_relaxed);
+  g_window_radio = radio == domain::Radio::kWifi ? 0 : 1;
   g_open.store(radio == domain::Radio::kWifi ? kWifiOpen : kBleOpen, std::memory_order_release);
 }
 
@@ -231,8 +233,10 @@ void AppendReport(std::vector<std::string>& lines) {
   for (size_t phase = 0; phase < kPhases; ++phase) {
     const auto& max = g_stage_max_us[phase];
     std::snprintf(line, sizeof line,
-                  "load max us per window, %s addresses: WiFi %lu, HCI %lu, radio task %lu",
-                  kNames[phase], Lu(max[0].load()), Lu(max[1].load()), Lu(max[2].load()));
+                  "load max us per window, %s addresses: WiFi callback %lu + task %lu, "
+                  "BLE worker %lu + task %lu",
+                  kNames[phase], Lu(max[0][0].load()), Lu(max[0][2].load()), Lu(max[1][1].load()),
+                  Lu(max[1][2].load()));
     lines.emplace_back(line);
   }
   const uint32_t eligible = now.receive.eligible_windows - g_before.receive.eligible_windows;

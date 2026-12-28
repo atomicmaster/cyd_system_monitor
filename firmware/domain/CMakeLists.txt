@@ -81,6 +81,13 @@ if(ESP_PLATFORM)
                  "${CMAKE_CURRENT_LIST_DIR}/../../protocol/core/cpp"
   )
 
+  # What runs for every received packet has a CPU ceiling (TB10); ESP-IDF's
+  # default is -Og.
+  set_source_files_properties(
+    "src/window_accumulator.cpp" "src/wifi_observation.cpp" "src/ble_observation.cpp"
+    "src/radio_parse.cpp" "src/hci.cpp"
+    PROPERTIES COMPILE_OPTIONS "-O2")
+
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
   add_custom_command(
     OUTPUT "${_fd_profile_header}"
