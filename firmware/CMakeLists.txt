@@ -20,3 +20,9 @@ set(EXTRA_COMPONENT_DIRS
     "${CMAKE_CURRENT_LIST_DIR}/platform/esp32/esp32_platform")
 
 project(cyd_system_monitor_firmware)
+
+# LVGL draws every pixel in software on the app loop, which also reads touch;
+# ESP-IDF's default is -Og. Set here because the component's target exists only
+# after project().
+idf_component_get_property(_lvgl_lib lvgl__lvgl COMPONENT_LIB)
+target_compile_options(${_lvgl_lib} PRIVATE -O2)

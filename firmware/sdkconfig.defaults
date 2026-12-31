@@ -17,6 +17,11 @@ CONFIG_LV_BUILD_EXAMPLES=n
 # so 10 KiB keeps about 5 KB spare.
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=10240
 
+# The chip is rated for 240 MHz (profile README); ESP-IDF's default is 160. Drawing
+# a whole screen held the app loop for up to 0.57 s at 160 (TB10 State).
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=240
+
 # The lcdwiki-esp32-32e-2.8 board carries a 4 MB flash part (profile.toml
 # flash_mb = 4; verified with `esptool.py flash_id`: "Detected flash size:
 # 4MB"). ESP-IDF's default is 2 MB with a 1 MiB single-app partition, which
