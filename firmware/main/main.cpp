@@ -156,6 +156,8 @@ void TouchIndevReadCb(lv_indev_t* /*indev*/, lv_indev_data_t* data) {
     return;
   }
 
+  if (radio::load_test::ScriptedTouch(*data)) return;
+
   calibration::RawTouchSample raw;
   if (!g_app.board.touch.ReadRaw(raw)) {
     data->state = LV_INDEV_STATE_RELEASED;
@@ -406,6 +408,9 @@ void ShowMonitorScreen() {
                 }
                 return radio::RequestControl(request);
               }});
+  const auto& system = g_link->screen->system();
+  radio::load_test::SetTouchTargets(
+      {system.wifi_group(), system.ble_group(), system.gear(), system.connection_label()});
 }
 
 void PumpLinkTransport() {

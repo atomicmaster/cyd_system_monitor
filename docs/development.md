@@ -215,8 +215,9 @@ A separate build for TB10 and TB11's heavy load, never a release. It makes WiFi 
 
 - **Build:** CI keeps it as the `load-test-image` artifact. With ESP-IDF: `idf.py -B build-load-test -D SDKCONFIG=build-load-test/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.radio_load_test.defaults" build` in `firmware/`.
 - **Run:** it starts 30 seconds after boot and lasts ten minutes. Each minute it switches between 64 known addresses, which fill the tables, and ever new ones, which push entries out. A reset starts it again.
-- **Read:** Settings, Debug lists the results, during the run and after it. Without a Host the serial log prints them every minute.
-- **Limits of the test:** the WiFi driver's own buffers and the Bluetooth controller see only the real traffic. Stage times include whatever interrupted the stage, so they are upper bounds; the radio task is also listed without interruptions. The generator's own task and buffers lower the free heap by about 5 KB.
+- **Display:** without a Host the test taps for itself, over and over: it opens and closes the WiFi and BLE screens, Settings and the Host link sheet, and scrolls both lists. The touch panel is not read meanwhile. With a Host, use the display by hand.
+- **Read:** Settings, Debug lists the results, during the run and after it. Without a Host the serial log prints them every minute. The passes of the app loop, which reads touch once per pass, are listed by what the display was doing.
+- **Limits of the test:** the WiFi driver's own buffers and the Bluetooth controller see only the real traffic. Stage times include whatever interrupted the stage, so they are upper bounds; the radio task is also listed without other tasks' time. The generator's own task and buffers lower the free heap by about 5 KB.
 
 Flash the normal image again afterwards.
 

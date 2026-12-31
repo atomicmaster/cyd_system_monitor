@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <lvgl.h>
+
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -63,6 +66,12 @@ class WriterTurn {
 
 // App loop: once per pass, which is how often touch is read.
 void NoteLoopPass();
+// App loop: while the test runs without a Host, it taps the display itself: each
+// target in turn, then the same place again, which closes what opened. The first
+// two open lists, which it also drags. ScriptedTouch stands in for the touch
+// panel and returns false when the panel is to be read.
+void SetTouchTargets(const std::array<lv_obj_t*, 4>& targets);
+bool ScriptedTouch(lv_indev_data_t& data);
 // App loop: the results so far, for the Debug screen.
 void AppendReport(std::vector<std::string>& lines);
 
@@ -80,6 +89,8 @@ struct WriterTurn {
   ~WriterTurn() {}
 };
 inline void NoteLoopPass() {}
+inline void SetTouchTargets(const std::array<lv_obj_t*, 4>&) {}
+inline bool ScriptedTouch(lv_indev_data_t&) { return false; }
 inline void AppendReport(std::vector<std::string>&) {}
 
 #endif
