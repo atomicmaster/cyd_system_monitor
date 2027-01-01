@@ -27,6 +27,7 @@
 #include "firmware/domain/coverage.hpp"
 #include "firmware/domain/generated/profile.hpp"
 #include "firmware/domain/radio_runner.hpp"
+#include "firmware/domain/radio_view.hpp"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "led/led.hpp"
@@ -384,6 +385,84 @@ void RunRadioStatus() {
            static_cast<unsigned long>(hci.worker_stack_free_bytes));
 }
 
+const char* AddressKindName(firmware::domain::BleAddressKind kind) {
+  using firmware::domain::BleAddressKind;
+  switch (kind) {
+    case BleAddressKind::kPublic:
+      return "public";
+    case BleAddressKind::kNonResolvable:
+      return "non-resolvable";
+    case BleAddressKind::kResolvable:
+      return "resolvable";
+    case BleAddressKind::kStatic:
+      return "static";
+    case BleAddressKind::kReserved:
+      return "reserved";
+  }
+  return "?";
+}
+
+// Calls `read(first_row)` for page after page and `print(row)` for every row. The
+// tables keep changing meanwhile, so a row can show up twice or not at all.
+template <typename Read, typename Print>
+void ForEachRow(Read read, Print print) {
+  for (size_t next = 0;;) {
+    // On the heap: a page does not fit this task's stack.
+    const auto page = read(static_cast<uint16_t>(next));
+    if (page == nullptr) {
+      ESP_LOGE(kTag, "DEV:RADIO_LIST: out of memory");
+      return;
+    }
+    const size_t end = page->first_row + page->row_count;
+    for (size_t row = next; row < end; ++row) print(page->rows[row - page->first_row]);
+    if (end <= next || end >= page->total_rows) return;
+    next = end;
+  }
+}
+
+// TB10 and TB11's comparison with a second sniffer: every row of the WiFi and BLE
+// screens. The output names devices nearby, so it stays out of the repository.
+void RunRadioList() {
+  namespace domain = firmware::domain;
+  const uint64_t now_ms = static_cast<uint64_t>(esp_timer_get_time() / 1000);
+  const domain::RadioCoverageView coverage;  // affects only the summary, not the rows
+  const auto address = [](const domain::MacAddress& a, char(&out)[18]) {
+    std::snprintf(out, sizeof out, "%02x:%02x:%02x:%02x:%02x:%02x", a[0], a[1], a[2], a[3], a[4],
+                  a[5]);
+  };
+  ForEachRow(
+      [&](uint16_t first) {
+        domain::WifiQuery query;
+        query.first_row = first;
+        return std::unique_ptr<domain::WifiSnapshot>(
+            new (std::nothrow) domain::WifiSnapshot(radio::ReadWifi(query, now_ms, coverage)));
+      },
+      [&](const domain::WifiRow& row) {
+        char text[18];
+        address(row.key.address, text);
+        ESP_LOGI(kTag, "DEV:RADIO_LIST: wifi %s %s channel=%u rssi=%d frames=%lu age_s=%u",
+                 row.key.kind == domain::WifiRowKind::kBss ? "bss" : "transmitter", text,
+                 static_cast<unsigned>(row.channel), row.rssi_valid ? row.rssi_dbm : 127,
+                 static_cast<unsigned long>(row.frames), static_cast<unsigned>(row.age_s));
+      });
+  ForEachRow(
+      [&](uint16_t first) {
+        domain::BleQuery query;
+        query.first_row = first;
+        return std::unique_ptr<domain::BleSnapshot>(
+            new (std::nothrow) domain::BleSnapshot(radio::ReadBle(query, now_ms, coverage)));
+      },
+      [&](const domain::BleRow& row) {
+        char text[18];
+        address(row.key.address, text);
+        ESP_LOGI(kTag, "DEV:RADIO_LIST: ble %s %s type=%u rssi=%d reports=%lu age_s=%u",
+                 AddressKindName(row.key.kind), text, static_cast<unsigned>(row.advertising_type),
+                 row.rssi_valid ? row.rssi_dbm : 127, static_cast<unsigned long>(row.reports),
+                 static_cast<unsigned>(row.age_s));
+      });
+  ESP_LOGI(kTag, "DEV:RADIO_LIST: end");
+}
+
 // Each toggle is a ControlRequest to the radio task through its thread-safe
 // queue, so the console never touches app-loop or scheduler state. The new
 // budget shows up in DEV:RADIO_STATUS (and the status bar) with the next
@@ -546,6 +625,7 @@ constexpr Command kCommands[] = {
     {"DEV:PERIPHERAL_STATUS", RunPeripheralStatus},
     {"DEV:CAPACITY_STATUS", RunCapacityStatus},
     {"DEV:RADIO_STATUS", RunRadioStatus},
+    {"DEV:RADIO_LIST", RunRadioList},
     {"DEV:RADIO_WIFI_ON", RunRadioWifiOn},
     {"DEV:RADIO_WIFI_OFF", RunRadioWifiOff},
     {"DEV:RADIO_BLE_ON", RunRadioBleOn},

@@ -242,20 +242,25 @@ bool ReceiveMessage(domain::RadioMessage& out) {
   return g_messages != nullptr && xQueueReceive(g_messages, &out, 0) == pdTRUE;
 }
 
-domain::WifiSnapshot ReadWifi(const domain::WifiQuery& query, uint64_t now_ms,
-                              const domain::RadioCoverageView& coverage) {
-  if (g_driver != nullptr) return g_driver->tables().Wifi(query, now_ms, coverage);
-  domain::WifiSnapshot empty;
+// Apart from the readers, so that their stack frames hold no snapshot: each is
+// built in the caller's storage.
+template <typename Snapshot>
+static Snapshot EmptySnapshot(const domain::RadioCoverageView& coverage) {
+  Snapshot empty;
   empty.summary.state = coverage.state;
   return empty;
 }
 
+domain::WifiSnapshot ReadWifi(const domain::WifiQuery& query, uint64_t now_ms,
+                              const domain::RadioCoverageView& coverage) {
+  if (g_driver == nullptr) return EmptySnapshot<domain::WifiSnapshot>(coverage);
+  return g_driver->tables().Wifi(query, now_ms, coverage);
+}
+
 domain::BleSnapshot ReadBle(const domain::BleQuery& query, uint64_t now_ms,
                             const domain::RadioCoverageView& coverage) {
-  if (g_driver != nullptr) return g_driver->tables().Ble(query, now_ms, coverage);
-  domain::BleSnapshot empty;
-  empty.summary.state = coverage.state;
-  return empty;
+  if (g_driver == nullptr) return EmptySnapshot<domain::BleSnapshot>(coverage);
+  return g_driver->tables().Ble(query, now_ms, coverage);
 }
 
 RadioStatus ReadStatus() {

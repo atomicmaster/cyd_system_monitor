@@ -207,6 +207,8 @@ touch; with five stored, pairing another also asks which one to remove.
 
 Use `./dev run hardware -- flash --port /dev/cu.usbserial-XXXX --fresh` to build from defaults and flash without a monitor. Start a timed transcript with `./dev run hardware -- session --port /dev/cu.usbserial-XXXX --seconds 60 '5:DEV:RADIO_STATUS' --log session.log`. Add `--no-reset` to leave EN untouched.
 
+`DEV:RADIO_LIST` prints every row of the WiFi and BLE screens, for comparing them with a second sniffer. It contains the addresses of devices nearby: keep its output out of the repository.
+
 Build and doctor warn when the existing `firmware/sdkconfig` differs from defaults. Use `--fresh`, or move that sdkconfig aside and rebuild. See the [hardware profile README](../hardware/profiles/lcdwiki-esp32-32e-2.8/development/README.md) for board setup and recovery.
 
 ### Radio load test
